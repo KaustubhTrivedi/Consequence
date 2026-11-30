@@ -60,6 +60,20 @@ _Avoid_: History, track
 A **Timeline** forked from another Timeline at a given **Turn**. It shares the parent's history up to that Turn and diverges after it.
 _Avoid_: Fork (as a noun), alternate reality, save
 
+## Proposals and chance
+
+**Translator**:
+The part of Consequence that reads a **Participant**'s natural-language input and turns it into a **Proposal**. It never changes the world.
+_Avoid_: Agent, assistant, parser
+
+**Proposal**:
+An **Action** the **Translator** suggests from natural-language input. The **Participant** must confirm it before it is submitted.
+_Avoid_: Suggestion (that is a ready-made **Action** the **Scenario** offers), intent
+
+**Chance Outcome**:
+The result of a seeded random draw inside a **Turn**, recorded with its probability and roll on the **Event** it belongs to. A draw that doesn't come off is recorded too.
+_Avoid_: Luck, random event, dice roll
+
 ## Scoring
 
 **Objective**:
