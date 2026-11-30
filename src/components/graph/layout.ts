@@ -1,20 +1,20 @@
-// Deterministic world-graph layout. Positions depend only on each node's
-// `band` and its order within that band, so they never move between Turns.
-
-export type Band = string;
+// Deterministic world-graph layout: each band is a row, and nodes within a
+// band are spaced by sorted id and centred. Positions depend only on the set
+// of node ids and their bands, so changing highlights or properties never
+// moves anything. Adding or removing a node in a band re-centres that band.
 
 export interface LayoutNode {
 	id: string;
-	band: Band;
+	band: string;
 }
 
 export interface BandSpec {
-	band: Band;
+	band: string;
 	/** Row in the layout grid, top (0) to bottom. */
 	row: number;
 }
 
-export interface Point {
+interface Point {
 	x: number;
 	y: number;
 }
@@ -27,8 +27,11 @@ export function computeLayout(
 	bands: BandSpec[],
 ): Map<string, Point> {
 	const rowOf = new Map(bands.map((b) => [b.band, b.row]));
-	const byBand = new Map<Band, string[]>();
+	const byBand = new Map<string, string[]>();
 	for (const node of nodes) {
+		if (!rowOf.has(node.band)) {
+			throw new Error(`node ${node.id} has unknown band "${node.band}"`);
+		}
 		const ids = byBand.get(node.band) ?? [];
 		ids.push(node.id);
 		byBand.set(node.band, ids);
@@ -36,7 +39,7 @@ export function computeLayout(
 
 	const positions = new Map<string, Point>();
 	for (const [band, ids] of byBand) {
-		const row = rowOf.get(band) ?? bands.length;
+		const row = rowOf.get(band) as number;
 		const sorted = [...ids].sort();
 		const width = (sorted.length - 1) * COLUMN_GAP;
 		sorted.forEach((id, i) => {

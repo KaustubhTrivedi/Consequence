@@ -4,7 +4,6 @@
 import { useMemo } from "react";
 import {
 	GraphCanvas,
-	type GraphEdge,
 	type GraphNode,
 	type InternalGraphPosition,
 	lightTheme,
@@ -16,6 +15,7 @@ export interface WorldNode extends LayoutNode {
 	fill?: string;
 }
 
+/** Structurally a reagraph GraphEdge, so it is passed through as is. */
 export interface WorldEdge {
 	id: string;
 	source: string;
@@ -45,21 +45,12 @@ export default function WorldGraph({
 		() => nodes.map((n) => ({ id: n.id, label: n.label, fill: n.fill })),
 		[nodes],
 	);
-	const graphEdges: GraphEdge[] = useMemo(
-		() =>
-			edges.map((e) => ({
-				id: e.id,
-				source: e.source,
-				target: e.target,
-				label: e.label,
-			})),
-		[edges],
-	);
-
 	const layoutOverrides = useMemo(
 		() => ({
 			getNodePosition: (id: string) => {
-				const p = positions.get(id) ?? { x: 0, y: 0 };
+				const p = positions.get(id);
+				if (!p) throw new Error(`no layout position for node ${id}`);
+				// reagraph only reads x, y and z from a custom layout.
 				return { x: p.x, y: p.y, z: 1 } as InternalGraphPosition;
 			},
 		}),
@@ -69,7 +60,7 @@ export default function WorldGraph({
 	return (
 		<GraphCanvas
 			nodes={graphNodes}
-			edges={graphEdges}
+			edges={edges}
 			layoutType="custom"
 			layoutOverrides={layoutOverrides}
 			theme={lightTheme}

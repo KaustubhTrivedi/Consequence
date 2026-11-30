@@ -1,6 +1,6 @@
 // Spike for Consequence-aa5.2: reagraph with a deterministic layout and a
-// highlighted path, using static hotel-shaped data. Remove once the real
-// world view (Consequence-aa5.3) replaces it.
+// highlighted path, using static hotel-shaped data. Superseded by the real
+// world view in Consequence-aa5.3.
 
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
@@ -87,14 +87,12 @@ const paths: Record<string, string[]> = {
 		"e-h2",
 		"g-vip2",
 	],
-	"Call contractor": [
+	"Assign maintenance": [
 		"s-maintenance",
 		"e-w-maintenance",
 		"hotel",
-		"r-201",
-		"r-202",
-		"r-203",
-		"r-204",
+		"e-p2",
+		"p-overtime",
 	],
 };
 
