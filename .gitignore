@@ -40,3 +40,6 @@ __pycache__/
 
 # Consequence working store (the committed demo store is data/hotel-crisis.rl)
 data/working.rl
+
+# Agent worktrees
+.claude/worktrees/
