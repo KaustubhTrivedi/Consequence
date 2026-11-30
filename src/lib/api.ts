@@ -39,6 +39,17 @@ export interface RunStarted {
 	timeline_id: string;
 }
 
+/** A failed API call. `detail` is the server's message when it sent one. */
+export class ApiError extends Error {
+	constructor(
+		readonly status: number,
+		message: string,
+		readonly detail?: string,
+	) {
+		super(message);
+	}
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
 	// Only requests with a body declare JSON, so plain GETs skip the CORS preflight.
 	const headers: HeadersInit = init?.body
@@ -49,8 +60,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 		headers,
 	});
 	if (!response.ok) {
-		throw new Error(
+		const body = await response.json().catch(() => null);
+		throw new ApiError(
+			response.status,
 			`${init?.method ?? "GET"} ${path} failed: ${response.status}`,
+			typeof body?.detail === "string" ? body.detail : undefined,
 		);
 	}
 	return response.json() as Promise<T>;
@@ -181,4 +195,29 @@ export function fetchHistory(timelineId: string): Promise<History> {
 
 export function fetchExplanation(eventId: string): Promise<Explanation> {
 	return request(`/events/${encodeURIComponent(eventId)}/explain`);
+}
+
+/** The Translator's reading of free text. Nothing is submitted until the Participant confirms. */
+export interface Proposal {
+	status: "proposal";
+	type: string;
+	params: Record<string, PropValue>;
+	paraphrase: string;
+}
+
+export interface CannotMap {
+	status: "cannot_map";
+	message: string;
+}
+
+export type TranslateResult = Proposal | CannotMap;
+
+export function translateText(
+	timelineId: string,
+	text: string,
+): Promise<TranslateResult> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}/translate`, {
+		method: "POST",
+		body: JSON.stringify({ text }),
+	});
 }

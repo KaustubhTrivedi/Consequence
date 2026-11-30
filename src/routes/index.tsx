@@ -6,6 +6,7 @@ import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
 import {
 	type Accepted,
 	type ActionResult,
+	ApiError,
 	type CascadeEvent,
 	type EntityView,
 	type Explanation,
@@ -21,7 +22,9 @@ import {
 	startRun,
 	submitAction,
 	type TimelineStatus,
+	type TranslateResult,
 	type TurnRecord,
+	translateText,
 	type WorldView,
 } from "#/lib/api";
 import {
@@ -105,7 +108,13 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 	const [outcome, setOutcome] = useState<ActionResult | null>(null);
 	const cascade = outcome?.status === "accepted" ? outcome : null;
 	const submit = useMutation({
-		mutationFn: (action: SuggestedAction) => submitAction(timelineId, action),
+		mutationFn: ({
+			action,
+			inputText,
+		}: {
+			action: Pick<SuggestedAction, "type" | "params">;
+			inputText?: string;
+		}) => submitAction(timelineId, action, inputText),
 		onSuccess: async (result) => {
 			// Rejected attempts are on record too, so history changes either way.
 			await queryClient.invalidateQueries({
@@ -203,7 +212,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 									type="button"
 									disabled={submit.isPending}
 									onClick={() => {
-										submit.mutate(s);
+										submit.mutate({ action: s });
 									}}
 									className="rounded border px-3 py-1.5 text-left hover:bg-gray-100 disabled:opacity-50"
 								>
@@ -215,6 +224,16 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							<p className="mt-2 text-red-600">{submit.error.message}</p>
 						)}
 					</section>
+					{!ended && world.data && (
+						<FreeTextAction
+							timelineId={timelineId}
+							world={world.data}
+							submitting={submit.isPending}
+							onConfirm={(action, inputText) =>
+								submit.mutate({ action, inputText })
+							}
+						/>
+					)}
 					{outcome?.status === "rejected" && (
 						<RejectionNotice rejection={outcome} />
 					)}
@@ -246,6 +265,112 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				</aside>
 			</div>
 		</div>
+	);
+}
+
+/** Type a decision in plain language, review the Translator's reading, then confirm or discard. */
+function FreeTextAction({
+	timelineId,
+	world,
+	submitting,
+	onConfirm,
+}: {
+	timelineId: string;
+	world: WorldView;
+	submitting: boolean;
+	onConfirm: (
+		action: Pick<SuggestedAction, "type" | "params">,
+		inputText: string,
+	) => void;
+}) {
+	const [text, setText] = useState("");
+	const [reading, setReading] = useState<{
+		text: string;
+		result: TranslateResult;
+	} | null>(null);
+	const translate = useMutation({
+		mutationFn: (input: string) => translateText(timelineId, input),
+		onSuccess: (result, input) => setReading({ text: input, result }),
+	});
+	const unavailable =
+		translate.error instanceof ApiError && translate.error.status === 503;
+	const proposal =
+		reading?.result.status === "proposal" ? reading.result : null;
+
+	return (
+		<section>
+			<h2 className="mb-2 font-semibold">Or say what you want to do</h2>
+			<form
+				className="flex flex-col gap-2"
+				onSubmit={(e) => {
+					e.preventDefault();
+					if (!text.trim()) return;
+					setReading(null);
+					translate.mutate(text.trim());
+				}}
+			>
+				<textarea
+					value={text}
+					onChange={(e) => setText(e.target.value)}
+					rows={2}
+					placeholder="e.g. Move the Lee family somewhere dry"
+					className="rounded border px-2 py-1"
+				/>
+				<button
+					type="submit"
+					disabled={translate.isPending || !text.trim()}
+					className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
+				>
+					{translate.isPending ? "Reading…" : "Interpret"}
+				</button>
+			</form>
+			{unavailable && (
+				<p className="mt-2 text-gray-600">
+					Natural-language actions are unavailable right now. Suggested actions
+					still work.
+				</p>
+			)}
+			{translate.isError && !unavailable && (
+				<p className="mt-2 text-red-600">{translate.error.message}</p>
+			)}
+			{reading?.result.status === "cannot_map" && (
+				<p className="mt-2 text-amber-800">
+					Please rephrase. {reading.result.message}
+				</p>
+			)}
+			{reading && proposal && (
+				<div className="mt-3 rounded border border-amber-300 bg-amber-50 p-3">
+					<p className="text-xs uppercase tracking-wide text-gray-500">
+						I understood
+					</p>
+					<p className="font-medium">{proposal.paraphrase}</p>
+					<p className="mt-1 text-gray-700">
+						{describeAction(proposal, world)}
+					</p>
+					<div className="mt-3 flex gap-2">
+						<button
+							type="button"
+							disabled={submitting}
+							onClick={() => {
+								onConfirm(proposal, reading.text);
+								setReading(null);
+								setText("");
+							}}
+							className="rounded bg-gray-900 px-3 py-1.5 text-white disabled:opacity-50"
+						>
+							Confirm
+						</button>
+						<button
+							type="button"
+							onClick={() => setReading(null)}
+							className="rounded border px-3 py-1.5 hover:bg-white"
+						>
+							Cancel
+						</button>
+					</div>
+				</div>
+			)}
+		</section>
 	);
 }
 

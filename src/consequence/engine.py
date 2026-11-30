@@ -222,6 +222,10 @@ class Engine:
         self._cascade_limit = cascade_limit
         store.run(_ensure_schema)
 
+    @property
+    def scenario(self) -> Scenario:
+        return self._scenario
+
     def start_run(self, seed: int) -> RunStarted:
         world = self._scenario.build_world()
 
