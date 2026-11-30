@@ -1,235 +1,327 @@
-Welcome to your new TanStack Start app!
+# Consequence
 
-# Getting Started
+> Every decision changes the world. Every alternative future can be explored.
 
-To run this application:
+Consequence is an open-source, graph-native simulation engine for AI-powered interactive experiences, built for the Relate by Neo4j Hackathon. People and AI agents act in a persistent, interconnected simulated world. Each decision produces deterministic, cascading and explainable consequences, and every one of them is stored in the graph with its cause.
+
+**The LLM proposes. Consequence decides.** An LLM may turn "move the Lees somewhere dry" into a structured Action, but that Action is an untrusted proposal. The engine validates it against the world, applies it, runs the Rules that make the world react, and records every step. Replay and store regeneration never call an LLM.
+
+## Showcase: Hotel Crisis Simulator
+
+A burst pipe floods floor 2 an hour before a VIP wedding party checks in. You manage guests, rooms, reservations, staff, policies and a budget. Each Turn is one decision plus its whole Cascade: moving a guest costs them satisfaction, unhappy guests cost reputation, an unhappy enough guest may post a bad review (a seeded chance), and when the party arrives each reservation is honoured, upgraded or bumped. At the end the Timeline is scored on five Objectives, and each Score line points at the Events that earned it.
+
+The demo store holds one finished Run with two Timelines:
+
+| | Main | Branch 1 (forked after Turn 1) |
+|---|---|---|
+| Contractor | standard (500, 120 min) | emergency (1500, 20 min) |
+| Flood repaired before the party? | no | yes |
+| VIP guests' satisfaction | 20, 20, 100 | 90, 90, 90 |
+| Budget left | 4400 | 3400 |
+| **Score (of 100)** | **64** | **79 (+15)** |
+
+The Branch pays 1000 more and loses 4 budget-discipline points, but wins 13 on VIP experience and 6 on fair treatment.
+
+The hotel lives only in `src/consequence/scenarios/hotel.py`. The engine in `src/consequence/engine.py` knows nothing about hotels. See [GLOSSARY.md](GLOSSARY.md) for the vocabulary (Action, Event, Cascade, Turn, Timeline, Branch, Score) and [docs/adr](docs/adr) for the decisions behind the design.
+
+## Quickstart
+
+Requirements: Python 3.13 with [uv](https://docs.astral.sh/uv/), and Node with npm.
 
 ```bash
+# Backend, on :8000. Reads and writes the store at CONSEQUENCE_STORE (default data/working.rl).
+uv sync
+uv run uvicorn consequence.api:app --factory --port 8000
+
+# Frontend, on :3000 (in another terminal)
 npm install
 npm run dev
 ```
 
-# Building For Production
+Open http://localhost:3000, start the crisis and click a suggested Action. Suggestions bypass the LLM but are fully validated.
 
-To build this application for production:
-
-```bash
-npm run build
-```
-
-## Styling
-
-This project uses [Tailwind CSS](https://tailwindcss.com/) for styling.
-
-### Removing Tailwind CSS
-
-If you prefer not to use Tailwind CSS:
-
-1. Remove the demo pages in `src/routes/demo/`
-2. Replace the Tailwind import in `src/styles.css` with your own styles
-3. Remove `tailwindcss()` from the plugins array in `vite.config.ts`
-4. Remove `@tailwindcss/vite` and `tailwindcss` from `package.json`
-
-## Linting & Formatting
-
-This project uses [Biome](https://biomejs.dev/) for linting and formatting. The following scripts are available:
-
+Free-text decisions go through the Translator, which needs a Claude API key. Without one the app still works through the suggestion buttons:
 
 ```bash
-npm run lint
-npm run format
-npm run check
+ANTHROPIC_API_KEY=sk-ant-... uv run uvicorn consequence.api:app --factory --port 8000
 ```
 
-
-## Deploy with Nitro
-
-This project uses Nitro as a generic server adapter, so it can run on any Node-compatible host.
+To browse the demo Run in the app, point the API at a copy so the committed file stays untouched:
 
 ```bash
-npm run build
-node .output/server/index.mjs
+cp data/hotel-crisis.rl /tmp/demo.rl
+CONSEQUENCE_STORE=/tmp/demo.rl uv run uvicorn consequence.api:app --factory --port 8000
+# then open http://localhost:3000/?timeline=run-1-t1  (or run-1-t2 for the Branch)
 ```
 
-The build output is a self-contained Node server. To deploy, push the `.output/` directory to your host (Render, Fly.io, your own VPS, etc.) and run the server command above.
+Other settings: `CONSEQUENCE_FRONTEND_ORIGIN` (CORS, default `http://localhost:3000`) and `VITE_API_URL` (default `http://localhost:8000`).
 
-For host-specific presets (Vercel, Netlify, Cloudflare, AWS Lambda, etc.) and tuning, see https://v3.nitro.build/deploy.
+Tests and checks: `uv run pytest`, `npx tsc --noEmit -p .`, `npm run check`.
 
-
-## Shadcn
-
-Add components using the latest version of [Shadcn](https://ui.shadcn.com/).
+## Regenerate the demo store
 
 ```bash
-pnpm dlx shadcn@latest add button
+uv run python -m consequence.demo              # rewrites data/hotel-crisis.rl
+uv run python -m consequence.demo --store /tmp/other.rl
 ```
 
+The script deletes any existing file, starts a Run with seed 11, plays scripted Actions through the Engine until Main ends, forks a Branch after Turn 1, plays different Actions until it ends, and stores both Scores. It includes two Rejected Actions and two Chance Outcomes. The result is deterministic: `tests/test_demo.py` builds it twice and compares history, world, Scores and the comparison through the Engine. Relate's relationship elementIds are not assumed to repeat between fresh stores, so the byte-for-byte file may differ even though everything the engine reads is identical.
 
-## T3Env
+## Graph schema
 
-- You can use T3Env to add type safety to your environment variables.
-- Add Environment variables to the `src/env.mjs` file.
-- Use the environment variables in your code.
+Everything lives in one Relate store (see [ADR-0001](docs/adr/0001-causality-lives-in-the-graph.md), [ADR-0002](docs/adr/0002-embedded-relate-single-writer.md), [ADR-0003](docs/adr/0003-branches-copy-world-within-one-store.md)). Counts below are for the demo store.
 
-### Usage
-
-```ts
-import { env } from "#/env";
-
-console.log(env.VITE_APP_TITLE);
+```
+(Run)-[:HAS_TIMELINE]->(Timeline)
+(Timeline)-[:FORKED_FROM {at_turn}]->(Turn)           the Branch's fork point, in its parent
+(Turn)-[:IN_TIMELINE]->(Timeline)    (Turn)-[:NEXT]->(Turn)    (Turn)-[:STARTED_BY]->(Action)
+(Action)-[:ATTEMPTED_IN {after_turn}]->(Timeline)     Rejected Actions only
+(Event)-[:IN_TURN]->(Turn)
+(Event)-[:CAUSED_BY]->(Action | Event)                the causal link
+(Event)-[:AFFECTED {property, before, after, kind, n}]->(Entity)
+(Timeline)-[:SCORED]->(ScoreLine)-[:EVIDENCED_BY {n}]->(Event)
+(Entity:Guest|Room|Staff|Reservation|Policy|Hotel)-[:STAYS_IN|HOLDS|RESERVED|WORKS_AT|ASSIGNED_TO|HAS_POLICY]->(Entity)
 ```
 
+| Label | Key properties |
+|---|---|
+| `Run` | `id`, `scenario`, `seed` |
+| `Timeline` | `id`, `name`, `status` (`active`/`ended`), `end_reason`, `turn_cap`, `seq`, `fork_turn`, `parent` (Branches) |
+| `Turn` | `id`, `number`, `sim_time` |
+| `Action` | `id`, `type`, `params_json`, `status` (`accepted`/`rejected`), `input_text` (the natural-language annotation, if any); rejected ones add `reason`, `reasons_json`, `seq` |
+| `Event` | `id`, `type`, `summary`, `seq`, `sim_time`, `chance_json` (Chance Outcomes: label, probability, roll, happened) |
+| `ScoreLine` | `id`, `seq`, `objective`, `points`, `max`, `explanation` |
+| `Entity` (plus `Guest`, `Room`, ...) | `uid` (stable across Timelines), `timeline_id`, and the Scenario's own properties |
 
+Notes:
 
+- A Branch copies the world's entities into its own `timeline_id`, so the same `uid` exists once per Timeline. Turns up to the fork point stay in the parent and are reached through `FORKED_FROM`.
+- `AFFECTED` records each change exactly: `kind` is `set` (a property goes from `before` to `after`), or `link`/`unlink` (a relationship of type `property`; `after`/`before` hold the other end's uid). Relationship changes also carry `relationship_id`.
+- Maps are stored as JSON strings (`params_json`, `reasons_json`, `chance_json`) because Relate rejects nested map properties.
+- Every Event has exactly one `CAUSED_BY`: the Action that started its Turn, or the Event a Rule reacted to. Walk the chain to explain any value.
+- A Branch's IDs are prefixed by its own timeline (`run-1-t2-ev-6`). Its Turns 2 to 6 live in `run-1-t2`; Turn 1 is `run-1-t1-turn-1`.
 
+## Open the store
 
+The committed store is `data/hotel-crisis.rl`. Open a copy, because Relate locks a store while it is open.
 
-## Routing
+**Relate CLI.** Install and the query form below come from the [Relate docs](https://relatedb.ai/docs). I could not run the CLI in the environment this README was written in, so the CLI line is unverified here. Check `relate --help` and `relate agent-context` for your version.
 
-This project uses [TanStack Router](https://tanstack.com/router) with file-based routing. Routes are managed as files in `src/routes`.
-
-### Adding A Route
-
-To add a new route to your application just add a new file in the `./src/routes` directory.
-
-TanStack will automatically generate the content of the route file for you.
-
-Now that you have two routes you can use a `Link` component to navigate between them.
-
-### Adding Links
-
-To use SPA (Single Page Application) navigation you will need to import the `Link` component from `@tanstack/react-router`.
-
-```tsx
-import { Link } from "@tanstack/react-router";
+```bash
+curl -sSfL https://relatedb.ai/install.sh | bash
+relate --database ./data/hotel-crisis.rl --read-only --mode envelope "MATCH (n) RETURN count(n) AS n"
 ```
 
-Then anywhere in your JSX you can use it like so:
+**Python (verified with relate-db 1.4.0).** Every query below was run this way against the committed store:
 
-```tsx
-<Link to="/about">About</Link>
+```python
+import relate
+
+conn = relate.connect("data/hotel-crisis.rl")   # a copy is safest
+for row in conn.execute("MATCH (n:Hotel) RETURN n.timeline_id AS timeline, n.budget AS budget"):
+    print(dict(row))
+conn.close()
 ```
 
-This will create a link that will navigate to the `/about` route.
+Return properties (`n.name`), not whole nodes: a node prints as `Node(id=..., labels=[...])` without its properties.
 
-More information on the `Link` component can be found in the [Link documentation](https://tanstack.com/router/v1/docs/framework/react/api/router/linkComponent).
+## Ready-to-paste Cypher
 
-### Using A Layout
+All of these were executed against the committed store with relate-db 1.4.0. Output is trimmed to a few rows.
 
-In the File Based Routing setup the layout is located in `src/routes/__root.tsx`. Anything you add to the root route will appear in all the routes. The route content will appear in the JSX where you render `{children}` in the `shellComponent`.
+### 1. A Turn's Cascade
 
-Here is an example layout that includes a header:
+Every Event in Main's Turn 6 (the VIP party arrives), with what each one was caused by. `CAUSED_BY` points at the Action or Event that started it.
 
-```tsx
-import { HeadContent, Scripts, createRootRoute } from '@tanstack/react-router'
-
-export const Route = createRootRoute({
-  head: () => ({
-    meta: [
-      { charSet: 'utf-8' },
-      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-      { title: 'My App' },
-    ],
-  }),
-  shellComponent: ({ children }) => (
-    <html lang="en">
-      <head>
-        <HeadContent />
-      </head>
-      <body>
-        <header>
-          <nav>
-            <Link to="/">Home</Link>
-            <Link to="/about">About</Link>
-          </nav>
-        </header>
-        {children}
-        <Scripts />
-      </body>
-    </html>
-  ),
-})
+```cypher
+MATCH (e:Event)-[:IN_TURN]->(:Turn {id: 'run-1-t1-turn-6'})
+OPTIONAL MATCH (e)-[:CAUSED_BY]->(c)
+RETURN e.seq AS seq, e.type AS type, c.id AS caused_by, e.summary AS summary
+ORDER BY e.seq
 ```
 
-More information on layouts can be found in the [Layouts documentation](https://tanstack.com/router/latest/docs/framework/react/guide/routing-concepts#layouts).
+Sample output (15 rows, first 7):
 
-## Server Functions
-
-TanStack Start provides server functions that allow you to write server-side code that seamlessly integrates with your client components.
-
-```tsx
-import { createServerFn } from '@tanstack/react-start'
-
-const getServerTime = createServerFn({
-  method: 'GET',
-}).handler(async () => {
-  return new Date().toISOString()
-})
-
-// Use in a component
-function MyComponent() {
-  const [time, setTime] = useState('')
-  
-  useEffect(() => {
-    getServerTime().then(setTime)
-  }, [])
-  
-  return <div>Server time: {time}</div>
-}
+```text
+seq=1 | type=staff_assigned | caused_by=run-1-t1-act-6 | summary=Duty manager was assigned to prepare Room 303: hours worked 6 -> 10
+seq=2 | type=clock_advanced | caused_by=run-1-t1-act-6 | summary=The clock advanced 10 minutes to T+60 min
+seq=3 | type=satisfaction_changed | caused_by=run-1-t1-ev-27 | summary=Ana lost 5 satisfaction: still in flooded Room 204
+seq=4 | type=repair_progressed | caused_by=run-1-t1-ev-27 | summary=The repair has 70 minutes to go
+seq=5 | type=vip_party_arrived | caused_by=run-1-t1-ev-27 | summary=The VIP wedding party arrived at T+60 min
+seq=6 | type=vip_reservation_resolved | caused_by=run-1-t1-ev-30 | summary=Reservation 202 upgraded: Room 202 is out of service, so Wedding party lead checked in to Suite 501
+seq=7 | type=vip_reservation_resolved | caused_by=run-1-t1-ev-30 | summary=Reservation 203 bumped: Room 203 is out of service and no better room is free, so Wedding guest was sent elsewhere
 ```
 
-## API Routes
+### 2. The Branch point
 
-You can create API routes by using the `server` property in your route definitions:
+Where the Branch forked: it shares its parent's Turns up to `at_turn`.
 
-```tsx
-import { createFileRoute } from '@tanstack/react-router'
-import { json } from '@tanstack/react-start'
-
-export const Route = createFileRoute('/api/hello')({
-  server: {
-    handlers: {
-      GET: () => json({ message: 'Hello, World!' }),
-    },
-  },
-})
+```cypher
+MATCH (b:Timeline)-[f:FORKED_FROM]->(x:Turn)
+RETURN b.id AS branch, b.parent AS parent, f.at_turn AS at_turn, x.id AS shared_turn
 ```
 
-## Data Fetching
+Sample output (1 rows):
 
-There are multiple ways to fetch data in your application. You can use TanStack Query to fetch data from a server. But you can also use the `loader` functionality built into TanStack Router to load the data for a route before it's rendered.
-
-For example:
-
-```tsx
-import { createFileRoute } from '@tanstack/react-router'
-
-export const Route = createFileRoute('/people')({
-  loader: async () => {
-    const response = await fetch('https://swapi.dev/api/people')
-    return response.json()
-  },
-  component: PeopleComponent,
-})
-
-function PeopleComponent() {
-  const data = Route.useLoaderData()
-  return (
-    <ul>
-      {data.results.map((person) => (
-        <li key={person.name}>{person.name}</li>
-      ))}
-    </ul>
-  )
-}
+```text
+branch=run-1-t2 | parent=run-1-t1 | at_turn=1 | shared_turn=run-1-t1-turn-1
 ```
 
-Loaders simplify your data fetching logic dramatically. Check out more information in the [Loader documentation](https://tanstack.com/router/latest/docs/framework/react/guide/data-loading#loader-parameters).
+### 3. Compare the Branches' final world
 
+Entities are copied per Timeline and share a `uid`, so compare by `timeline_id`.
 
+```cypher
+MATCH (n:Hotel)
+RETURN n.timeline_id AS timeline, n.budget AS budget, n.reputation AS reputation, n.repaired AS repaired
+ORDER BY timeline
+```
 
-# Learn More
+Sample output (2 rows):
 
-You can learn more about all of the offerings from TanStack in the [TanStack documentation](https://tanstack.com).
+```text
+timeline=run-1-t1 | budget=4400 | reputation=63 | repaired=False
+timeline=run-1-t2 | budget=3400 | reputation=68 | repaired=True
+```
 
-For TanStack Start specific documentation, visit [TanStack Start](https://tanstack.com/start).
+### 4. Compare the Branches' Scores
+
+Score difference first: each Objective in both Timelines.
+
+```cypher
+MATCH (t:Timeline)-[:SCORED]->(s:ScoreLine)
+RETURN s.objective AS objective, t.name AS timeline, s.points AS points, s.max AS max
+ORDER BY s.seq, timeline
+```
+
+Sample output (10 rows, first 4):
+
+```text
+objective=VIP experience | timeline=Branch 1 | points=27 | max=30
+objective=VIP experience | timeline=Main | points=14 | max=30
+objective=Fair treatment of displaced guests | timeline=Branch 1 | points=15 | max=25
+objective=Fair treatment of displaced guests | timeline=Main | points=9 | max=25
+```
+
+### 5. Compare the VIP guests
+
+The graph difference behind the VIP experience points.
+
+```cypher
+MATCH (g:Guest {vip: true})
+RETURN g.uid AS guest, g.timeline_id AS timeline, g.satisfaction AS satisfaction
+ORDER BY guest, timeline
+```
+
+Sample output (6 rows):
+
+```text
+guest=guest-vip-2 | timeline=run-1-t1 | satisfaction=20
+guest=guest-vip-2 | timeline=run-1-t2 | satisfaction=90
+guest=guest-vip-3 | timeline=run-1-t1 | satisfaction=20
+guest=guest-vip-3 | timeline=run-1-t2 | satisfaction=90
+guest=guest-vip-lead | timeline=run-1-t1 | satisfaction=100
+guest=guest-vip-lead | timeline=run-1-t2 | satisfaction=90
+```
+
+### 6. Why did reputation drop?
+
+Take the last Event that lowered Main's hotel reputation and walk its `CAUSED_BY` chain back to the Action that started the Turn. Hop 1 is the direct cause. Actions have no `summary`, so the last row shows `None`.
+
+```cypher
+MATCH p = (e:Event {id: 'run-1-t1-ev-40'})-[:CAUSED_BY*1..10]->(c)
+RETURN length(p) AS hops, c.id AS id, c.type AS type, c.summary AS summary
+ORDER BY hops
+```
+
+Sample output (5 rows):
+
+```text
+hops=1 | id=run-1-t1-ev-36 | type=satisfaction_changed | summary=Wedding guest lost 50 satisfaction: their reservation was bumped
+hops=2 | id=run-1-t1-ev-33 | type=vip_reservation_resolved | summary=Reservation 204 bumped: Room 204 is out of service and no better room is free, so Wedding guest was sent elsewhere
+hops=3 | id=run-1-t1-ev-30 | type=vip_party_arrived | summary=The VIP wedding party arrived at T+60 min
+hops=4 | id=run-1-t1-ev-27 | type=clock_advanced | summary=The clock advanced 10 minutes to T+60 min
+hops=5 | id=run-1-t1-act-6 | type=assign_staff | summary=None
+```
+
+### 7. Every reputation change in Main
+
+`AFFECTED` records the exact before and after on the entity.
+
+```cypher
+MATCH (e:Event)-[r:AFFECTED]->(n:Hotel {timeline_id: 'run-1-t1'})
+WHERE r.property = 'reputation'
+RETURN e.id AS event, r.before AS before, r.after AS after, e.summary AS summary
+ORDER BY e.seq
+```
+
+Sample output (5 rows):
+
+```text
+event=run-1-t1-ev-3 | before=70 | after=69 | summary=Lee family is now unhappy (satisfaction below 65): hotel reputation -1
+event=run-1-t1-ev-11 | before=69 | after=68 | summary=Ana is now unhappy (satisfaction below 65): hotel reputation -1
+event=run-1-t1-ev-37 | before=68 | after=67 | summary=Wedding guest is now unhappy (satisfaction below 65): hotel reputation -1
+event=run-1-t1-ev-39 | before=67 | after=66 | summary=Wedding guest is now unhappy (satisfaction below 65): hotel reputation -1
+event=run-1-t1-ev-40 | before=66 | after=63 | summary=Wedding guest posted a bad review: hotel reputation 66 -> 63
+```
+
+### 8. Score lines with their evidence
+
+Each Score line points at the Events that earned or cost its points.
+
+```cypher
+MATCH (:Timeline {id: 'run-1-t1'})-[:SCORED]->(s:ScoreLine {objective: 'Reputation'})-[r:EVIDENCED_BY]->(e:Event)
+RETURN s.points AS points, s.explanation AS why, e.id AS event, e.summary AS summary
+ORDER BY r.n
+```
+
+Sample output (5 rows, first 3):
+
+```text
+points=9 | why=Reputation went from 70 to 63, with 1 bad review | event=run-1-t1-ev-3 | summary=Lee family is now unhappy (satisfaction below 65): hotel reputation -1
+points=9 | why=Reputation went from 70 to 63, with 1 bad review | event=run-1-t1-ev-11 | summary=Ana is now unhappy (satisfaction below 65): hotel reputation -1
+points=9 | why=Reputation went from 70 to 63, with 1 bad review | event=run-1-t1-ev-37 | summary=Wedding guest is now unhappy (satisfaction below 65): hotel reputation -1
+```
+
+### 9. Rejected Actions and their reasons
+
+Refused Actions are recorded, not applied.
+
+```cypher
+MATCH (a:Action {status: 'rejected'})-[r:ATTEMPTED_IN]->(t:Timeline)
+RETURN t.name AS timeline, r.after_turn AS after_turn, a.type AS type, a.params_json AS params, a.reason AS reason, a.input_text AS said
+ORDER BY a.id
+```
+
+Sample output (2 rows):
+
+```text
+timeline=Main | after_turn=0 | type=relocate_guest | params={"guest": "guest-lee", "room": "room-201"} | reason=Room 201 is out of service | said=Put the Lees in 201
+timeline=Main | after_turn=2 | type=compensate_guest | params={"amount": 100, "guest": "guest-lee", "kind": "discount"} | reason=a discount is a refund and the No refunds policy is active | said=None
+```
+
+### 10. Chance Outcomes
+
+Seeded draws, including the one that did not come off. `chance_json` holds the probability and the roll.
+
+```cypher
+MATCH (e:Event)
+WHERE e.chance_json IS NOT NULL
+RETURN e.id AS event, e.type AS type, e.chance_json AS chance
+ORDER BY e.seq
+```
+
+Sample output (2 rows):
+
+```text
+event=run-1-t1-ev-38 | type=chance_resolved | chance=[{"label": "Wedding guest posts a bad review", "probability": 0.3, "roll": 0.41540569669361804, "happened": false}]
+event=run-1-t1-ev-40 | type=bad_review_posted | chance=[{"label": "Wedding guest posts a bad review", "probability": 0.3, "roll": 0.15534000917953272, "happened": true}]
+```
+
+## Where things are
+
+- `src/consequence/engine.py`: the domain-independent engine (Turns, Cascades, branching, scoring, comparison).
+- `src/consequence/scenarios/hotel.py`: the Hotel Crisis Scenario (Action types, Rules, Objectives).
+- `src/consequence/api.py`: the JSON HTTP API. `src/routes/`, `src/components/`: the TanStack Start UI, which only presents.
+- `src/consequence/demo.py`: rebuilds the demo store. `tests/`: pytest suite, run against temporary stores.
+- [GLOSSARY.md](GLOSSARY.md) and [docs/adr](docs/adr): vocabulary and architecture decisions.
