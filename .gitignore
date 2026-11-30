@@ -1,3 +1,16 @@
+# Node / TanStack Start
+node_modules
+dist
+dist-ssr
+*.local
+.nitro
+.tanstack
+.wrangler
+.output
+.vinxi
+__unconfig*
+todos.json
+
 # Python
 .venv/
 venv/
@@ -12,7 +25,6 @@ __pycache__/
 # OS / editors
 .DS_Store
 .idea/
-.vscode/
 *.swp
 *~
 
