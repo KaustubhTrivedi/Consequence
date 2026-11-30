@@ -58,6 +58,12 @@ GUEST_SERVICES_BONUS = 5
 REPAIR_ASSIST_MINUTES = 10
 # Satisfaction below this level starts to hurt the hotel's reputation.
 UNHAPPY_BELOW = 65
+# A guest whose satisfaction falls below this may post a bad review. The chance grows by
+# BAD_REVIEW_PERCENT_PER_POINT percent for every point of satisfaction under the line.
+BAD_REVIEW_BELOW = 30
+BAD_REVIEW_PERCENT_PER_POINT = 3
+# A bad review costs the hotel this much reputation.
+BAD_REVIEW_REPUTATION_COST = 3
 
 
 def _room(number: int, *, suite: bool = False) -> EntitySpec:
@@ -591,6 +597,32 @@ def converted_credit_restores_satisfaction(world: WorldReader, event: EventSpec)
     return _satisfaction_change(world, event.data["guest"], event.data["points"], "their unused compensation credit")
 
 
+def unhappy_guests_may_post_bad_reviews(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    """A guest whose satisfaction falls below BAD_REVIEW_BELOW rolls a seeded chance to post a bad review.
+
+    The chance is BAD_REVIEW_PERCENT_PER_POINT percent for each point under the line, so the unhappier
+    the guest, the likelier. It is rolled once, when satisfaction crosses the line. A bad review that
+    happens lowers the hotel's reputation.
+    """
+    before, after = event.data["before"], event.data["after"]
+    if not (before >= BAD_REVIEW_BELOW > after):
+        return []
+    guest = event.data["guest"]
+    percent = (BAD_REVIEW_BELOW - after) * BAD_REVIEW_PERCENT_PER_POINT
+    if not world.chance(min(100, percent) / 100, f"{_name(world, guest)} posts a bad review"):
+        return []
+    reputation = world.entity("hotel")["reputation"]  # type: ignore[index]
+    return [
+        EventSpec(
+            "bad_review_posted",
+            f"{_name(world, guest)} posted a bad review: hotel reputation {reputation} -> "
+            f"{reputation - BAD_REVIEW_REPUTATION_COST}",
+            [SetProperty("hotel", "reputation", reputation - BAD_REVIEW_REPUTATION_COST)],
+            {"guest": guest},
+        )
+    ]
+
+
 def vip_party_arrives(world: WorldReader, event: EventSpec) -> list[EventSpec]:
     if event.data["sim_time"] < VIP_ARRIVAL_MINUTES or world.entity("hotel")["vip_arrived"]:  # type: ignore[index]
         return []
@@ -772,6 +804,7 @@ HOTEL = Scenario(
         Rule("staff_fatigued", fatigue_lowers_served_guests_satisfaction),
         Rule("policy_overridden", override_hurts_reputation),
         Rule("satisfaction_changed", unhappy_guests_hurt_reputation),
+        Rule("satisfaction_changed", unhappy_guests_may_post_bad_reviews),
         Rule(CLOCK_ADVANCED, displaced_guests_lose_satisfaction),
         Rule(CLOCK_ADVANCED, repair_progresses),
         Rule(CLOCK_ADVANCED, vip_party_arrives),

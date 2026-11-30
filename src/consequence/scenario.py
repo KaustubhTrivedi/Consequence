@@ -95,6 +95,14 @@ class WorldReader(Protocol):
         """Uids at the other end of `rel_type` relationships, in uid order."""
         ...
 
+    def chance(self, probability: float, label: str) -> bool:
+        """True with this probability, rolled from the Turn's seeded RNG (the only source of randomness).
+
+        The probability and roll are recorded on the first Event the same effect or Rule call
+        returns, so a chance that produces no Event leaves no trace. Only available while a Turn runs.
+        """
+        ...
+
 
 def _no_preconditions(world: WorldReader, params: Any) -> list[str]:
     return []

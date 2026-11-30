@@ -6,6 +6,7 @@ import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
 import {
 	type Accepted,
 	type ActionResult,
+	type CascadeEvent,
 	type EntityView,
 	type Explanation,
 	fetchExplanation,
@@ -25,6 +26,7 @@ import {
 } from "#/lib/api";
 import {
 	describeAction,
+	describeChance,
 	describeChange,
 	HOTEL_BANDS,
 	HOTEL_LEGEND,
@@ -320,6 +322,7 @@ function HistoryPanel({
 											className={`w-full rounded px-2 py-1 text-left hover:bg-amber-50 ${event.id === selectedEventId ? "bg-amber-100" : ""}`}
 										>
 											{event.summary}
+											<ChanceNote event={event} />
 										</button>
 									</li>
 								))}
@@ -362,6 +365,7 @@ function ExplanationPanel({
 				{explanation.chain.map((event) => (
 					<li key={event.id} className="border-l-2 border-amber-400 pl-3">
 						<p className="font-medium">{event.summary}</p>
+						<ChanceNote event={event} />
 						<ul className="text-gray-600">
 							{event.changes.map((c) => (
 								<li
@@ -419,6 +423,7 @@ function CascadePanel({
 							<p className="font-medium">
 								{i + 1}. {event.summary}
 							</p>
+							<ChanceNote event={event} />
 							<p className="text-xs text-gray-500">
 								{causeStep < 0
 									? "caused by your action"
@@ -438,6 +443,15 @@ function CascadePanel({
 				})}
 			</ol>
 		</section>
+	);
+}
+
+function ChanceNote({ event }: { event: CascadeEvent }) {
+	if (event.chance.length === 0) return null;
+	return (
+		<span className="block text-xs text-purple-700">
+			{event.chance.map((c) => `${c.label}: ${describeChance(c)}`).join("; ")}
+		</span>
 	);
 }
 

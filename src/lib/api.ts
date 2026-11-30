@@ -83,12 +83,22 @@ export interface AppliedChange {
 	relationship_id: string | null;
 }
 
+/** A seeded chance an Event depended on: its probability, the roll and whether it came off. */
+export interface ChanceOutcome {
+	label: string;
+	probability: number;
+	roll: number;
+	happened: boolean;
+}
+
 export interface CascadeEvent {
 	id: string;
 	type: string;
 	summary: string;
 	cause: string;
 	changes: AppliedChange[];
+	/** Empty for a deterministic Event. */
+	chance: ChanceOutcome[];
 }
 
 export interface Accepted {

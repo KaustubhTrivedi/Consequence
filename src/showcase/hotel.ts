@@ -6,6 +6,7 @@ import type { WorldEdge, WorldNode } from "#/components/graph/WorldGraph";
 import type {
 	ActionRecord,
 	AppliedChange,
+	ChanceOutcome,
 	EntityView,
 	PropValue,
 	WorldView,
@@ -111,4 +112,9 @@ export function describeAction(
 		details.length ? `(${details.join(", ")})` : "",
 	].filter(Boolean);
 	return `${action.type.replaceAll("_", " ")}${parts.length ? `: ${parts.join(" ")}` : ""}`;
+}
+
+/** "chance 30%, rolled 0.20" for an outcome that decided an Event. */
+export function describeChance(outcome: ChanceOutcome): string {
+	return `chance ${Math.round(outcome.probability * 100)}%, rolled ${outcome.roll.toFixed(2)}`;
 }

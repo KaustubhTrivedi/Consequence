@@ -132,3 +132,22 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         assert ended.status_code == 409
         assert "ended" in ended.json()["detail"]
         assert client.get("/timelines/run-404-t1").status_code == 404
+
+
+def test_chance_outcomes_are_in_the_history_json(tmp_path):
+    with TestClient(create_app(tmp_path / "api-chance.rl")) as client:
+        timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper"):
+            client.post(
+                f"/timelines/{timeline_id}/actions",
+                json={"type": "assign_staff", "params": {"staff": staff, "task": "prepare_room", "target": "room-303"}},
+            )
+
+        events = [e for t in client.get(f"/timelines/{timeline_id}/history").json()["turns"] for e in t["cascade"]]
+
+        [first, _] = [e for e in events if e["type"] == "bad_review_posted"]
+        assert (first["chance"][0]["label"], first["chance"][0]["probability"], first["chance"][0]["happened"]) == (
+            "Wedding guest posts a bad review", 0.3, True,
+        )
+        assert round(first["chance"][0]["roll"], 4) == 0.2016
+        assert all(e["chance"] == [] for e in events if e["type"] == "clock_advanced")

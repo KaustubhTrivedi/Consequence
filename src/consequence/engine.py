@@ -1,9 +1,11 @@
 """The engine's public interface: domain-independent simulation over Relate."""
 
+import hashlib
 import json
+import random
 import re
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
 import relate
@@ -109,12 +111,24 @@ class AppliedChange:
 
 
 @dataclass(frozen=True)
+class ChanceOutcome:
+    """One seeded chance an Event depended on: its probability, the roll, and whether it came off."""
+
+    label: str
+    probability: float
+    roll: float
+    happened: bool
+
+
+@dataclass(frozen=True)
 class CascadeEvent:
     id: str
     type: str
     summary: str
     cause: str
     changes: list[AppliedChange]
+    # The chance outcomes that decided this Event, in draw order; empty for a deterministic Event.
+    chance: list[ChanceOutcome] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -336,14 +350,17 @@ class Engine:
                 "MATCH (e:Event)-[:IN_TURN]->(turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), "
                 "(e)-[:CAUSED_BY]->(c) "
                 "RETURN turn.id AS turn_id, e.id AS id, e.type AS type, e.summary AS summary, "
-                "c.id AS cause ORDER BY turn.number, e.seq",
+                "c.id AS cause, e.chance_json AS chance ORDER BY turn.number, e.seq",
                 {"t": timeline_id},
             )
             changes = _changes_by_event(tx, [row["id"] for row in event_rows])
             cascades: dict[str, list[CascadeEvent]] = {}
             for row in event_rows:
                 cascades.setdefault(row["turn_id"], []).append(
-                    CascadeEvent(row["id"], row["type"], row["summary"], row["cause"], changes.get(row["id"], []))
+                    CascadeEvent(
+                        row["id"], row["type"], row["summary"], row["cause"], changes.get(row["id"], []),
+                        _chance_from_json(row["chance"]),
+                    )
                 )
             rejected = tx.execute(
                 "MATCH (a:Action {status: 'rejected'})-[r:ATTEMPTED_IN]->(:Timeline {id: $t}) "
@@ -380,7 +397,8 @@ class Engine:
             while True:
                 rows = tx.execute(
                     "MATCH (e:Event {id: $id})-[:CAUSED_BY]->(c) "
-                    "RETURN e.id AS id, e.type AS type, e.summary AS summary, c.id AS cause, labels(c) AS labels",
+                    "RETURN e.id AS id, e.type AS type, e.summary AS summary, c.id AS cause, labels(c) AS labels, "
+                    "e.chance_json AS chance",
                     {"id": current},
                 )
                 if not rows:
@@ -392,7 +410,10 @@ class Engine:
             chain_rows.reverse()
             changes = _changes_by_event(tx, [row["id"] for row in chain_rows])
             chain = [
-                CascadeEvent(r["id"], r["type"], r["summary"], r["cause"], changes.get(r["id"], []))
+                CascadeEvent(
+                    r["id"], r["type"], r["summary"], r["cause"], changes.get(r["id"], []),
+                    _chance_from_json(r["chance"]),
+                )
                 for r in chain_rows
             ]
             [a] = tx.execute(
@@ -422,8 +443,8 @@ class Engine:
             # Everything is decided inside the Turn's transaction, so an ended Timeline is
             # refused before anything else, and the turn cap is the one stored on the Timeline.
             rows = tx.execute(
-                "MATCH (t:Timeline {id: $t}) "
-                "RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap",
+                "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) "
+                "RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap, r.seed AS seed",
                 {"t": timeline_id},
             )
             if not rows:
@@ -443,7 +464,7 @@ class Engine:
             step = self._scenario.clock_step
             taken = _turn_count(tx, timeline_id)
             start = taken * step
-            reader = _Reader(tx, timeline_id, start)
+            reader = _Reader(tx, timeline_id, start, _turn_rng(rows[0]["seed"], taken + 1))
             if reasons := kind.preconditions(reader, validated):
                 raise _Refused(reasons, validated.model_dump(mode="json"))
             recorder = _TurnRecorder(tx, timeline_id, self._cascade_limit)
@@ -457,11 +478,15 @@ class Engine:
                     for rule in self._scenario.rules:
                         if rule.on != spec.type:
                             continue
-                        for produced in rule.react(reader, spec):
-                            queue.append((produced, recorder.record(produced, event_id)))
+                        produced = rule.react(reader, spec)
+                        chance = reader.take_chances()
+                        for n, event in enumerate(produced):
+                            queue.append((event, recorder.record(event, event_id, chance if n == 0 else [])))
 
-            for spec in kind.effect(reader, validated):
-                queue.append((spec, recorder.record(spec, recorder.action_id)))
+            effects = kind.effect(reader, validated)
+            chance = reader.take_chances()
+            for n, spec in enumerate(effects):
+                queue.append((spec, recorder.record(spec, recorder.action_id, chance if n == 0 else [])))
             cascade()
             # The Action's Cascade is done; now the clock moves and time-based Rules get their turn.
             now = start + step
@@ -555,6 +580,19 @@ def _highlight(events: list[CascadeEvent]) -> list[str]:
     return highlight
 
 
+def _turn_rng(seed: int, turn_number: int) -> random.Random:
+    """The Turn's RNG: from the Run seed and Turn number only, so a Branch rolls its parent's draws.
+
+    A stable hash, not Python's salted `hash()`, keeps it identical across processes.
+    """
+    digest = hashlib.sha256(f"{seed}:{turn_number}".encode()).digest()
+    return random.Random(int.from_bytes(digest[:8], "big"))
+
+
+def _chance_from_json(raw: str | None) -> list[ChanceOutcome]:
+    return [ChanceOutcome(**c) for c in json.loads(raw)] if raw else []
+
+
 def _turn_count(tx: Transaction, timeline_id: str) -> int:
     [row] = tx.execute(
         "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) RETURN count(turn) AS n", {"t": timeline_id}
@@ -570,10 +608,30 @@ def _require_timeline(tx: Transaction, timeline_id: str) -> None:
 class _Reader:
     """WorldReader over one Timeline, inside the current transaction."""
 
-    def __init__(self, tx: Transaction, timeline_id: str, sim_time: int = 0) -> None:
+    def __init__(
+        self, tx: Transaction, timeline_id: str, sim_time: int = 0, rng: random.Random | None = None
+    ) -> None:
         self._tx = tx
         self._t = timeline_id
         self.sim_time = sim_time
+        self._rng = rng
+        self._chances: list[ChanceOutcome] = []
+
+    def chance(self, probability: float, label: str) -> bool:
+        """Roll the Turn's seeded RNG: True with this probability. The outcome is recorded on the Event that follows."""
+        if self._rng is None:
+            raise RuntimeError("chance is only available while a Turn runs")
+        if not 0 <= probability <= 1:
+            raise ValueError(f"probability must be between 0 and 1, got {probability}")
+        roll = self._rng.random()
+        outcome = ChanceOutcome(label, probability, roll, roll < probability)
+        self._chances.append(outcome)
+        return outcome.happened
+
+    def take_chances(self) -> list[ChanceOutcome]:
+        """The outcomes rolled since the last call, in draw order."""
+        taken, self._chances = self._chances, []
+        return taken
 
     def entity(self, uid: str) -> dict[str, Any] | None:
         rows = self._tx.execute(
@@ -653,7 +711,7 @@ class _TurnRecorder:
                 {"prev": f"{t}-turn-{self.number - 1}", "turn": self.turn_id},
             )
 
-    def record(self, spec: EventSpec, cause_id: str) -> str:
+    def record(self, spec: EventSpec, cause_id: str, chance: list[ChanceOutcome] | None = None) -> str:
         """Apply `spec`'s changes, store it with its cause and AFFECTED links, and return its id."""
         if len(self._events) >= self._limit:
             raise CascadeLimitExceeded(f"cascade exceeded {self._limit} events")
@@ -661,16 +719,16 @@ class _TurnRecorder:
         event_id = f"{self._t}-ev-{self._event_base + seq}"
         applied = [self._apply(change) for change in spec.changes]
         cause_label = "Action" if cause_id == self.action_id else "Event"
+        props: dict[str, Any] = {
+            "id": event_id, "type": spec.type, "summary": spec.summary, "seq": seq, "sim_time": self.sim_time,
+        }
+        if chance:
+            props["chance_json"] = json.dumps([asdict(c) for c in chance])
         self._tx.execute(
             f"MATCH (turn:Turn {{id: $turn}}), (cause:{cause_label} {{id: $cause}}) "
-            "CREATE (e:Event {id: $id, type: $type, summary: $summary, seq: $seq, sim_time: $time}), "
-            "(e)-[:IN_TURN]->(turn), (e)-[:CAUSED_BY]->(cause)",
+            "CREATE (e:Event $props), (e)-[:IN_TURN]->(turn), (e)-[:CAUSED_BY]->(cause)",
             {
-                "id": event_id,
-                "type": spec.type,
-                "summary": spec.summary,
-                "seq": seq,
-                "time": self.sim_time,
+                "props": props,
                 "turn": self.turn_id,
                 "cause": cause_id,
             },
@@ -697,7 +755,7 @@ class _TurnRecorder:
                 }
                 if other != a.entity:
                     self._affect(event_id, other, swapped)
-        self._events.append(CascadeEvent(event_id, spec.type, spec.summary, cause_id, applied))
+        self._events.append(CascadeEvent(event_id, spec.type, spec.summary, cause_id, applied, chance or []))
         return event_id
 
     def _affect(self, event_id: str, uid: str, props: dict[str, Any]) -> None:
