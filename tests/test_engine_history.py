@@ -43,6 +43,7 @@ def test_history_lists_turns_in_order_with_actions_cascades_and_rejections(store
         (f"{timeline}-ev-1", "bumped", "a rose by 5", f"{timeline}-act-1"),
         (f"{timeline}-ev-2", "fed", "b was fed", f"{timeline}-ev-1"),
         (f"{timeline}-ev-3", "marked", "b saw its feeder", f"{timeline}-ev-2"),
+        (f"{timeline}-ev-4", "clock_advanced", "The clock advanced 1 minutes to T+1 min", f"{timeline}-act-1"),
     ]
     assert [(c.kind, c.entity, c.property, c.before, c.after) for c in first.cascade[0].changes] == [
         ("set", "a", "value", 1, 6),

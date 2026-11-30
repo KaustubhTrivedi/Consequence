@@ -89,13 +89,14 @@ def test_relocating_a_stranded_guest_cascades_to_satisfaction_and_reputation(pla
 
     result = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
 
-    assert [(e.type, e.cause == result.action_id) for e in result.cascade] == [
+    assert [(e.type, e.cause == result.action_id) for e in result.cascade[:3]] == [
         ("guest_relocated", True),
         ("satisfaction_changed", False),
         ("reputation_changed", False),
     ]
     assert result.cascade[0].summary == "Lee family moved from Room 203 to Room 303"
-    moved, upset, reputation = result.cascade
+    moved, upset, reputation = result.cascade[:3]
+    assert [e.type for e in result.cascade[3:]] == ["clock_advanced", "satisfaction_changed"]  # Ana, still stranded
     assert upset.cause == moved.id and reputation.cause == upset.id
     assert [(c.entity, c.before, c.after) for c in upset.changes] == [("guest-lee", 70, 60)]
     assert [(c.entity, c.before, c.after) for c in reputation.changes] == [("hotel", 70, 69)]
@@ -104,7 +105,7 @@ def test_relocating_a_stranded_guest_cascades_to_satisfaction_and_reputation(pla
     assert ("guest-lee", "room-303") in {(r.source, r.target) for r in view.relationships if r.type == "STAYS_IN"}
     assert ("guest-lee", "room-203") not in {(r.source, r.target) for r in view.relationships if r.type == "STAYS_IN"}
     new_link = next(r for r in view.relationships if (r.source, r.target) == ("guest-lee", "room-303"))
-    assert result.highlight == ["guest-lee", "room-203", new_link.id, "room-303", "hotel"]
+    assert result.highlight == ["guest-lee", "room-203", new_link.id, "room-303", "hotel", "guest-ana"]
     assert [s.params["guest"] for s in engine.suggested_actions(timeline) if s.type == "relocate_guest"] == [
         "guest-ana"
     ]

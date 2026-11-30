@@ -73,8 +73,17 @@ class EventSpec:
     data: dict[str, Any] = field(default_factory=dict)
 
 
+# The Event the engine emits at the end of every accepted Turn's Cascade. Rules react to it
+# like any other Event; its data carries `sim_time` (the new time) and `step`.
+CLOCK_ADVANCED = "clock_advanced"
+
+
 class WorldReader(Protocol):
     """Read-only view of one Timeline's world. Scenarios change the world only by returning Events."""
+
+    # Simulated time, in minutes since the Timeline began: the time before the Turn's clock
+    # advances, and the new time once the engine has advanced it.
+    sim_time: int
 
     def entity(self, uid: str) -> dict[str, Any] | None: ...
 
@@ -122,6 +131,10 @@ def _no_suggestions(world: WorldReader) -> list[SuggestedAction]:
     return []
 
 
+def _never_ends(world: WorldReader) -> str | None:
+    return None
+
+
 @dataclass(frozen=True)
 class Scenario:
     name: str
@@ -129,3 +142,9 @@ class Scenario:
     action_types: tuple[ActionType, ...] = ()
     rules: tuple[Rule, ...] = ()
     suggested_actions: Callable[[WorldReader], list[SuggestedAction]] = _no_suggestions
+    # Minutes of simulated time each accepted Turn advances the clock by.
+    clock_step: int = 1
+    # A Timeline ends once this many Turns have been taken.
+    turn_cap: int = 100
+    # Checked after every Turn. Returns why the Timeline ends now, or None to keep going.
+    end_condition: Callable[[WorldReader], str | None] = _never_ends

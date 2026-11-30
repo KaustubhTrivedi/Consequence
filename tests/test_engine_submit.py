@@ -108,8 +108,10 @@ def test_accepted_action_returns_its_cascade_in_causal_order(store):
         ("bumped", "a rose by 5"),
         ("fed", "b was fed"),
         ("marked", "b saw its feeder"),
+        ("clock_advanced", "The clock advanced 1 minutes to T+1 min"),
     ]
-    first, second, third = result.cascade
+    first, second, third, clock = result.cascade
+    assert clock.cause == result.action_id
     assert first.cause == result.action_id
     assert second.cause == first.id
     assert third.cause == second.id
@@ -163,7 +165,7 @@ def test_history_is_recorded_in_the_graph(store):
     ) == [
         {"property": "value", "before": 1, "after": 6},
     ]
-    assert query("MATCH (e:Event)-[:IN_TURN]->(:Turn {number: 1}) RETURN count(e) AS n") == [{"n": 3}]
+    assert query("MATCH (e:Event)-[:IN_TURN]->(:Turn {number: 1}) RETURN count(e) AS n") == [{"n": 4}]
 
 
 def test_runaway_cascade_aborts_and_persists_nothing(store):
@@ -179,9 +181,10 @@ def test_runaway_cascade_aborts_and_persists_nothing(store):
 
 
 def test_cascade_exactly_at_the_limit_is_allowed(store):
-    engine = Engine(store, COUNTERS, cascade_limit=3)
+    # Three Events from the Action's Cascade plus the clock Event.
+    engine = Engine(store, COUNTERS, cascade_limit=4)
     timeline = engine.start_run(seed=1).timeline_id
-    assert len(engine.submit(timeline, "bump", {"counter": "a", "by": 1}).cascade) == 3
+    assert len(engine.submit(timeline, "bump", {"counter": "a", "by": 1}).cascade) == 4
 
 
 def graph_counts(store):

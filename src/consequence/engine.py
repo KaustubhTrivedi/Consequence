@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from consequence.graph_store import GraphStore, Transaction
 from consequence.scenario import (
+    CLOCK_ADVANCED,
     EventSpec,
     Link,
     Scenario,
@@ -46,6 +47,10 @@ class UnknownTimeline(LookupError):
 
 class UnknownEvent(LookupError):
     """No Event has the given id."""
+
+
+class TimelineEnded(RuntimeError):
+    """The Timeline's End Condition or turn cap was reached, so it accepts no more Actions."""
 
 
 class _Refused(Exception):
@@ -117,6 +122,10 @@ class Accepted:
     cascade: list[CascadeEvent]
     # Entity uids and relationship ids touched by the Cascade, in causal order.
     highlight: list[str]
+    # Simulated time after this Turn, and whether it ended the Timeline (and why).
+    sim_time: int
+    ended: bool
+    end_reason: str | None
     status: Literal["accepted"] = "accepted"
 
 
@@ -149,8 +158,22 @@ class RejectedRecord:
 
 
 @dataclass(frozen=True)
+class TimelineStatus:
+    timeline_id: str
+    status: Literal["active", "ended"]
+    # Minutes of simulated time elapsed, and the Turns taken so far.
+    sim_time: int
+    turn: int
+    turn_cap: int
+    turns_remaining: int
+    end_reason: str | None
+
+
+@dataclass(frozen=True)
 class TurnRecord:
     number: int
+    # Simulated time at the end of the Turn.
+    sim_time: int
     action: ActionRecord
     cascade: list[CascadeEvent]
     # Rejected Actions attempted after the previous Turn and before this one.
@@ -193,8 +216,14 @@ class Engine:
             timeline_id = f"{run_id}-t1"
             tx.execute(
                 "CREATE (r:Run {id: $run, scenario: $scenario, seed: $seed})"
-                "-[:HAS_TIMELINE]->(:Timeline {id: $timeline, name: 'Main', status: 'active'})",
-                {"run": run_id, "scenario": self._scenario.name, "seed": seed, "timeline": timeline_id},
+                "-[:HAS_TIMELINE]->(:Timeline {id: $timeline, name: 'Main', status: 'active', turn_cap: $cap})",
+                {
+                    "run": run_id,
+                    "scenario": self._scenario.name,
+                    "seed": seed,
+                    "timeline": timeline_id,
+                    "cap": self._scenario.turn_cap,
+                },
             )
             for e in world.entities:
                 _check_identifier(e.label, "entity label")
@@ -252,10 +281,35 @@ class Engine:
 
         return self._store.run(read)
 
+    def timeline_status(self, timeline_id: str) -> TimelineStatus:
+        """Whether the Timeline is still running, the simulated time, and how many Turns are left."""
+
+        def read(tx: Transaction) -> TimelineStatus:
+            rows = tx.execute(
+                "MATCH (t:Timeline {id: $t}) RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap",
+                {"t": timeline_id},
+            )
+            if not rows:
+                raise UnknownTimeline(timeline_id)
+            turns = _turn_count(tx, timeline_id)
+            ended = rows[0]["status"] == "ended"
+            return TimelineStatus(
+                timeline_id,
+                rows[0]["status"],
+                turns * self._scenario.clock_step,
+                turns,
+                rows[0]["cap"],
+                0 if ended else max(0, rows[0]["cap"] - turns),
+                rows[0]["reason"],
+            )
+
+        return self._store.run(read)
+
     def suggested_actions(self, timeline_id: str) -> list[SuggestedAction]:
         def read(tx: Transaction) -> list[SuggestedAction]:
             _require_timeline(tx, timeline_id)
-            return self._scenario.suggested_actions(_Reader(tx, timeline_id))
+            now = _turn_count(tx, timeline_id) * self._scenario.clock_step
+            return self._scenario.suggested_actions(_Reader(tx, timeline_id, now))
 
         return self._store.run(read)
 
@@ -268,7 +322,7 @@ class Engine:
             # the ancestor Turns it reaches through FORKED_FROM.
             turn_rows = tx.execute(
                 "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), (turn)-[:STARTED_BY]->(a:Action) "
-                "RETURN turn.number AS number, turn.id AS turn_id, a.id AS id, a.type AS type, "
+                "RETURN turn.number AS number, turn.sim_time AS sim_time, turn.id AS turn_id, a.id AS id, a.type AS type, "
                 "a.params_json AS params, a.input_text AS input_text ORDER BY number",
                 {"t": timeline_id},
             )
@@ -299,6 +353,7 @@ class Engine:
             turns = [
                 TurnRecord(
                     row["number"],
+                    row["sim_time"],
                     ActionRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"]),
                     cascades.get(row["turn_id"], []),
                     rejected_after_turn.pop(row["number"] - 1, []),
@@ -352,7 +407,12 @@ class Engine:
         The Turn runs in one transaction, so a failure persists nothing. A schema or precondition
         failure is a Rejected Action, recorded in a separate write. Anything else that raises
         (an effect, a Rule, the Cascade limit) is an engine fault and propagates unrecorded.
+
+        Each accepted Turn advances the clock: the engine appends a clock Event to the Cascade,
+        which time-based Rules react to. Afterwards the End Condition and the turn cap are checked,
+        and a Timeline that has ended raises TimelineEnded for every later submit.
         """
+        self._require_active(timeline_id)
         kind = next((a for a in self._scenario.action_types if a.name == action_type), None)
         if kind is None:
             return self._reject(timeline_id, action_type, params, input_text, [f"unknown action type {action_type!r}"])
@@ -364,23 +424,48 @@ class Engine:
 
         def turn(tx: Transaction) -> Accepted:
             _require_timeline(tx, timeline_id)
-            reader = _Reader(tx, timeline_id)
+            step = self._scenario.clock_step
+            start = _turn_count(tx, timeline_id) * step
+            reader = _Reader(tx, timeline_id, start)
             if reasons := kind.preconditions(reader, validated):
                 raise _Refused(reasons)
             recorder = _TurnRecorder(tx, timeline_id, self._cascade_limit)
-            recorder.start(action_type, validated.model_dump(mode="json"), input_text)
+            recorder.start(action_type, validated.model_dump(mode="json"), input_text, start, start + step)
 
             queue: deque[tuple[EventSpec, str]] = deque()
+
+            def cascade() -> None:
+                while queue:
+                    spec, event_id = queue.popleft()
+                    for rule in self._scenario.rules:
+                        if rule.on != spec.type:
+                            continue
+                        for produced in rule.react(reader, spec):
+                            queue.append((produced, recorder.record(produced, event_id)))
+
             for spec in kind.effect(reader, validated):
                 queue.append((spec, recorder.record(spec, recorder.action_id)))
-            while queue:
-                spec, event_id = queue.popleft()
-                for rule in self._scenario.rules:
-                    if rule.on != spec.type:
-                        continue
-                    for produced in rule.react(reader, spec):
-                        queue.append((produced, recorder.record(produced, event_id)))
-            return recorder.result()
+            cascade()
+            # The Action's Cascade is done; now the clock moves and time-based Rules get their turn.
+            now = start + step
+            reader.sim_time = recorder.sim_time = now
+            tick = EventSpec(
+                CLOCK_ADVANCED,
+                f"The clock advanced {step} minutes to T+{now} min",
+                data={"sim_time": now, "step": step},
+            )
+            queue.append((tick, recorder.record(tick, recorder.action_id)))
+            cascade()
+
+            reason = self._scenario.end_condition(reader)
+            if reason is None and recorder.number >= self._scenario.turn_cap:
+                reason = f"Turn cap of {self._scenario.turn_cap} reached"
+            if reason is not None:
+                tx.execute(
+                    "MATCH (t:Timeline {id: $t}) SET t.status = 'ended', t.end_reason = $reason",
+                    {"t": timeline_id, "reason": reason},
+                )
+            return recorder.result(now, reason)
 
         try:
             return self._store.run(turn)
@@ -389,6 +474,16 @@ class Engine:
             return self._reject(
                 timeline_id, action_type, validated.model_dump(mode="json"), input_text, refused.reasons
             )
+
+    def _require_active(self, timeline_id: str) -> None:
+        def check(tx: Transaction) -> None:
+            rows = tx.execute("MATCH (t:Timeline {id: $t}) RETURN t.status AS status, t.end_reason AS reason", {"t": timeline_id})
+            if not rows:
+                raise UnknownTimeline(timeline_id)
+            if rows[0]["status"] == "ended":
+                raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
+
+        self._store.run(check)
 
     def _reject(
         self, timeline_id: str, action_type: str, params: dict[str, Any], input_text: str | None, reasons: list[str]
@@ -455,6 +550,13 @@ def _highlight(events: list[CascadeEvent]) -> list[str]:
     return highlight
 
 
+def _turn_count(tx: Transaction, timeline_id: str) -> int:
+    [row] = tx.execute(
+        "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) RETURN count(turn) AS n", {"t": timeline_id}
+    )
+    return row["n"]
+
+
 def _require_timeline(tx: Transaction, timeline_id: str) -> None:
     if not tx.execute("MATCH (t:Timeline {id: $t}) RETURN t.id AS id", {"t": timeline_id}):
         raise UnknownTimeline(timeline_id)
@@ -463,9 +565,10 @@ def _require_timeline(tx: Transaction, timeline_id: str) -> None:
 class _Reader:
     """WorldReader over one Timeline, inside the current transaction."""
 
-    def __init__(self, tx: Transaction, timeline_id: str) -> None:
+    def __init__(self, tx: Transaction, timeline_id: str, sim_time: int = 0) -> None:
         self._tx = tx
         self._t = timeline_id
+        self.sim_time = sim_time
 
     def entity(self, uid: str) -> dict[str, Any] | None:
         rows = self._tx.execute(
@@ -506,8 +609,13 @@ class _TurnRecorder:
         self._limit = limit
         self._events: list[CascadeEvent] = []
         self._reader = _Reader(tx, timeline_id)
+        # Simulated time stamped on the Events recorded from now on.
+        self.sim_time = 0
 
-    def start(self, action_type: str, params: dict[str, Any], input_text: str | None) -> None:
+    def start(
+        self, action_type: str, params: dict[str, Any], input_text: str | None, sim_time: int, turn_end: int
+    ) -> None:
+        self.sim_time = sim_time
         tx, t = self._tx, self._t
         [row] = tx.execute(
             "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) RETURN count(turn) AS n", {"t": t}
@@ -530,9 +638,9 @@ class _TurnRecorder:
             action["input_text"] = input_text
         tx.execute(
             "MATCH (tl:Timeline {id: $t}) "
-            "CREATE (turn:Turn {id: $turn, number: $n})-[:IN_TIMELINE]->(tl), "
+            "CREATE (turn:Turn {id: $turn, number: $n, sim_time: $end})-[:IN_TIMELINE]->(tl), "
             "(turn)-[:STARTED_BY]->(a:Action $action)",
-            {"t": t, "turn": self.turn_id, "n": self.number, "action": action},
+            {"t": t, "turn": self.turn_id, "n": self.number, "end": turn_end, "action": action},
         )
         if self.number > 1:
             tx.execute(
@@ -550,7 +658,7 @@ class _TurnRecorder:
         cause_label = "Action" if cause_id == self.action_id else "Event"
         self._tx.execute(
             f"MATCH (turn:Turn {{id: $turn}}), (cause:{cause_label} {{id: $cause}}) "
-            "CREATE (e:Event {id: $id, type: $type, summary: $summary, seq: $seq}), "
+            "CREATE (e:Event {id: $id, type: $type, summary: $summary, seq: $seq, sim_time: $time}), "
             "(e)-[:IN_TURN]->(turn), (e)-[:CAUSED_BY]->(cause)",
             {
                 "turn": self.turn_id,
@@ -559,6 +667,7 @@ class _TurnRecorder:
                 "type": spec.type,
                 "summary": spec.summary,
                 "seq": seq,
+                "time": self.sim_time,
             },
         )
         for n, a in enumerate(applied):
@@ -633,9 +742,11 @@ class _TurnRecorder:
                     raise ValueError(f"no {rel_type} relationship from {source!r} to {target!r} to remove")
                 return AppliedChange("unlink", source, rel_type, target, None)
 
-    def result(self) -> Accepted:
+    def result(self, sim_time: int, end_reason: str | None) -> Accepted:
         highlight = _highlight(self._events)
-        return Accepted(self.number, self.action_id, self._events, highlight)
+        return Accepted(
+            self.number, self.action_id, self._events, highlight, sim_time, end_reason is not None, end_reason
+        )
 
 
 def _ensure_schema(tx: Transaction) -> None:

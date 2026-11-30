@@ -11,6 +11,7 @@ import {
 	fetchExplanation,
 	fetchHistory,
 	fetchSuggestions,
+	fetchTimeline,
 	fetchWorld,
 	type History,
 	type Rejected,
@@ -18,6 +19,7 @@ import {
 	type SuggestedAction,
 	startRun,
 	submitAction,
+	type TimelineStatus,
 	type TurnRecord,
 	type WorldView,
 } from "#/lib/api";
@@ -78,6 +80,10 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		queryKey: ["world", timelineId],
 		queryFn: () => fetchWorld(timelineId),
 	});
+	const status = useQuery({
+		queryKey: ["timeline", timelineId],
+		queryFn: () => fetchTimeline(timelineId),
+	});
 	const suggestions = useQuery({
 		queryKey: ["suggestions", timelineId],
 		queryFn: () => fetchSuggestions(timelineId),
@@ -111,11 +117,16 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				await queryClient.invalidateQueries({
 					queryKey: ["suggestions", timelineId],
 				});
+				await queryClient.invalidateQueries({
+					queryKey: ["timeline", timelineId],
+				});
 			}
 			setSelectedEventId(null);
 			setOutcome(result);
 		},
 	});
+
+	const ended = status.data?.status === "ended";
 
 	// Query data is referentially stable between renders, so the layout is too.
 	const graph = useMemo(
@@ -139,6 +150,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 			<header className="flex items-center gap-4 border-b px-4 py-3 text-sm">
 				<span className="font-semibold">Hotel Crisis</span>
 				<span className="text-gray-500">Timeline {timelineId}</span>
+				{status.data && <ClockStatus status={status.data} />}
 				<span className="ml-auto flex gap-3">
 					{HOTEL_LEGEND.map((item) => (
 						<span key={item.label} className="flex items-center gap-1">
@@ -174,11 +186,16 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				<aside className="w-80 space-y-6 overflow-y-auto border-l p-4 text-sm">
 					<section>
 						<h2 className="mb-2 font-semibold">Suggested actions</h2>
-						{suggestions.data?.length === 0 && (
+						{ended && (
+							<p className="text-gray-500">
+								This Timeline has ended, so no more actions are accepted.
+							</p>
+						)}
+						{!ended && suggestions.data?.length === 0 && (
 							<p className="text-gray-500">Nothing to suggest.</p>
 						)}
 						<div className="flex flex-col gap-2">
-							{suggestions.data?.map((s) => (
+							{(ended ? [] : suggestions.data)?.map((s) => (
 								<button
 									key={`${s.type}:${JSON.stringify(s.params)}`}
 									type="button"
@@ -227,6 +244,25 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				</aside>
 			</div>
 		</div>
+	);
+}
+
+/** The simulated clock, Turns left, and (once over) why the Timeline ended. */
+function ClockStatus({ status }: { status: TimelineStatus }) {
+	return (
+		<span className="flex items-center gap-2">
+			<span className="font-mono font-semibold">T+{status.sim_time} min</span>
+			{status.status === "ended" ? (
+				<span className="rounded bg-gray-900 px-2 py-0.5 text-white">
+					Ended: {status.end_reason}
+				</span>
+			) : (
+				<span className="text-gray-500">
+					{status.turns_remaining} turn
+					{status.turns_remaining === 1 ? "" : "s"} left
+				</span>
+			)}
+		</span>
 	);
 }
 

@@ -29,18 +29,20 @@ def test_an_emergency_contractor_costs_1500_and_records_the_repair_time(game):
     result = engine.submit(timeline, "call_contractor", {"urgency": "emergency"})
 
     assert isinstance(result, Accepted)
-    assert [e.type for e in result.cascade] == ["contractor_called", "budget_changed"]
+    assert [e.type for e in result.cascade[:2]] == ["contractor_called", "budget_changed"]
     assert result.cascade[0].summary == "An emergency contractor was called: the repair needs 20 minutes"
     assert result.cascade[1].summary == "The emergency contractor cost 1500: hotel budget 5000 -> 3500"
     assert prop(engine, timeline, "hotel", "contractor_called") is True
-    assert prop(engine, timeline, "hotel", "repair_minutes_needed") == 20
+    assert prop(engine, timeline, "hotel", "repair_minutes_needed") == 10  # 20, less the Turn's own 10 minutes
     assert prop(engine, timeline, "hotel", "budget") == 3500
 
 
 def test_a_standard_contractor_costs_500_and_needs_120_minutes(game):
     engine, timeline = game
-    engine.submit(timeline, "call_contractor", {"urgency": "standard"})
-    assert prop(engine, timeline, "hotel", "repair_minutes_needed") == 120
+    result = engine.submit(timeline, "call_contractor", {"urgency": "standard"})
+    assert result.cascade[0].summary == "A standard contractor was called: the repair needs 120 minutes"
+    assert result.cascade[0].changes[1].after == 120
+    assert prop(engine, timeline, "hotel", "repair_minutes_needed") == 110  # the Turn's clock already took 10
     assert prop(engine, timeline, "hotel", "budget") == 4500
 
 
@@ -71,7 +73,7 @@ def test_assigning_staff_adds_hours_without_overtime_up_to_the_cap(game):
 
     result = engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "prepare_room", "room-303"))
 
-    assert [e.type for e in result.cascade] == ["staff_assigned"]
+    assert result.cascade[0].type == "staff_assigned"
     assert result.cascade[0].summary == "Housekeeper was assigned to prepare Room 303: hours worked 6 -> 10"
     assert prop(engine, timeline, "staff-housekeeper", "hours_worked") == 10
     assert prop(engine, timeline, "room-303", "prepared") is True
@@ -84,7 +86,7 @@ def test_going_over_the_overtime_cap_costs_pay_and_adds_fatigue_that_lowers_serv
 
     result = engine.submit(timeline, "assign_staff", assign("staff-desk", "guest_services", "guest-lee"))
 
-    assert [e.type for e in result.cascade] == [
+    assert [e.type for e in result.cascade[:6]] == [
         "staff_assigned",
         "overtime_incurred",
         "staff_fatigued",
@@ -96,21 +98,22 @@ def test_going_over_the_overtime_cap_costs_pay_and_adds_fatigue_that_lowers_serv
         "Front desk clerk worked 4 hours over the 10 hour cap, so overtime pay cost 200: hotel budget 5000 -> 4800"
     )
     assert result.cascade[2].summary == "Front desk clerk is more tired after 4 overtime hours: fatigue 0 -> 20"
-    assert [e.summary for e in result.cascade[4:]] == [
+    assert [e.summary for e in result.cascade[4:6]] == [
         "Ana lost 4 satisfaction: Front desk clerk is more tired and serves them worse",
         "Lee family lost 4 satisfaction: Front desk clerk is more tired and serves them worse",
     ]
     assert prop(engine, timeline, "staff-desk", "hours_worked") == 14
     assert prop(engine, timeline, "staff-desk", "fatigue") == 20
-    assert prop(engine, timeline, "guest-ana", "satisfaction") == 71  # 70 + 5 service - 4 fatigue
-    assert prop(engine, timeline, "guest-lee", "satisfaction") == 71
+    # Each Turn's clock also costs a stranded guest 5: Ana 70 + 5 - 5, then - 4 - 5; Lee 70 - 5, then + 5 - 4 - 5.
+    assert prop(engine, timeline, "guest-ana", "satisfaction") == 61
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 61
 
 
 def test_good_service_raises_satisfaction(game):
     engine, timeline = game
     result = engine.submit(timeline, "assign_staff", assign("staff-desk", "guest_services", "guest-ana"))
     assert result.cascade[1].summary == "Ana regained 5 satisfaction: Front desk clerk gave them personal attention"
-    assert prop(engine, timeline, "guest-ana", "satisfaction") == 75
+    assert prop(engine, timeline, "guest-ana", "satisfaction") == 70  # +5 service, -5 for the Turn stranded
 
 
 def test_overtime_is_free_once_the_cap_policy_is_overridden(game):
@@ -137,9 +140,9 @@ def test_maintenance_assists_the_repair_only_after_a_contractor_is_called(game):
 
     assert result.cascade[0].summary == (
         "Maintenance technician was assigned to assist the repair: hours worked 6 -> 10; "
-        "the repair now needs 110 minutes"
+        "the repair now needs 100 minutes"
     )
-    assert prop(engine, timeline, "hotel", "repair_minutes_needed") == 110
+    assert prop(engine, timeline, "hotel", "repair_minutes_needed") == 90  # 120 - 10 - 10 - 10
 
 
 @pytest.mark.parametrize(

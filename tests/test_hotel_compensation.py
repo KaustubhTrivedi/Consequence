@@ -94,7 +94,7 @@ def test_compensating_a_stranded_guest_is_banked_as_credit_not_satisfaction(game
     result = engine.submit(timeline, "compensate_guest", comp("guest-lee", "meal", 100))
 
     assert [e.type for e in result.cascade[:3]] == ["guest_compensated", "compensation_credited", "budget_changed"]
-    assert prop(engine, timeline, "guest-lee", "satisfaction") == 70
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 65  # 70 minus 5 for the Turn spent stranded
     assert prop(engine, timeline, "guest-lee", "relocation_credit") == 10
 
 
@@ -108,7 +108,7 @@ def test_credit_offsets_the_relocation_loss_and_is_consumed(game):
     assert result.cascade[1].summary == (
         "Lee family's compensation covered 10 of the 10 satisfaction the move cost: credit 10 -> 0"
     )
-    assert prop(engine, timeline, "guest-lee", "satisfaction") == 70
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 65
     assert prop(engine, timeline, "guest-lee", "relocation_credit") == 0
 
 
@@ -125,7 +125,7 @@ def test_a_small_credit_only_offsets_part_of_the_relocation_loss(game):
         "Lee family's compensation covered 3 of the 10 satisfaction the move cost: credit 3 -> 0"
     )
     assert result.cascade[2].summary == "Lee family lost 7 satisfaction: moved with only 3 points of credit"
-    assert prop(engine, timeline, "guest-lee", "satisfaction") == 63
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 58
 
 
 def test_credit_is_used_once(game):
@@ -136,7 +136,7 @@ def test_credit_is_used_once(game):
     result = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-501"})
 
     assert result.cascade[1].summary == "Lee family lost 10 satisfaction: moved before being compensated"
-    assert prop(engine, timeline, "guest-lee", "satisfaction") == 60
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 55
 
 
 def test_relocation_without_compensation_says_so_and_compensating_afterwards_restores(game):
@@ -164,7 +164,7 @@ def test_overriding_a_policy_costs_reputation_and_deactivates_it(game):
 
     result = engine.submit(timeline, "override_policy", {"policy": "policy-no-refunds"})
 
-    assert [e.type for e in result.cascade] == ["policy_overridden", "reputation_changed"]
+    assert [e.type for e in result.cascade[:2]] == ["policy_overridden", "reputation_changed"]
     assert result.cascade[0].summary == "The No refunds policy was overridden"
     assert result.cascade[1].summary == (
         "Overriding the No refunds policy made the hotel look arbitrary: hotel reputation -2"

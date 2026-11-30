@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from consequence.scenario import (
+    CLOCK_ADVANCED,
     ActionType,
     EntitySpec,
     EventSpec,
@@ -31,8 +32,17 @@ REFUND_FEE = 50
 SUGGESTED_MEAL_AMOUNT = 100
 # Overriding any policy costs this much reputation: the hotel is seen bending its own rules.
 POLICY_OVERRIDE_REPUTATION_COST = 2
-# Contractors: what they cost and how many minutes the repair then needs. The clock that
-# counts those minutes down and brings floor 2 back into service comes with the time ticket.
+# The clock: every Turn is this many minutes, and the Timeline ends after this many Turns.
+CLOCK_STEP_MINUTES = 10
+TURN_CAP = 6
+# The VIP wedding party checks in this many minutes after the pipe burst.
+VIP_ARRIVAL_MINUTES = 60
+# A guest still stranded in a flooded room loses this much satisfaction every Turn.
+DISPLACED_SATISFACTION_LOSS_PER_TURN = 5
+# Satisfaction a VIP guest is left with once their reservation is resolved.
+VIP_SATISFACTION = {"honoured": 90, "upgraded": 100, "bumped": 20}
+# Contractors: what they cost and how many minutes the repair then needs. Each Turn's clock
+# counts those minutes down; at zero floor 2 comes back into service.
 CONTRACTOR_COST = {"standard": 500, "emergency": 1500}
 CONTRACTOR_REPAIR_MINUTES = {"standard": 120, "emergency": 20}
 # Every assignment adds this many hours to the staff member's day.
@@ -87,6 +97,8 @@ def build_world() -> World:
                 "reputation": 70,
                 "contractor_called": False,
                 "repair_minutes_needed": 0,
+                "repaired": False,
+                "vip_arrived": False,
             }),
         *[_room(n) for n in (201, 202, 203, 204, 301, 302, 303)],
         _room(501, suite=True),
@@ -358,6 +370,8 @@ def assign_staff_preconditions(world: WorldReader, params: AssignStaff) -> list[
             reasons.append("assist_repair targets the hotel")
         elif not world.entity("hotel")["contractor_called"]:  # type: ignore[index]
             reasons.append("there is no repair to assist: no contractor has been called")
+        elif world.entity("hotel")["repaired"]:  # type: ignore[index]
+            reasons.append("the repair is already finished")
         return reasons or _unaffordable_overtime(world, staff)
     label = _TASK_TARGET_LABEL[params.task]
     target = world.entities(label).get(params.target)
@@ -512,6 +526,118 @@ def unhappy_guests_hurt_reputation(world: WorldReader, event: EventSpec) -> list
     ]
 
 
+def displaced_guests_lose_satisfaction(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    """Every Turn a guest stays in a flooded room costs them DISPLACED_SATISFACTION_LOSS_PER_TURN."""
+    rooms = world.entities("Room")
+    return [
+        change
+        for guest in world.entities("Guest")
+        for room in world.related(guest, "STAYS_IN")
+        if rooms[room]["flooded"]
+        for change in _satisfaction_change(
+            world, guest, -DISPLACED_SATISFACTION_LOSS_PER_TURN, f"still in flooded {rooms[room]['name']}"
+        )
+    ]
+
+
+def repair_progresses(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    """Each tick of the clock takes its minutes off the repair, once a contractor has been called."""
+    hotel = world.entity("hotel")
+    if not hotel["contractor_called"] or hotel["repaired"]:  # type: ignore[index]
+        return []
+    remaining = max(0, hotel["repair_minutes_needed"] - event.data["step"])  # type: ignore[index]
+    summary = f"The repair has {remaining} minutes to go" if remaining else "The repair work is done"
+    return [
+        EventSpec(
+            "repair_progressed", summary, [SetProperty("hotel", "repair_minutes_needed", remaining)], {"remaining": remaining}
+        )
+    ]
+
+
+def repair_completes(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    """When no repair minutes are left, the flooded rooms return to service."""
+    if event.data["remaining"] > 0:
+        return []
+    flooded = {uid: room for uid, room in world.entities("Room").items() if room["flooded"]}
+    changes: list = [SetProperty("hotel", "repaired", True)]
+    for uid in flooded:
+        changes += [SetProperty(uid, "flooded", False), SetProperty(uid, "in_service", True)]
+    names = ", ".join(str(room["name"]) for room in flooded.values())
+    return [EventSpec("repair_completed", f"The repair is finished: {names} are back in service", changes)]
+
+
+def vip_party_arrives(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    if event.data["sim_time"] < VIP_ARRIVAL_MINUTES or world.entity("hotel")["vip_arrived"]:  # type: ignore[index]
+        return []
+    return [
+        EventSpec(
+            "vip_party_arrived",
+            f"The VIP wedding party arrived at T+{VIP_ARRIVAL_MINUTES} min",
+            [SetProperty("hotel", "vip_arrived", True)],
+        )
+    ]
+
+
+def vip_reservations_resolve(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    """Each VIP reservation is honoured if its room is in service and free, upgraded to a free suite
+    if not, and otherwise bumped. Reservations are resolved in uid order, so the suite goes to the first."""
+    rooms = world.entities("Room")
+    reservations = world.entities("Reservation")
+    suites = [uid for uid, room in rooms.items() if room["suite"] and room["in_service"]]
+    taken: set[str] = set()
+    events = []
+    for res, reservation in reservations.items():
+        if reservation["status"] != "booked":
+            continue
+        [room] = world.related(res, "RESERVED")
+        [guest] = world.related(res, "HOLDS", incoming=True)
+        who = _name(world, guest)
+        occupants = world.related(room, "STAYS_IN", incoming=True)
+        if rooms[room]["in_service"] and not occupants:
+            outcome, placed = "honoured", room
+            summary = f"{reservation['name']} honoured: {who} checked in to {rooms[room]['name']}"
+        else:
+            problem = "out of service" if not rooms[room]["in_service"] else "occupied"
+            free_suite = next(
+                (s for s in suites if s not in taken and not world.related(s, "STAYS_IN", incoming=True)), None
+            )
+            if free_suite:
+                outcome, placed = "upgraded", free_suite
+                summary = (
+                    f"{reservation['name']} upgraded: {rooms[room]['name']} is {problem}, "
+                    f"so {who} checked in to {rooms[free_suite]['name']}"
+                )
+            else:
+                outcome, placed = "bumped", None
+                summary = (
+                    f"{reservation['name']} bumped: {rooms[room]['name']} is {problem} and no better room "
+                    f"is free, so {who} was sent elsewhere"
+                )
+        changes: list = [SetProperty(res, "status", outcome)]
+        if placed:
+            taken.add(placed)
+            changes += [SetProperty(guest, "arrived", True), Link("STAYS_IN", guest, placed)]
+            if placed != room:
+                changes += [Unlink("RESERVED", res, room), Link("RESERVED", res, placed)]
+        events.append(EventSpec("vip_reservation_resolved", summary, changes, {"guest": guest, "outcome": outcome}))
+    return events
+
+
+def vip_satisfaction_follows_outcome(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    guest, outcome = event.data["guest"], event.data["outcome"]
+    current = world.entity(guest)["satisfaction"]  # type: ignore[index]
+    return _satisfaction_change(
+        world, guest, VIP_SATISFACTION[outcome] - current, f"their reservation was {outcome}"
+    )
+
+
+def vip_end_condition(world: WorldReader) -> str | None:
+    """The Timeline ends the moment the VIP wedding party arrives."""
+    if world.entity("hotel")["vip_arrived"]:  # type: ignore[index]
+        return f"The VIP wedding party arrived at T+{VIP_ARRIVAL_MINUTES} min"
+    return None
+
+
 def suggest(world: WorldReader) -> list[SuggestedAction]:
     """A short list that follows the state, never a cartesian product.
 
@@ -624,6 +750,15 @@ HOTEL = Scenario(
         Rule("staff_fatigued", fatigue_lowers_served_guests_satisfaction),
         Rule("policy_overridden", override_hurts_reputation),
         Rule("satisfaction_changed", unhappy_guests_hurt_reputation),
+        Rule(CLOCK_ADVANCED, displaced_guests_lose_satisfaction),
+        Rule(CLOCK_ADVANCED, repair_progresses),
+        Rule(CLOCK_ADVANCED, vip_party_arrives),
+        Rule("repair_progressed", repair_completes),
+        Rule("vip_party_arrived", vip_reservations_resolve),
+        Rule("vip_reservation_resolved", vip_satisfaction_follows_outcome),
     ),
     suggested_actions=suggest,
+    clock_step=CLOCK_STEP_MINUTES,
+    turn_cap=TURN_CAP,
+    end_condition=vip_end_condition,
 )

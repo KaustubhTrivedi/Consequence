@@ -21,6 +21,8 @@ from consequence.engine import (
     History,
     Rejected,
     RunStarted,
+    TimelineEnded,
+    TimelineStatus,
     UnknownEvent,
     UnknownTimeline,
     WorldView,
@@ -70,6 +72,14 @@ def create_app(
     def start_run(body: StartRun, request: Request) -> RunStarted:
         return engine(request).start_run(seed=body.seed)
 
+    @app.get("/timelines/{timeline_id}")
+    def timeline(timeline_id: str, request: Request) -> TimelineStatus:
+        """Status, simulated time (minutes), Turn number, Turns remaining and end reason."""
+        try:
+            return engine(request).timeline_status(timeline_id)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+
     @app.get("/timelines/{timeline_id}/world")
     def world(timeline_id: str, request: Request) -> WorldView:
         try:
@@ -83,6 +93,8 @@ def create_app(
             return engine(request).submit(timeline_id, body.type, body.params, body.input_text)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+        except TimelineEnded as err:
+            raise HTTPException(409, str(err)) from err
 
     @app.get("/timelines/{timeline_id}/suggestions")
     def suggestions(timeline_id: str, request: Request) -> list[SuggestedAction]:

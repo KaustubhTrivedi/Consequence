@@ -38,7 +38,7 @@ def test_submit_a_suggested_action_and_see_its_cascade(tmp_path):
         body = response.json()
         assert body["status"] == "accepted"
         assert body["turn"] == 1
-        assert [e["type"] for e in body["cascade"]] == [
+        assert [e["type"] for e in body["cascade"][:3]] == [
             "guest_relocated", "satisfaction_changed", "reputation_changed",
         ]
         assert body["cascade"][1]["changes"][0] | {"kind": "set"} == {
@@ -93,7 +93,7 @@ def test_history_and_explain_describe_what_happened_and_why(tmp_path):
         assert turn["action"]["params"] == {"guest": "guest-lee", "room": "room-303"}
         assert turn["action"]["input_text"] == "move the Lees"
         assert [r["reasons"] for r in turn["rejected_before"]] == [["Room 201 is out of service"]]
-        assert [e["type"] for e in turn["cascade"]] == ["guest_relocated", "satisfaction_changed", "reputation_changed"]
+        assert [e["type"] for e in turn["cascade"][:3]] == ["guest_relocated", "satisfaction_changed", "reputation_changed"]
 
         explained = client.get(f"/events/{turn['cascade'][2]['id']}/explain")
         assert explained.status_code == 200
@@ -104,3 +104,31 @@ def test_history_and_explain_describe_what_happened_and_why(tmp_path):
 
         assert client.get("/timelines/run-404-t1/history").status_code == 404
         assert client.get("/events/run-404-t1-ev-1/explain").status_code == 404
+
+
+def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_path):
+    with TestClient(create_app(tmp_path / "api-clock.rl")) as client:
+        timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        assert client.get(f"/timelines/{timeline_id}").json() == {
+            "timeline_id": timeline_id, "status": "active", "sim_time": 0, "turn": 0,
+            "turn_cap": 6, "turns_remaining": 6, "end_reason": None,
+        }
+        url = f"/timelines/{timeline_id}/actions"
+        staff = ["staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper"]
+        bodies = [
+            client.post(url, json={"type": "assign_staff", "params": {"staff": s, "task": "prepare_room", "target": "room-303"}}).json()
+            for s in staff
+        ]
+
+        assert [(b["sim_time"], b["ended"]) for b in bodies] == [
+            (10, False), (20, False), (30, False), (40, False), (50, False), (60, True),
+        ]
+        assert bodies[-1]["end_reason"] == "The VIP wedding party arrived at T+60 min"
+        assert client.get(f"/timelines/{timeline_id}").json() == {
+            "timeline_id": timeline_id, "status": "ended", "sim_time": 60, "turn": 6,
+            "turn_cap": 6, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min",
+        }
+        ended = client.post(url, json={"type": "override_policy", "params": {"policy": "policy-no-refunds"}})
+        assert ended.status_code == 409
+        assert "ended" in ended.json()["detail"]
+        assert client.get("/timelines/run-404-t1").status_code == 404

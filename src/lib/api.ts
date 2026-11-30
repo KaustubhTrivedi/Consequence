@@ -23,6 +23,17 @@ export interface WorldView {
 	relationships: RelationshipView[];
 }
 
+/** Where a Timeline stands: its clock (minutes), Turns taken and left, and why it ended. */
+export interface TimelineStatus {
+	timeline_id: string;
+	status: "active" | "ended";
+	sim_time: number;
+	turn: number;
+	turn_cap: number;
+	turns_remaining: number;
+	end_reason: string | null;
+}
+
 export interface RunStarted {
 	run_id: string;
 	timeline_id: string;
@@ -47,6 +58,10 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export function startRun(seed = 1): Promise<RunStarted> {
 	return request("/runs", { method: "POST", body: JSON.stringify({ seed }) });
+}
+
+export function fetchTimeline(timelineId: string): Promise<TimelineStatus> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}`);
 }
 
 export function fetchWorld(timelineId: string): Promise<WorldView> {
@@ -83,6 +98,10 @@ export interface Accepted {
 	cascade: CascadeEvent[];
 	/** Entity and relationship ids on the Cascade, in causal order. */
 	highlight: string[];
+	/** Simulated minutes elapsed after this Turn. */
+	sim_time: number;
+	ended: boolean;
+	end_reason: string | null;
 }
 
 /** An Action the world refused: the world is unchanged and the attempt is on record. */
