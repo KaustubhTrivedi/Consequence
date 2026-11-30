@@ -63,17 +63,23 @@ export const HOTEL_LEGEND = [
 	{ label: "VIP wedding party", color: COLORS.vip },
 ];
 
+/** The name of the entity with this id, or undefined when the value is not an entity id. */
+function entityName(
+	id: PropValue | undefined,
+	world: WorldView,
+): string | undefined {
+	const entity = world.entities.find((e) => e.id === id);
+	if (!entity) return undefined;
+	return typeof entity.props.name === "string" ? entity.props.name : entity.id;
+}
+
 /** One line per recorded change, using the entities' names: "Lee family: satisfaction 70 → 60". */
 export function describeChange(
 	change: AppliedChange,
 	world: WorldView,
 ): string {
-	const name = (id: PropValue | undefined) => {
-		const entity = world.entities.find((e) => e.id === id);
-		return typeof entity?.props.name === "string"
-			? entity.props.name
-			: String(id);
-	};
+	const name = (id: PropValue | undefined) =>
+		entityName(id, world) ?? String(id);
 	const subject = name(change.entity);
 	if (change.kind === "set") {
 		const label = change.property.replaceAll("_", " ");
@@ -89,15 +95,20 @@ export function describeAction(
 	action: Pick<ActionRecord, "type" | "params">,
 	world: WorldView,
 ): string {
-	const name = (id: PropValue | undefined) => {
-		const entity = world.entities.find((e) => e.id === id);
-		return typeof entity?.props.name === "string"
-			? entity.props.name
-			: String(id);
-	};
 	if (action.type === "relocate_guest") {
-		return `Move ${name(action.params.guest)} to ${name(action.params.room)}`;
+		return `Move ${entityName(action.params.guest, world) ?? action.params.guest} to ${entityName(action.params.room, world) ?? action.params.room}`;
 	}
-	const params = Object.values(action.params).map(name).join(", ");
-	return `${action.type.replaceAll("_", " ")}${params ? `: ${params}` : ""}`;
+	// Parameters that name an entity show its name; the rest (a kind, an amount) show as they are.
+	const entities: string[] = [];
+	const details: string[] = [];
+	for (const [key, value] of Object.entries(action.params)) {
+		const name = entityName(value, world);
+		if (name) entities.push(name);
+		else details.push(`${key.replaceAll("_", " ")} ${String(value)}`);
+	}
+	const parts = [
+		entities.join(", "),
+		details.length ? `(${details.join(", ")})` : "",
+	].filter(Boolean);
+	return `${action.type.replaceAll("_", " ")}${parts.length ? `: ${parts.join(" ")}` : ""}`;
 }

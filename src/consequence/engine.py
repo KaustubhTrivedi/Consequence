@@ -288,7 +288,7 @@ class Engine:
             rejected = tx.execute(
                 "MATCH (a:Action {status: 'rejected'})-[r:ATTEMPTED_IN]->(:Timeline {id: $t}) "
                 "RETURN a.id AS id, a.type AS type, a.params_json AS params, a.input_text AS input_text, "
-                "a.reasons_json AS reasons, r.after_turn AS after ORDER BY after, id",
+                "a.reasons_json AS reasons, r.after_turn AS after, a.seq AS seq ORDER BY after, seq",
                 {"t": timeline_id},
             )
             rejected_after_turn: dict[int, list[RejectedRecord]] = {}
@@ -408,6 +408,7 @@ class Engine:
                 "type": action_type,
                 "params_json": json.dumps(params, sort_keys=True, default=str),
                 "status": "rejected",
+                "seq": row["n"] + 1,
                 "reason": "; ".join(reasons),
                 "reasons_json": json.dumps(reasons),
             }

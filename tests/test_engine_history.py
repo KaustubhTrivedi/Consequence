@@ -100,3 +100,14 @@ def test_explain_walks_the_causal_chain_from_the_root_action(store):
 def test_explain_an_unknown_event_is_an_error(store):
     with pytest.raises(UnknownEvent):
         Engine(store, COUNTERS).explain("run-404-t1-ev-1")
+
+
+def test_rejected_actions_are_listed_in_the_order_they_were_attempted(store):
+    engine = Engine(store, COUNTERS)
+    timeline = engine.start_run(seed=1).timeline_id
+    for n in range(1, 13):
+        engine.submit(timeline, "bump", {"counter": f"c{n}", "by": 1})
+
+    history = engine.history(timeline)
+
+    assert [r.reasons[0] for r in history.rejected_after] == [f"there is no counter c{n}" for n in range(1, 13)]

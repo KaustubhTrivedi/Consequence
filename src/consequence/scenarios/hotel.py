@@ -20,9 +20,9 @@ from consequence.scenario import (
     WorldReader,
 )
 
-# A relocated guest who was not compensated first loses this much satisfaction.
+# A relocated guest loses this much satisfaction, less whatever compensation credit they hold.
 RELOCATION_SATISFACTION_COST = 10
-# Compensation worth this much money buys back one satisfaction point.
+# Compensation worth this much money buys one satisfaction point (or one point of credit).
 COMPENSATION_PER_SATISFACTION_POINT = 10
 MAX_SATISFACTION = 100
 # Processing fee per refund-style compensation (a discount) once "no refunds" is overridden.
@@ -68,7 +68,11 @@ def _room(number: int, *, suite: bool = False) -> EntitySpec:
 
 
 def _guest(uid: str, name: str, *, vip: bool = False) -> EntitySpec:
-    return EntitySpec(uid, "Guest", {"name": name, "vip": vip, "satisfaction": 70, "arrived": not vip, "compensated": False})
+    return EntitySpec(
+        uid,
+        "Guest",
+        {"name": name, "vip": vip, "satisfaction": 70, "arrived": not vip, "relocation_credit": 0},
+    )
 
 
 def _staff(uid: str, name: str, role: str) -> EntitySpec:
@@ -193,33 +197,52 @@ def relocate_guest(world: WorldReader, params: RelocateGuest) -> list[EventSpec]
 
 
 def unhappy_after_relocation(world: WorldReader, event: EventSpec) -> list[EventSpec]:
-    """Moving a guest costs them satisfaction: they did not choose the move.
+    """Moving a guest costs them RELOCATION_SATISFACTION_COST satisfaction: they did not choose the move.
 
-    Relocation and compensation interact through the guest's `compensated` flag.
-    Compensation given BEFORE the move means the guest agreed to it, so the move costs
-    nothing. Compensation given AFTER the move restores satisfaction in proportion to
-    its value (see `compensation_restores_satisfaction`), but does not undo the loss.
+    Compensation given while the guest was still stranded was banked as `relocation_credit`
+    (see `compensation_restores_satisfaction`). The credit offsets the loss, point for point,
+    and is used up doing so.
     """
     guest = event.data["guest"]
-    if world.entity(guest)["compensated"]:  # type: ignore[index]
+    credit = world.entity(guest)["relocation_credit"]  # type: ignore[index]
+    offset = min(credit, RELOCATION_SATISFACTION_COST)
+    events: list[EventSpec] = []
+    if offset:
+        events.append(
+            EventSpec(
+                "compensation_credit_used",
+                f"{_name(world, guest)}'s compensation covered {offset} of the "
+                f"{RELOCATION_SATISFACTION_COST} satisfaction the move cost: credit {credit} -> {credit - offset}",
+                [SetProperty(guest, "relocation_credit", credit - offset)],
+            )
+        )
+    why = (
+        f"moved with only {offset} points of credit" if offset else "moved before being compensated"
+    )
+    return [*events, *_satisfaction_change(world, guest, offset - RELOCATION_SATISFACTION_COST, why)]
+
+
+def _satisfaction_change(world: WorldReader, guest: str, delta: int, why: str) -> list[EventSpec]:
+    """A satisfaction Event, or none when the change would leave satisfaction where it is."""
+    before = world.entity(guest)["satisfaction"]  # type: ignore[index]
+    after = min(MAX_SATISFACTION, max(0, before + delta))
+    if after == before:
         return []
+    verb = "lost" if after < before else "regained"
     return [
-        _satisfaction_change(
-            world, guest, -RELOCATION_SATISFACTION_COST, "moved before being compensated"
+        EventSpec(
+            "satisfaction_changed",
+            f"{_name(world, guest)} {verb} {abs(after - before)} satisfaction: {why}",
+            [SetProperty(guest, "satisfaction", after)],
+            {"guest": guest, "before": before, "after": after},
         )
     ]
 
 
-def _satisfaction_change(world: WorldReader, guest: str, delta: int, why: str) -> EventSpec:
-    before = world.entity(guest)["satisfaction"]  # type: ignore[index]
-    after = min(MAX_SATISFACTION, max(0, before + delta))
-    verb = "lost" if after < before else "regained"
-    return EventSpec(
-        "satisfaction_changed",
-        f"{_name(world, guest)} {verb} {abs(after - before)} satisfaction: {why}",
-        [SetProperty(guest, "satisfaction", after)],
-        {"guest": guest, "before": before, "after": after},
-    )
+def _is_stranded(world: WorldReader, guest: str) -> bool:
+    """True while the guest is still in a flooded room."""
+    rooms = world.entities("Room")
+    return any(rooms[r]["flooded"] for r in world.related(guest, "STAYS_IN"))
 
 
 def _spend(world: WorldReader, amount: int, summary: str, event_type: str = "budget_changed") -> EventSpec:
@@ -256,17 +279,29 @@ def compensate_guest(world: WorldReader, params: CompensateGuest) -> list[EventS
         EventSpec(
             "guest_compensated",
             f"{_name(world, params.guest)} was given {article} {params.kind} worth {params.amount}",
-            [SetProperty(params.guest, "compensated", True)],
-            {"guest": params.guest, "kind": params.kind, "amount": params.amount},
+            data={"guest": params.guest, "kind": params.kind, "amount": params.amount},
         )
     ]
 
 
 def compensation_restores_satisfaction(world: WorldReader, event: EventSpec) -> list[EventSpec]:
-    """Each COMPENSATION_PER_SATISFACTION_POINT of value buys back one satisfaction point."""
-    gain = event.data["amount"] // COMPENSATION_PER_SATISFACTION_POINT
+    """Each COMPENSATION_PER_SATISFACTION_POINT of value buys one point.
+
+    A guest still stranded in a flooded room has not been moved yet, so their points are banked
+    as credit against the relocation loss. Anyone else gets the satisfaction straight away.
+    """
+    guest, amount = event.data["guest"], event.data["amount"]
+    points = amount // COMPENSATION_PER_SATISFACTION_POINT
+    if not _is_stranded(world, guest):
+        return _satisfaction_change(world, guest, points, f"compensation worth {amount}")
+    credit = world.entity(guest)["relocation_credit"]  # type: ignore[index]
     return [
-        _satisfaction_change(world, event.data["guest"], gain, f"compensation worth {event.data['amount']}")
+        EventSpec(
+            "compensation_credited",
+            f"{_name(world, guest)}'s compensation worth {amount} was banked as {points} points of "
+            f"credit against being moved: credit {credit} -> {credit + points}",
+            [SetProperty(guest, "relocation_credit", credit + points)],
+        )
     ]
 
 
@@ -323,13 +358,24 @@ def assign_staff_preconditions(world: WorldReader, params: AssignStaff) -> list[
             reasons.append("assist_repair targets the hotel")
         elif not world.entity("hotel")["contractor_called"]:  # type: ignore[index]
             reasons.append("there is no repair to assist: no contractor has been called")
-        return reasons
+        return reasons or _unaffordable_overtime(world, staff)
     label = _TASK_TARGET_LABEL[params.task]
     target = world.entities(label).get(params.target)
     if target is None:
         return [f"there is no {label.lower()} {params.target}"]
     if params.task == "prepare_room" and not target["in_service"]:
         return [f"{target['name']} is out of service"]
+    return _unaffordable_overtime(world, staff)
+
+
+def _unaffordable_overtime(world: WorldReader, staff: dict) -> list[str]:
+    """The overtime pay the Rules will charge for one more assignment must fit in the budget."""
+    hours = staff["hours_worked"]
+    overtime = _overtime_hours_between(world, hours, hours + HOURS_PER_ASSIGNMENT)
+    cost = overtime * OVERTIME_PAY_PER_HOUR
+    budget = world.entity("hotel")["budget"]  # type: ignore[index]
+    if cost > budget:
+        return [f"{overtime} hours of overtime would cost {cost} but the hotel budget is {budget}"]
     return []
 
 
@@ -362,12 +408,16 @@ def assign_staff(world: WorldReader, params: AssignStaff) -> list[EventSpec]:
     ]
 
 
-def _overtime_hours(world: WorldReader, event: EventSpec) -> int:
-    """Hours this assignment pushed past the overtime cap; 0 while the cap policy is overridden."""
+def _overtime_hours_between(world: WorldReader, hours_before: int, hours_after: int) -> int:
+    """Hours a shift from `hours_before` to `hours_after` goes past the overtime cap; 0 while the cap policy is overridden."""
     cap = world.entity("policy-overtime")
     if not cap or not cap["active"]:
         return 0
-    return max(0, event.data["hours_after"] - max(event.data["hours_before"], cap["max_hours"]))
+    return max(0, hours_after - max(hours_before, cap["max_hours"]))
+
+
+def _overtime_hours(world: WorldReader, event: EventSpec) -> int:
+    return _overtime_hours_between(world, event.data["hours_before"], event.data["hours_after"])
 
 
 def overtime_costs_budget(world: WorldReader, event: EventSpec) -> list[EventSpec]:
@@ -401,7 +451,7 @@ def guest_services_please_guest(world: WorldReader, event: EventSpec) -> list[Ev
     if event.data["task"] != "guest_services":
         return []
     why = f"{_name(world, event.data['staff'])} gave them personal attention"
-    return [_satisfaction_change(world, event.data["target"], GUEST_SERVICES_BONUS, why)]
+    return _satisfaction_change(world, event.data["target"], GUEST_SERVICES_BONUS, why)
 
 
 def fatigue_lowers_served_guests_satisfaction(world: WorldReader, event: EventSpec) -> list[EventSpec]:
@@ -410,9 +460,10 @@ def fatigue_lowers_served_guests_satisfaction(world: WorldReader, event: EventSp
     staff = event.data["staff"]
     why = f"{_name(world, staff)} is more tired and serves them worse"
     return [
-        _satisfaction_change(world, guest, -loss, why)
+        event
         for guest in world.related(staff, "ASSIGNED_TO")
         if guest in world.entities("Guest")
+        for event in _satisfaction_change(world, guest, -loss, why)
     ]
 
 
@@ -466,7 +517,7 @@ def suggest(world: WorldReader) -> list[SuggestedAction]:
 
     - one room per guest stranded in a flooded room (the guest in the lowest room number first,
       each taking the best free room left: ordinary rooms by number, the suite last)
-    - a meal for each unhappy guest who is no longer stranded and has not been compensated
+    - a meal for each unhappy guest who is no longer stranded
     - an affordable contractor, if none has been called (emergency if the budget allows)
     - the maintenance technician assisting the repair, once a contractor is called
     """
@@ -495,7 +546,7 @@ def suggest(world: WorldReader) -> list[SuggestedAction]:
             f"Give {_name(world, g)} a meal worth {SUGGESTED_MEAL_AMOUNT}",
         )
         for g, p in guests.items()
-        if g not in stranded and not p["compensated"] and p["satisfaction"] < UNHAPPY_BELOW
+        if g not in stranded and p["satisfaction"] < UNHAPPY_BELOW
         and SUGGESTED_MEAL_AMOUNT <= hotel["budget"]
     ]
     if not hotel["contractor_called"]:

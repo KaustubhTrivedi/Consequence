@@ -162,3 +162,21 @@ def test_impossible_assignments_are_rejected(game, params, reasons):
 
     assert isinstance(result, Rejected) and result.reasons == reasons
     assert engine.world_view(timeline) == before
+
+
+def test_overtime_pay_the_hotel_cannot_afford_rejects_the_assignment(game):
+    engine, timeline = game
+    engine.submit(timeline, "compensate_guest", comp_meal("guest-okafor", 4900))
+    assert prop(engine, timeline, "hotel", "budget") == 100
+    engine.submit(timeline, "assign_staff", assign("staff-desk", "prepare_room", "room-303"))
+    before = engine.world_view(timeline)
+
+    result = engine.submit(timeline, "assign_staff", assign("staff-desk", "prepare_room", "room-303"))
+
+    assert isinstance(result, Rejected)
+    assert result.reasons == ["4 hours of overtime would cost 200 but the hotel budget is 100"]
+    assert engine.world_view(timeline) == before
+
+
+def comp_meal(guest, amount):
+    return {"guest": guest, "kind": "meal", "amount": amount}

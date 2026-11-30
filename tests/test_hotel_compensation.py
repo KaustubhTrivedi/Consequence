@@ -26,21 +26,21 @@ def comp(guest, kind, amount):
 def test_a_meal_restores_satisfaction_in_proportion_and_costs_budget(game):
     engine, timeline = game
 
-    result = engine.submit(timeline, "compensate_guest", comp("guest-lee", "meal", 100))
+    result = engine.submit(timeline, "compensate_guest", comp("guest-okafor", "meal", 100))
 
     assert isinstance(result, Accepted)
-    assert [e.type for e in result.cascade] == ["guest_compensated", "satisfaction_changed", "budget_changed"]
-    assert result.cascade[0].summary == "Lee family was given a meal worth 100"
-    assert result.cascade[1].summary == "Lee family regained 10 satisfaction: compensation worth 100"
-    assert result.cascade[2].summary == "Compensating Lee family cost 100: hotel budget 5000 -> 4900"
-    assert prop(engine, timeline, "guest-lee", "satisfaction") == 80
+    assert [e.type for e in result.cascade[:3]] == ["guest_compensated", "satisfaction_changed", "budget_changed"]
+    assert result.cascade[0].summary == "Mr. Okafor was given a meal worth 100"
+    assert result.cascade[1].summary == "Mr. Okafor regained 10 satisfaction: compensation worth 100"
+    assert result.cascade[2].summary == "Compensating Mr. Okafor cost 100: hotel budget 5000 -> 4900"
+    assert prop(engine, timeline, "guest-okafor", "satisfaction") == 80
     assert prop(engine, timeline, "hotel", "budget") == 4900
 
 
 def test_satisfaction_never_exceeds_100(game):
     engine, timeline = game
-    engine.submit(timeline, "compensate_guest", comp("guest-lee", "upgrade", 500))
-    assert prop(engine, timeline, "guest-lee", "satisfaction") == 100
+    engine.submit(timeline, "compensate_guest", comp("guest-okafor", "upgrade", 500))
+    assert prop(engine, timeline, "guest-okafor", "satisfaction") == 100
     assert prop(engine, timeline, "hotel", "budget") == 4500
 
 
@@ -55,6 +55,9 @@ def test_discount_is_a_refund_blocked_by_no_refunds_policy_until_overridden(game
     result = engine.submit(timeline, "compensate_guest", comp("guest-lee", "discount", 100))
 
     assert isinstance(result, Accepted)
+    assert result.cascade[1].summary == (
+        "Lee family's compensation worth 100 was banked as 10 points of credit against being moved: credit 0 -> 10"
+    )
     assert result.cascade[2].summary == (
         "Compensating Lee family cost 150 (100 plus a 50 refund fee): hotel budget 5000 -> 4850"
     )
@@ -85,14 +88,55 @@ def test_nonpositive_amount_fails_the_schema_check(game):
     assert isinstance(engine.submit(timeline, "compensate_guest", comp("guest-lee", "meal", 0)), Rejected)
 
 
-def test_relocation_after_compensation_costs_no_satisfaction(game):
+def test_compensating_a_stranded_guest_is_banked_as_credit_not_satisfaction(game):
+    engine, timeline = game
+
+    result = engine.submit(timeline, "compensate_guest", comp("guest-lee", "meal", 100))
+
+    assert [e.type for e in result.cascade[:3]] == ["guest_compensated", "compensation_credited", "budget_changed"]
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 70
+    assert prop(engine, timeline, "guest-lee", "relocation_credit") == 10
+
+
+def test_credit_offsets_the_relocation_loss_and_is_consumed(game):
     engine, timeline = game
     engine.submit(timeline, "compensate_guest", comp("guest-lee", "meal", 100))
 
     result = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
 
-    assert [e.type for e in result.cascade] == ["guest_relocated"]
-    assert prop(engine, timeline, "guest-lee", "satisfaction") == 80
+    assert [e.type for e in result.cascade[:2]] == ["guest_relocated", "compensation_credit_used"]
+    assert result.cascade[1].summary == (
+        "Lee family's compensation covered 10 of the 10 satisfaction the move cost: credit 10 -> 0"
+    )
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 70
+    assert prop(engine, timeline, "guest-lee", "relocation_credit") == 0
+
+
+def test_a_small_credit_only_offsets_part_of_the_relocation_loss(game):
+    engine, timeline = game
+    engine.submit(timeline, "compensate_guest", comp("guest-lee", "meal", 30))
+
+    result = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
+
+    assert [e.type for e in result.cascade[:3]] == [
+        "guest_relocated", "compensation_credit_used", "satisfaction_changed",
+    ]
+    assert result.cascade[1].summary == (
+        "Lee family's compensation covered 3 of the 10 satisfaction the move cost: credit 3 -> 0"
+    )
+    assert result.cascade[2].summary == "Lee family lost 7 satisfaction: moved with only 3 points of credit"
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 63
+
+
+def test_credit_is_used_once(game):
+    engine, timeline = game
+    engine.submit(timeline, "compensate_guest", comp("guest-lee", "meal", 100))
+    engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
+
+    result = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-501"})
+
+    assert result.cascade[1].summary == "Lee family lost 10 satisfaction: moved before being compensated"
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 60
 
 
 def test_relocation_without_compensation_says_so_and_compensating_afterwards_restores(game):
@@ -103,6 +147,16 @@ def test_relocation_without_compensation_says_so_and_compensating_afterwards_res
     engine.submit(timeline, "compensate_guest", comp("guest-lee", "meal", 100))
 
     assert prop(engine, timeline, "guest-lee", "satisfaction") == 70
+
+
+def test_a_compensation_that_changes_nothing_emits_no_satisfaction_event(game):
+    engine, timeline = game
+    engine.submit(timeline, "compensate_guest", comp("guest-okafor", "meal", 300))
+
+    result = engine.submit(timeline, "compensate_guest", comp("guest-okafor", "meal", 100))
+
+    assert [e.type for e in result.cascade[:2]] == ["guest_compensated", "budget_changed"]
+    assert prop(engine, timeline, "guest-okafor", "satisfaction") == 100
 
 
 def test_overriding_a_policy_costs_reputation_and_deactivates_it(game):
