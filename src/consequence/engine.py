@@ -244,6 +244,29 @@ class History:
 
 
 @dataclass(frozen=True)
+class ScoreLine:
+    """One Objective's result. `evidence` are Event ids; `highlight` the entity and relationship ids they touched."""
+
+    objective: str
+    points: int
+    max: int
+    explanation: str
+    evidence: list[str]
+    highlight: list[str]
+
+
+@dataclass(frozen=True)
+class Score:
+    """The Timeline's Score by Objective. Provisional while the Timeline is active: not stored, may still change."""
+
+    timeline_id: str
+    lines: list[ScoreLine]
+    total: int
+    max: int
+    provisional: bool
+
+
+@dataclass(frozen=True)
 class Explanation:
     event_id: str
     action: ActionRecord
@@ -504,6 +527,76 @@ class Engine:
         """
         return self._store.run(lambda tx: _history(tx, timeline_id))
 
+    def score(self, timeline_id: str) -> Score:
+        """Evaluate the Scenario's Objectives over the Timeline's world and full history (Branches included).
+
+        While the Timeline is active the Score is provisional and nothing is stored. Once it has
+        ended, the Score is stored as ScoreLine nodes evidenced by Events, the first time it is
+        asked for; later calls return the stored Score.
+        """
+
+        def run(tx: Transaction) -> Score:
+            rows = tx.execute("MATCH (t:Timeline {id: $t}) RETURN t.status AS status", {"t": timeline_id})
+            if not rows:
+                raise UnknownTimeline(timeline_id)
+            ended = rows[0]["status"] == "ended"
+            history = _history(tx, timeline_id)
+            events = {e.id: e for turn in history.turns for e in turn.cascade}
+            if ended:
+                stored = tx.execute(
+                    "MATCH (:Timeline {id: $t})-[:SCORED]->(s:ScoreLine) "
+                    "RETURN s.id AS id, s.objective AS objective, s.points AS points, s.max AS max, "
+                    "s.explanation AS explanation ORDER BY s.seq",
+                    {"t": timeline_id},
+                )
+                if stored:
+                    evidence: dict[str, list[str]] = {}
+                    for row in tx.execute(
+                        "MATCH (:Timeline {id: $t})-[:SCORED]->(s:ScoreLine)-[r:EVIDENCED_BY]->(e:Event) "
+                        "RETURN s.id AS id, e.id AS event ORDER BY s.seq, r.n",
+                        {"t": timeline_id},
+                    ):
+                        evidence.setdefault(row["id"], []).append(row["event"])
+                    lines = [
+                        _score_line(r["objective"], r["points"], r["max"], r["explanation"], evidence.get(r["id"], []), events)
+                        for r in stored
+                    ]
+                    return _score(timeline_id, lines, provisional=False)
+            reader = _Reader(tx, timeline_id, _turn_count(tx, timeline_id) * self._scenario.clock_step)
+            lines = []
+            for objective in self._scenario.objectives:
+                result = objective.evaluate(reader, history)
+                unknown = [i for i in result.evidence if i not in events]
+                if unknown:
+                    raise ValueError(
+                        f"objective {objective.name!r} cites events not in the timeline's history: {', '.join(unknown)}"
+                    )
+                points = min(objective.max_points, max(0, result.points))
+                lines.append(
+                    _score_line(objective.name, points, objective.max_points, result.explanation, list(result.evidence), events)
+                )
+            if ended:
+                for n, line in enumerate(lines, start=1):
+                    line_id = f"{timeline_id}-score-{n}"
+                    tx.execute(
+                        "MATCH (t:Timeline {id: $t}) CREATE (t)-[:SCORED]->(s:ScoreLine $props)",
+                        {
+                            "t": timeline_id,
+                            "props": {
+                                "id": line_id, "seq": n, "objective": line.objective, "points": line.points,
+                                "max": line.max, "explanation": line.explanation,
+                            },
+                        },
+                    )
+                    for k, event_id in enumerate(line.evidence):
+                        tx.execute(
+                            "MATCH (s:ScoreLine {id: $s}), (e:Event {id: $e}) CREATE (s)-[:EVIDENCED_BY {n: $k}]->(e)",
+                            {"s": line_id, "e": event_id, "k": k},
+                        )
+            return _score(timeline_id, lines, provisional=not ended)
+
+        return self._store.run(run)
+
     def explain(self, event_id: str) -> Explanation:
         """The causal chain from `event_id` back to the Action that started it, ordered root first."""
 
@@ -677,6 +770,16 @@ def _changes_by_event(tx: Transaction, event_ids: list[str]) -> dict[str, list[A
             AppliedChange(r["kind"], r["entity"], r["property"], r["before"], r["after"], r["rel"])
         )
     return out
+
+
+def _score_line(
+    objective: str, points: int, max_points: int, explanation: str, evidence: list[str], events: dict[str, CascadeEvent]
+) -> ScoreLine:
+    return ScoreLine(objective, points, max_points, explanation, evidence, _highlight([events[i] for i in evidence]))
+
+
+def _score(timeline_id: str, lines: list[ScoreLine], *, provisional: bool) -> Score:
+    return Score(timeline_id, lines, sum(line.points for line in lines), sum(line.max for line in lines), provisional)
 
 
 def _highlight(events: list[CascadeEvent]) -> list[str]:
@@ -1017,5 +1120,5 @@ def _ensure_schema(tx: Transaction) -> None:
     )
     tx.execute("CREATE CONSTRAINT run_id IF NOT EXISTS FOR (r:Run) REQUIRE r.id IS UNIQUE")
     tx.execute("CREATE CONSTRAINT timeline_id IF NOT EXISTS FOR (t:Timeline) REQUIRE t.id IS UNIQUE")
-    for label in ("Turn", "Action", "Event"):
+    for label in ("Turn", "Action", "Event", "ScoreLine"):
         tx.execute(f"CREATE CONSTRAINT {label.lower()}_id IF NOT EXISTS FOR (n:{label}) REQUIRE n.id IS UNIQUE")

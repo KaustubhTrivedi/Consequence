@@ -2,9 +2,12 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from pydantic import BaseModel
+
+if TYPE_CHECKING:
+    from consequence.engine import History
 
 
 @dataclass(frozen=True)
@@ -135,6 +138,25 @@ class SuggestedAction:
     label: str
 
 
+@dataclass(frozen=True)
+class ObjectiveResult:
+    """What an Objective found: points earned, why, and the Event ids that earned or cost them."""
+
+    points: int
+    explanation: str
+    evidence: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Objective:
+    """Something the Participant is scored on. Evaluated deterministically from the Timeline's
+    world as it stands and its full history, so the same decisions always give the same points."""
+
+    name: str
+    max_points: int
+    evaluate: Callable[[WorldReader, "History"], ObjectiveResult]
+
+
 def _no_suggestions(world: WorldReader) -> list[SuggestedAction]:
     return []
 
@@ -156,3 +178,5 @@ class Scenario:
     turn_cap: int = 100
     # Checked after every Turn. Returns why the Timeline ends now, or None to keep going.
     end_condition: Callable[[WorldReader], str | None] = _never_ends
+    # What the Timeline is scored on. The Score's maximum is the sum of the Objectives' maxima.
+    objectives: tuple[Objective, ...] = ()
