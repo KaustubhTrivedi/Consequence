@@ -111,7 +111,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "active", "sim_time": 0, "turn": 0,
-            "turn_cap": 6, "turns_remaining": 6, "end_reason": None,
+            "turn_cap": 6, "turns_remaining": 6, "end_reason": None, "run_id": "run-1",
         }
         url = f"/timelines/{timeline_id}/actions"
         staff = ["staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper"]
@@ -126,7 +126,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         assert bodies[-1]["end_reason"] == "The VIP wedding party arrived at T+60 min"
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "ended", "sim_time": 60, "turn": 6,
-            "turn_cap": 6, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min",
+            "turn_cap": 6, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min", "run_id": "run-1",
         }
         ended = client.post(url, json={"type": "override_policy", "params": {"policy": "policy-no-refunds"}})
         assert ended.status_code == 409
@@ -151,3 +151,38 @@ def test_chance_outcomes_are_in_the_history_json(tmp_path):
         )
         assert round(first["chance"][0]["roll"], 4) == 0.2016
         assert all(e["chance"] == [] for e in events if e["type"] == "clock_advanced")
+
+
+def test_fork_a_timeline_and_read_the_run_tree(tmp_path):
+    with TestClient(create_app(tmp_path / "api-fork.rl")) as client:
+        main = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        lee_to_303 = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
+        idle = {"type": "assign_staff", "params": {"staff": "staff-desk", "task": "prepare_room", "target": "room-303"}}
+        client.post(f"/timelines/{main}/actions", json=idle)
+        client.post(f"/timelines/{main}/actions", json=lee_to_303)
+
+        forked = client.post(f"/timelines/{main}/fork", json={"at_turn": 1})
+        assert forked.status_code == 201
+        assert forked.json() == {"run_id": "run-1", "timeline_id": "run-1-t2", "parent_id": main, "at_turn": 1}
+        branch = forked.json()["timeline_id"]
+
+        assert client.get(f"/timelines/{branch}").json()["run_id"] == "run-1"
+        world = client.get(f"/timelines/{branch}/world").json()
+        assert next(e for e in world["entities"] if e["id"] == "guest-lee")["props"]["satisfaction"] == 65
+        played = client.post(f"/timelines/{branch}/actions", json=idle).json()
+        assert (played["turn"], played["sim_time"]) == (2, 20)
+        assert [t["number"] for t in client.get(f"/timelines/{branch}/history").json()["turns"]] == [1, 2]
+
+        tree = client.get("/runs/run-1")
+        assert tree.status_code == 200
+        assert tree.json() == {
+            "run_id": "run-1", "scenario": "hotel-crisis", "seed": 1,
+            "timelines": [
+                {"id": main, "name": "Main", "parent_id": None, "fork_turn": None, "status": "active", "turn": 2, "end_reason": None},
+                {"id": branch, "name": "Branch 1", "parent_id": main, "fork_turn": 1, "status": "active", "turn": 2, "end_reason": None},
+            ],
+        }
+
+        assert client.post(f"/timelines/{main}/fork", json={"at_turn": 9}).status_code == 422
+        assert client.post("/timelines/run-404-t1/fork", json={"at_turn": 0}).status_code == 404
+        assert client.get("/runs/run-404").status_code == 404

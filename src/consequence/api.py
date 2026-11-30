@@ -18,12 +18,16 @@ from consequence.engine import (
     Accepted,
     Engine,
     Explanation,
+    Forked,
     History,
+    InvalidForkPoint,
     Rejected,
     RunStarted,
+    RunView,
     TimelineEnded,
     TimelineStatus,
     UnknownEvent,
+    UnknownRun,
     UnknownTimeline,
     WorldView,
 )
@@ -39,6 +43,10 @@ DEFAULT_FRONTEND_ORIGIN = "http://localhost:3000"
 
 class StartRun(BaseModel):
     seed: int = 1
+
+
+class ForkAt(BaseModel):
+    at_turn: int
 
 
 class SubmitAction(BaseModel):
@@ -93,6 +101,24 @@ def create_app(
     @app.post("/runs", status_code=201)
     def start_run(body: StartRun, request: Request) -> RunStarted:
         return engine(request).start_run(seed=body.seed)
+
+    @app.get("/runs/{run_id}")
+    def run(run_id: str, request: Request) -> RunView:
+        """The Run's Timeline tree: id, name, parent, fork Turn and status of each Timeline."""
+        try:
+            return engine(request).run_view(run_id)
+        except UnknownRun as err:
+            raise HTTPException(404, f"unknown run {run_id}") from err
+
+    @app.post("/timelines/{timeline_id}/fork", status_code=201)
+    def fork(timeline_id: str, body: ForkAt, request: Request) -> Forked:
+        """Branch the Timeline as it was after Turn `at_turn` (0 is the start)."""
+        try:
+            return engine(request).fork(timeline_id, body.at_turn)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+        except InvalidForkPoint as err:
+            raise HTTPException(422, str(err)) from err
 
     @app.get("/timelines/{timeline_id}")
     def timeline(timeline_id: str, request: Request) -> TimelineStatus:

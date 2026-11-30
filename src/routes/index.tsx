@@ -12,15 +12,19 @@ import {
 	type Explanation,
 	fetchExplanation,
 	fetchHistory,
+	fetchRun,
 	fetchSuggestions,
 	fetchTimeline,
 	fetchWorld,
+	forkTimeline,
 	type History,
 	type Rejected,
 	type RejectedRecord,
+	type RunView,
 	type SuggestedAction,
 	startRun,
 	submitAction,
+	type TimelineNode,
 	type TimelineStatus,
 	type TranslateResult,
 	type TurnRecord,
@@ -81,6 +85,7 @@ function StartScreen() {
 }
 
 function WorldScreen({ timelineId }: { timelineId: string }) {
+	const navigate = useNavigate({ from: "/" });
 	const world = useQuery({
 		queryKey: ["world", timelineId],
 		queryFn: () => fetchWorld(timelineId),
@@ -97,7 +102,20 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		queryKey: ["history", timelineId],
 		queryFn: () => fetchHistory(timelineId),
 	});
+	const runId = status.data?.run_id;
+	const run = useQuery({
+		queryKey: ["run", runId],
+		queryFn: () => fetchRun(runId as string),
+		enabled: runId !== undefined,
+	});
 	const queryClient = useQueryClient();
+	const fork = useMutation({
+		mutationFn: (atTurn: number) => forkTimeline(timelineId, atTurn),
+		onSuccess: async (forked) => {
+			await queryClient.invalidateQueries({ queryKey: ["run", forked.run_id] });
+			navigate({ search: { timeline: forked.timeline_id } });
+		},
+	});
 	const [selectedId, setSelectedId] = useState<string | null>(null);
 	const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
 	const explanation = useQuery({
@@ -131,6 +149,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				await queryClient.invalidateQueries({
 					queryKey: ["timeline", timelineId],
 				});
+				await queryClient.invalidateQueries({ queryKey: ["run"] });
 			}
 			setSelectedEventId(null);
 			setOutcome(result);
@@ -234,6 +253,13 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							}
 						/>
 					)}
+					{run.data && (
+						<TimelineTree
+							run={run.data}
+							currentId={timelineId}
+							onSwitch={(id) => navigate({ search: { timeline: id } })}
+						/>
+					)}
 					{outcome?.status === "rejected" && (
 						<RejectionNotice rejection={outcome} />
 					)}
@@ -246,7 +272,12 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							world={world.data}
 							selectedEventId={selectedEventId}
 							onSelectEvent={setSelectedEventId}
+							onFork={(turn) => fork.mutate(turn)}
+							forking={fork.isPending}
 						/>
+					)}
+					{fork.isError && (
+						<p className="text-red-600">Could not fork: {fork.error.message}</p>
 					)}
 					{selectedEventId && world.data && (
 						<ExplanationPanel
@@ -417,11 +448,15 @@ function HistoryPanel({
 	world,
 	selectedEventId,
 	onSelectEvent,
+	onFork,
+	forking,
 }: {
 	history: History;
 	world: WorldView;
 	selectedEventId: string | null;
 	onSelectEvent: (eventId: string) => void;
+	onFork: (turn: number) => void;
+	forking: boolean;
 }) {
 	if (history.turns.length === 0 && history.rejected_after.length === 0) {
 		return null;
@@ -452,11 +487,64 @@ function HistoryPanel({
 									</li>
 								))}
 							</ul>
+							<button
+								type="button"
+								disabled={forking}
+								onClick={() => onFork(turn.number)}
+								className="mt-1 text-xs text-blue-700 underline disabled:opacity-50"
+							>
+								Try a different decision from here
+							</button>
 						</li>
 					</Fragment>
 				))}
 				<RejectedAttempts attempts={history.rejected_after} world={world} />
 			</ol>
+		</section>
+	);
+}
+
+/** The Run's Timelines as an indented tree; click one to switch to it. */
+function TimelineTree({
+	run,
+	currentId,
+	onSwitch,
+}: {
+	run: RunView;
+	currentId: string;
+	onSwitch: (timelineId: string) => void;
+}) {
+	if (run.timelines.length < 2) return null;
+	const rows: { node: TimelineNode; depth: number }[] = [];
+	const walk = (parent: string | null, depth: number) => {
+		for (const node of run.timelines.filter((t) => t.parent_id === parent)) {
+			rows.push({ node, depth });
+			walk(node.id, depth + 1);
+		}
+	};
+	walk(null, 0);
+	return (
+		<section>
+			<h2 className="mb-2 font-semibold">Timelines</h2>
+			<ul className="space-y-1">
+				{rows.map(({ node, depth }) => (
+					<li key={node.id} style={{ paddingLeft: depth * 12 }}>
+						<button
+							type="button"
+							aria-current={node.id === currentId}
+							onClick={() => onSwitch(node.id)}
+							className={`w-full rounded px-2 py-1 text-left hover:bg-gray-100 ${node.id === currentId ? "bg-gray-200 font-medium" : ""}`}
+						>
+							{node.name}
+							<span className="text-xs text-gray-500">
+								{node.fork_turn !== null && ` (from turn ${node.fork_turn})`} ·
+								turn {node.turn}
+								{node.status === "ended" && ", ended"}
+							</span>
+						</button>
+					</li>
+				))}
+			</ul>
 		</section>
 	);
 }
