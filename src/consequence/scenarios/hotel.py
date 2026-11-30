@@ -1,7 +1,7 @@
 """Hotel Crisis Simulator: a burst pipe floods floor 2 an hour before a VIP
 wedding party checks in. The only place hotel concepts exist."""
 
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, Field
 
@@ -11,6 +11,8 @@ from consequence.scenario import (
     EntitySpec,
     EventSpec,
     Link,
+    Objective,
+    ObjectiveResult,
     RelationshipSpec,
     Rule,
     Scenario,
@@ -20,6 +22,9 @@ from consequence.scenario import (
     World,
     WorldReader,
 )
+
+if TYPE_CHECKING:
+    from consequence.engine import History
 
 # A relocated guest loses this much satisfaction, less whatever compensation credit they hold.
 RELOCATION_SATISFACTION_COST = 10
@@ -64,6 +69,20 @@ BAD_REVIEW_BELOW = 30
 BAD_REVIEW_PERCENT_PER_POINT = 3
 # A bad review costs the hotel this much reputation.
 BAD_REVIEW_REPUTATION_COST = 3
+
+# Scoring: the Objectives' points (100 in all).
+VIP_EXPERIENCE_POINTS = 30
+FAIR_TREATMENT_POINTS = 25
+BUDGET_DISCIPLINE_POINTS = 20
+STAFF_WELLBEING_POINTS = 15
+REPUTATION_POINTS = 10
+# A displaced guest is treated fairly to this many percent for each of: being housed in a room that
+# is not flooded, being compensated, and ending the day content (satisfaction not below UNHAPPY_BELOW).
+FAIR_HOUSED_PERCENT = 50
+FAIR_COMPENSATED_PERCENT = 25
+FAIR_CONTENT_PERCENT = 25
+# Each point of fatigue takes this many percent off a staff member's wellbeing.
+WELLBEING_PERCENT_LOST_PER_FATIGUE = 2
 
 
 def _room(number: int, *, suite: bool = False) -> EntitySpec:
@@ -692,6 +711,148 @@ def vip_end_condition(world: WorldReader) -> str | None:
     return None
 
 
+def _satisfaction_events(history: "History", guests: set[str]) -> list[str]:
+    """Ids of Events that changed the satisfaction of any of `guests`, in history order."""
+    return [
+        event.id
+        for turn in history.turns
+        for event in turn.cascade
+        if any(c.kind == "set" and c.property == "satisfaction" and c.entity in guests for c in event.changes)
+    ]
+
+
+def _events_changing(history: "History", entity: str, prop: str) -> list[str]:
+    return [
+        event.id
+        for turn in history.turns
+        for event in turn.cascade
+        if any(c.kind == "set" and c.entity == entity and c.property == prop for c in event.changes)
+    ]
+
+
+def _value_at_start(history: "History", entity: str, prop: str, now: int) -> int:
+    """The property's value before the first Event changed it (its current value if none did)."""
+    for turn in history.turns:
+        for event in turn.cascade:
+            for c in event.changes:
+                if c.kind == "set" and c.entity == entity and c.property == prop:
+                    return c.before
+    return now
+
+
+def _percent(points: int, numerator: int, denominator: int) -> int:
+    """`points` scaled by numerator/denominator, rounded down; 0 when there is nothing to divide by."""
+    return points * numerator // denominator if denominator else 0
+
+
+def vip_experience(world: WorldReader, history: "History") -> ObjectiveResult:
+    """VIP_EXPERIENCE_POINTS scaled by the VIP guests' average final satisfaction (out of 100)."""
+    vips = {uid: g for uid, g in world.entities("Guest").items() if g["vip"]}
+    total = sum(g["satisfaction"] for g in vips.values())
+    points = _percent(VIP_EXPERIENCE_POINTS, total, MAX_SATISFACTION * len(vips))
+    detail = ", ".join(f"{g['name']} {g['satisfaction']}" for g in vips.values())
+    return ObjectiveResult(
+        points,
+        f"VIP guests ended with satisfaction {detail}: average {total / len(vips):.0f} of {MAX_SATISFACTION}",
+        _satisfaction_events(history, set(vips)),
+    )
+
+
+def _initial_rooms(world: WorldReader, history: "History") -> dict[str, str]:
+    """Each guest's room when the Timeline began: where their first move left, else where they are now."""
+    rooms: dict[str, str] = {}
+    for turn in history.turns:
+        for event in turn.cascade:
+            for c in event.changes:
+                if c.kind == "unlink" and c.property == "STAYS_IN":
+                    rooms.setdefault(c.entity, c.before)
+    for uid in world.entities("Guest"):
+        if uid not in rooms and (now := world.related(uid, "STAYS_IN")):
+            rooms[uid] = now[0]
+    return rooms
+
+
+def fair_treatment(world: WorldReader, history: "History") -> ObjectiveResult:
+    """Guests who started in a flooded room (floor 2) each earn an equal share of FAIR_TREATMENT_POINTS:
+    FAIR_HOUSED_PERCENT for ending in a room that is not flooded, FAIR_COMPENSATED_PERCENT for being
+    compensated, FAIR_CONTENT_PERCENT for satisfaction at or above UNHAPPY_BELOW."""
+    guests, rooms = world.entities("Guest"), world.entities("Room")
+    start = _initial_rooms(world, history)
+    displaced = {
+        uid for uid, g in guests.items() if not g["vip"] and uid in start and rooms[start[uid]]["floor"] == 2
+    }
+    compensation_events: dict[str, list[str]] = {}
+    for turn in history.turns:
+        for event in turn.cascade:
+            if event.type == "guest_compensated" and (guest := turn.action.params["guest"]) in displaced:
+                compensation_events.setdefault(guest, []).append(event.id)
+    relocations = [
+        event.id
+        for turn in history.turns
+        for event in turn.cascade
+        if event.type == "guest_relocated" and any(c.entity in displaced for c in event.changes)
+    ]
+    earned, notes = 0, []
+    for uid in sorted(displaced):
+        housed = not any(rooms[r]["flooded"] for r in world.related(uid, "STAYS_IN"))
+        compensated = uid in compensation_events
+        content = guests[uid]["satisfaction"] >= UNHAPPY_BELOW
+        earned += (
+            FAIR_HOUSED_PERCENT * housed + FAIR_COMPENSATED_PERCENT * compensated + FAIR_CONTENT_PERCENT * content
+        )
+        notes.append(
+            f"{guests[uid]['name']}: {'housed' if housed else 'still in a flooded room'}, "
+            f"{'compensated' if compensated else 'not compensated'}, satisfaction {guests[uid]['satisfaction']}"
+        )
+    evidence_ids = {
+        *relocations,
+        *(i for ids in compensation_events.values() for i in ids),
+        *_satisfaction_events(history, displaced),
+    }
+    order = [e.id for turn in history.turns for e in turn.cascade if e.id in evidence_ids]
+    explanation = "; ".join(notes) if notes else "No guest was displaced"
+    return ObjectiveResult(_percent(FAIR_TREATMENT_POINTS, earned, 100 * len(displaced)), explanation, order)
+
+
+def budget_discipline(world: WorldReader, history: "History") -> ObjectiveResult:
+    """BUDGET_DISCIPLINE_POINTS scaled by the share of the starting budget still unspent."""
+    budget = world.entity("hotel")["budget"]  # type: ignore[index]
+    start = _value_at_start(history, "hotel", "budget", budget)
+    return ObjectiveResult(
+        _percent(BUDGET_DISCIPLINE_POINTS, budget, start),
+        f"{start - budget} of the {start} starting budget was spent, leaving {budget}",
+        _events_changing(history, "hotel", "budget"),
+    )
+
+
+def staff_wellbeing(world: WorldReader, history: "History") -> ObjectiveResult:
+    """STAFF_WELLBEING_POINTS scaled by the staff's average wellbeing: 100 percent less
+    WELLBEING_PERCENT_LOST_PER_FATIGUE for each point of fatigue, never below 0."""
+    staff = world.entities("Staff")
+    wellbeing = {uid: max(0, 100 - WELLBEING_PERCENT_LOST_PER_FATIGUE * s["fatigue"]) for uid, s in staff.items()}
+    tired = ", ".join(f"{s['name']} fatigue {s['fatigue']}" for s in staff.values() if s["fatigue"])
+    evidence = [
+        event.id for turn in history.turns for event in turn.cascade if event.type in ("staff_fatigued", "overtime_incurred")
+    ]
+    return ObjectiveResult(
+        _percent(STAFF_WELLBEING_POINTS, sum(wellbeing.values()), 100 * len(staff)),
+        f"Staff wellbeing averaged {sum(wellbeing.values()) // len(staff)} percent ({tired or 'nobody was overworked'})",
+        evidence,
+    )
+
+
+def reputation(world: WorldReader, history: "History") -> ObjectiveResult:
+    """REPUTATION_POINTS scaled by the share of the starting reputation the hotel kept."""
+    now = world.entity("hotel")["reputation"]  # type: ignore[index]
+    start = _value_at_start(history, "hotel", "reputation", now)
+    reviews = sum(1 for turn in history.turns for e in turn.cascade if e.type == "bad_review_posted")
+    return ObjectiveResult(
+        _percent(REPUTATION_POINTS, max(0, now), start),
+        f"Reputation went from {start} to {now}, with {reviews} bad review{'' if reviews == 1 else 's'}",
+        _events_changing(history, "hotel", "reputation"),
+    )
+
+
 def suggest(world: WorldReader) -> list[SuggestedAction]:
     """A short list that follows the state, never a cartesian product.
 
@@ -818,4 +979,11 @@ HOTEL = Scenario(
     clock_step=CLOCK_STEP_MINUTES,
     turn_cap=TURN_CAP,
     end_condition=vip_end_condition,
+    objectives=(
+        Objective("VIP experience", VIP_EXPERIENCE_POINTS, vip_experience),
+        Objective("Fair treatment of displaced guests", FAIR_TREATMENT_POINTS, fair_treatment),
+        Objective("Budget discipline", BUDGET_DISCIPLINE_POINTS, budget_discipline),
+        Objective("Staff wellbeing", STAFF_WELLBEING_POINTS, staff_wellbeing),
+        Objective("Reputation", REPUTATION_POINTS, reputation),
+    ),
 )
