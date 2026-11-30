@@ -72,19 +72,16 @@ def played(tmp_path):
     store.close()
 
 
-def test_suggestions_move_stranded_guests_into_free_rooms_in_service(played):
+def test_suggestions_move_each_stranded_guest_into_one_free_room_in_service(played):
     engine, timeline = played
 
-    suggestions = engine.suggested_actions(timeline)
+    relocations = [s for s in engine.suggested_actions(timeline) if s.type == "relocate_guest"]
 
-    assert sorted((s.params["guest"], s.params["room"]) for s in suggestions) == [
-        ("guest-ana", "room-303"),
-        ("guest-ana", "room-501"),
+    assert [(s.params["guest"], s.params["room"]) for s in relocations] == [
         ("guest-lee", "room-303"),
-        ("guest-lee", "room-501"),
+        ("guest-ana", "room-501"),
     ]
-    assert {s.type for s in suggestions} == {"relocate_guest"}
-    assert "Move Lee family to Room 303" in {s.label for s in suggestions}
+    assert "Move Lee family to Room 303" in {s.label for s in relocations}
 
 
 def test_relocating_a_stranded_guest_cascades_to_satisfaction_and_reputation(played):
@@ -108,4 +105,6 @@ def test_relocating_a_stranded_guest_cascades_to_satisfaction_and_reputation(pla
     assert ("guest-lee", "room-203") not in {(r.source, r.target) for r in view.relationships if r.type == "STAYS_IN"}
     new_link = next(r for r in view.relationships if (r.source, r.target) == ("guest-lee", "room-303"))
     assert result.highlight == ["guest-lee", "room-203", new_link.id, "room-303", "hotel"]
-    assert {s.params["guest"] for s in engine.suggested_actions(timeline)} == {"guest-ana"}
+    assert [s.params["guest"] for s in engine.suggested_actions(timeline) if s.type == "relocate_guest"] == [
+        "guest-ana"
+    ]
