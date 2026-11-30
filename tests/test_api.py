@@ -186,3 +186,30 @@ def test_fork_a_timeline_and_read_the_run_tree(tmp_path):
         assert client.post(f"/timelines/{main}/fork", json={"at_turn": 9}).status_code == 422
         assert client.post("/timelines/run-404-t1/fork", json={"at_turn": 0}).status_code == 404
         assert client.get("/runs/run-404").status_code == 404
+
+
+def test_score_is_provisional_while_playing_then_final_with_evidence(tmp_path):
+    with TestClient(create_app(tmp_path / "api-score.rl")) as client:
+        timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        url = f"/timelines/{timeline_id}/actions"
+
+        provisional = client.get(f"/timelines/{timeline_id}/score")
+        assert provisional.status_code == 200
+        assert (provisional.json()["provisional"], provisional.json()["total"], provisional.json()["max"]) == (True, 72, 100)
+
+        staff = ["staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper"]
+        for s in staff:
+            client.post(url, json={"type": "assign_staff", "params": {"staff": s, "task": "prepare_room", "target": "room-303"}})
+
+        final = client.get(f"/timelines/{timeline_id}/score").json()
+        assert (final["provisional"], final["total"], final["max"]) == (False, 52, 100)
+        assert [line["objective"] for line in final["lines"]] == [
+            "VIP experience", "Fair treatment of displaced guests", "Budget discipline", "Staff wellbeing", "Reputation",
+        ]
+        vip = final["lines"][0]
+        assert (vip["points"], vip["max"]) == (14, 30)
+        assert vip["evidence"] == ["run-1-t1-ev-35", "run-1-t1-ev-36", "run-1-t1-ev-37"]
+        assert vip["highlight"] == ["guest-vip-lead", "guest-vip-2", "guest-vip-3"]
+        assert client.get(f"/timelines/{timeline_id}/score").json() == final
+
+        assert client.get("/timelines/run-404-t1/score").status_code == 404

@@ -24,6 +24,7 @@ from consequence.engine import (
     Rejected,
     RunStarted,
     RunView,
+    Score,
     TimelineEnded,
     TimelineStatus,
     UnknownEvent,
@@ -172,6 +173,14 @@ def create_app(
     def history(timeline_id: str, request: Request) -> History:
         try:
             return engine(request).history(timeline_id)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+
+    @app.get("/timelines/{timeline_id}/score")
+    def score(timeline_id: str, request: Request) -> Score:
+        """The Score by Objective, each line with its evidence Events. Provisional while the Timeline is active."""
+        try:
+            return engine(request).score(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
