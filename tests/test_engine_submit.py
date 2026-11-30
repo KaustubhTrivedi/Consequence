@@ -17,6 +17,7 @@ from consequence.scenario import (
     Rule,
     Scenario,
     SetProperty,
+    Unlink,
     World,
 )
 
@@ -185,3 +186,48 @@ def test_unknown_type_or_invalid_params_are_refused_and_nothing_is_persisted(sto
 
     assert values(engine, timeline) == {"a": 1, "b": 2}
     assert engine.submit(timeline, "bump", {"counter": "a", "by": 1}).turn == 1
+
+
+class Tamper(BaseModel):
+    change: str
+
+
+def tamper_effect(world, params):
+    changes = {
+        "uid": SetProperty("a", "uid", "z"),
+        "timeline_id": SetProperty("a", "timeline_id", "other"),
+        "unlink-reserved": Unlink("IN_TURN", "a", "b"),
+    }
+    return [EventSpec("tampered", "tampered", [changes[params.change]])]
+
+
+TAMPERING = Scenario("tampering", world, (ActionType("tamper", "Touch engine data", Tamper, tamper_effect),))
+
+
+@pytest.mark.parametrize("change", ["uid", "timeline_id", "unlink-reserved"])
+def test_scenario_changes_cannot_touch_engine_owned_data(store, change):
+    engine = Engine(store, TAMPERING)
+    timeline = engine.start_run(seed=1).timeline_id
+    before = engine.world_view(timeline)
+
+    with pytest.raises(ValueError, match="engine"):
+        engine.submit(timeline, "tamper", {"change": change})
+
+    assert engine.world_view(timeline) == before
+    assert store.run(lambda tx: tx.execute("MATCH (n) WHERE n:Turn OR n:Action OR n:Event RETURN count(n) AS n")) == [{"n": 0}]
+
+
+def test_link_events_affect_both_ends_of_the_relationship(store):
+    engine = Engine(store, COUNTERS)
+    timeline = engine.start_run(seed=1).timeline_id
+    engine.submit(timeline, "bump", {"counter": "a", "by": 5})
+
+    def affected(uid):
+        return store.run(lambda tx: tx.execute(
+            "MATCH (:Event {type: 'marked'})-[r:AFFECTED]->(n:Entity {uid: $u}) "
+            "RETURN r.property AS property, r.before AS before, r.after AS after",
+            {"u": uid},
+        ))
+
+    assert affected("b") == [{"property": "SEEN", "before": None, "after": "a"}]
+    assert affected("a") == [{"property": "SEEN", "before": None, "after": "b"}]

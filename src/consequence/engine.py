@@ -344,18 +344,29 @@ class _TurnRecorder:
                 props["before"] = a.before
             if a.after is not None:
                 props["after"] = a.after
-            self._tx.execute(
-                "MATCH (e:Event {id: $id}), (n:Entity {uid: $uid, timeline_id: $t}) "
-                "CREATE (e)-[:AFFECTED $props]->(n)",
-                {"id": event_id, "uid": a.entity, "t": self._t, "props": props},
-            )
+            self._affect(event_id, a.entity, props)
+            if a.kind != "set":
+                # A relationship change affects both ends; each end records the other one.
+                other = a.after if a.kind == "link" else a.before
+                swapped = {"property": a.property, "before" if a.kind == "unlink" else "after": a.entity}
+                if other != a.entity:
+                    self._affect(event_id, other, swapped)
         self._events.append(CascadeEvent(event_id, spec.type, spec.summary, cause_id, applied))
         return event_id
+
+    def _affect(self, event_id: str, uid: str, props: dict[str, Any]) -> None:
+        self._tx.execute(
+            "MATCH (e:Event {id: $id}), (n:Entity {uid: $uid, timeline_id: $t}) "
+            "CREATE (e)-[:AFFECTED $props]->(n)",
+            {"id": event_id, "uid": uid, "t": self._t, "props": props},
+        )
 
     def _apply(self, change: SetProperty | Link | Unlink) -> AppliedChange:
         tx, t = self._tx, self._t
         match change:
             case SetProperty(entity, prop, value):
+                if prop in _ENGINE_PROPS:
+                    raise ValueError(f"property {prop!r} is reserved by the engine")
                 current = self._reader.entity(entity)
                 if current is None:
                     raise ValueError(f"cannot set a property of unknown entity {entity!r}")
@@ -378,6 +389,8 @@ class _TurnRecorder:
                 return AppliedChange("link", source, rel_type, None, target, rows[0]["id"])
             case Unlink(rel_type, source, target):
                 _check_identifier(rel_type, "relationship type")
+                if rel_type in _ENGINE_RELATIONSHIPS:
+                    raise ValueError(f"relationship type {rel_type!r} is reserved by the engine")
                 rows = tx.execute(
                     "MATCH (s:Entity {uid: $s, timeline_id: $t})"
                     f"-[r:{rel_type}]->(d:Entity {{uid: $d, timeline_id: $t}}) "

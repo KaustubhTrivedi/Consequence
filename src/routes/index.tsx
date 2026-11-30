@@ -96,6 +96,11 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		[world.data],
 	);
 	const selected = world.data?.entities.find((e) => e.id === selectedId);
+	// Selecting a node adds to the Cascade highlight instead of replacing it.
+	const highlighted = useMemo(() => {
+		const ids = cascade?.highlight ?? [];
+		return selectedId && !ids.includes(selectedId) ? [...ids, selectedId] : ids;
+	}, [cascade, selectedId]);
 
 	return (
 		<div className="flex h-screen flex-col">
@@ -129,9 +134,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							nodes={graph.nodes}
 							edges={graph.edges}
 							bands={HOTEL_BANDS}
-							highlighted={
-								selectedId ? [selectedId] : (cascade?.highlight ?? [])
-							}
+							highlighted={highlighted}
 							onNodeClick={setSelectedId}
 						/>
 					)}
@@ -145,11 +148,10 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 						<div className="flex flex-col gap-2">
 							{suggestions.data?.map((s) => (
 								<button
-									key={s.label}
+									key={`${s.type}:${JSON.stringify(s.params)}`}
 									type="button"
 									disabled={submit.isPending}
 									onClick={() => {
-										setSelectedId(null);
 										submit.mutate(s);
 									}}
 									className="rounded border px-3 py-1.5 text-left hover:bg-gray-100 disabled:opacity-50"
@@ -191,22 +193,32 @@ function CascadePanel({
 				What happened (turn {cascade.turn})
 			</h2>
 			<ol className="space-y-3">
-				{cascade.cascade.map((event, i) => (
-					<li key={event.id} className="border-l-2 border-amber-400 pl-3">
-						<p className="font-medium">
-							{i + 1}. {event.summary}
-						</p>
-						<ul className="text-gray-600">
-							{event.changes.map((c) => (
-								<li
-									key={`${c.entity}-${c.property}-${c.relationship_id ?? ""}`}
-								>
-									{describeChange(c, world)}
-								</li>
-							))}
-						</ul>
-					</li>
-				))}
+				{cascade.cascade.map((event, i) => {
+					const causeStep = cascade.cascade.findIndex(
+						(e) => e.id === event.cause,
+					);
+					return (
+						<li key={event.id} className="border-l-2 border-amber-400 pl-3">
+							<p className="font-medium">
+								{i + 1}. {event.summary}
+							</p>
+							<p className="text-xs text-gray-500">
+								{causeStep < 0
+									? "caused by your action"
+									: `because of step ${causeStep + 1}`}
+							</p>
+							<ul className="text-gray-600">
+								{event.changes.map((c) => (
+									<li
+										key={`${event.id}-${c.kind}-${c.entity}-${c.property}-${String(c.before)}-${String(c.after)}`}
+									>
+										{describeChange(c, world)}
+									</li>
+								))}
+							</ul>
+						</li>
+					);
+				})}
 			</ol>
 		</section>
 	);
