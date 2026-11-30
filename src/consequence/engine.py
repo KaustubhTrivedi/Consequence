@@ -625,8 +625,8 @@ class Engine:
         """Evaluate the Scenario's Objectives over the Timeline's world and full history (Branches included).
 
         While the Timeline is active the Score is provisional and nothing is stored. Once it has
-        ended, the Score is stored as ScoreLine nodes evidenced by Events, the first time it is
-        asked for; later calls return the stored Score.
+        ended, its Score was stored as ScoreLine nodes evidenced by Events in the ending Turn's
+        transaction, and this returns the stored Score.
         """
 
         def run(tx: Transaction) -> Score:
@@ -656,40 +656,31 @@ class Engine:
                         for r in stored
                     ]
                     return _score(timeline_id, lines, provisional=False)
-            reader = _Reader(tx, timeline_id, _turn_count(tx, timeline_id) * self._scenario.clock_step)
-            lines = []
-            for objective in self._scenario.objectives:
-                result = objective.evaluate(reader, history)
-                unknown = [i for i in result.evidence if i not in events]
-                if unknown:
-                    raise ValueError(
-                        f"objective {objective.name!r} cites events not in the timeline's history: {', '.join(unknown)}"
-                    )
-                points = min(objective.max_points, max(0, result.points))
-                lines.append(
-                    _score_line(objective.name, points, objective.max_points, result.explanation, list(result.evidence), events)
-                )
+            lines = self._evaluate(tx, timeline_id, history, events)
             if ended:
-                for n, line in enumerate(lines, start=1):
-                    line_id = f"{timeline_id}-score-{n}"
-                    tx.execute(
-                        "MATCH (t:Timeline {id: $t}) CREATE (t)-[:SCORED]->(s:ScoreLine $props)",
-                        {
-                            "t": timeline_id,
-                            "props": {
-                                "id": line_id, "seq": n, "objective": line.objective, "points": line.points,
-                                "max": line.max, "explanation": line.explanation,
-                            },
-                        },
-                    )
-                    for k, event_id in enumerate(line.evidence):
-                        tx.execute(
-                            "MATCH (s:ScoreLine {id: $s}), (e:Event {id: $e}) CREATE (s)-[:EVIDENCED_BY {n: $k}]->(e)",
-                            {"s": line_id, "e": event_id, "k": k},
-                        )
+                # A store written before Scores were persisted when a Timeline ended.
+                _store_score(tx, timeline_id, lines)
             return _score(timeline_id, lines, provisional=not ended)
 
         return self._store.run(run)
+
+    def _evaluate(
+        self, tx: Transaction, timeline_id: str, history: "History", events: dict[str, CascadeEvent]
+    ) -> list[ScoreLine]:
+        reader = _Reader(tx, timeline_id, _turn_count(tx, timeline_id) * self._scenario.clock_step)
+        lines = []
+        for objective in self._scenario.objectives:
+            result = objective.evaluate(reader, history)
+            unknown = [i for i in result.evidence if i not in events]
+            if unknown:
+                raise ValueError(
+                    f"objective {objective.name!r} cites events not in the timeline's history: {', '.join(unknown)}"
+                )
+            points = min(objective.max_points, max(0, result.points))
+            lines.append(
+                _score_line(objective.name, points, objective.max_points, result.explanation, list(result.evidence), events)
+            )
+        return lines
 
     def compare(self, a: str, b: str) -> Comparison:
         """Compare Timeline `b` with Timeline `a` of the same Run: Score difference first, then the graph.
@@ -892,6 +883,10 @@ class Engine:
                     "MATCH (t:Timeline {id: $t}) SET t.status = 'ended', t.end_reason = $reason",
                     {"t": timeline_id, "reason": reason},
                 )
+                # The Score is stored in the ending Turn's transaction, so an ended Timeline always has one.
+                history = _history(tx, timeline_id)
+                events = {e.id: e for t in history.turns for e in t.cascade}
+                _store_score(tx, timeline_id, self._evaluate(tx, timeline_id, history, events))
             return recorder.result(now, reason)
 
         try:
@@ -946,6 +941,26 @@ def _changes_by_event(tx: Transaction, event_ids: list[str]) -> dict[str, list[A
             AppliedChange(r["kind"], r["entity"], r["property"], r["before"], r["after"], r["rel"])
         )
     return out
+
+
+def _store_score(tx: Transaction, timeline_id: str, lines: list[ScoreLine]) -> None:
+    for n, line in enumerate(lines, start=1):
+        line_id = f"{timeline_id}-score-{n}"
+        tx.execute(
+            "MATCH (t:Timeline {id: $t}) CREATE (t)-[:SCORED]->(s:ScoreLine $props)",
+            {
+                "t": timeline_id,
+                "props": {
+                    "id": line_id, "seq": n, "objective": line.objective, "points": line.points,
+                    "max": line.max, "explanation": line.explanation,
+                },
+            },
+        )
+        for k, event_id in enumerate(line.evidence):
+            tx.execute(
+                "MATCH (s:ScoreLine {id: $s}), (e:Event {id: $e}) CREATE (s)-[:EVIDENCED_BY {n: $k}]->(e)",
+                {"s": line_id, "e": event_id, "k": k},
+            )
 
 
 def _score_line(

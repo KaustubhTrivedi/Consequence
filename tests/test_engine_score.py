@@ -172,3 +172,27 @@ def test_an_unknown_timeline_cannot_be_scored(store):
     engine, _ = start(store)
     with pytest.raises(UnknownTimeline):
         engine.score("run-404-t1")
+
+
+def test_the_score_is_stored_when_the_timeline_ends_without_anyone_asking_for_it(tmp_path):
+    evaluations = []
+
+    def counted(world, history):
+        evaluations.append(1)
+        return ObjectiveResult(len(evaluations), "evaluated", [])
+
+    path = tmp_path / "ends.rl"
+    store = GraphStore(path)
+    engine, timeline = start(store, turn_cap=1, objectives=(Objective("Counted", 10, counted),))
+    engine.submit(timeline, "add", {"n": 1})
+    store.close()
+    assert evaluations == [1]  # evaluated once, by the ending Turn
+
+    reopened = GraphStore(path)
+    try:
+        score = Engine(reopened, scored(turn_cap=1, objectives=(Objective("Counted", 10, counted),))).score(timeline)
+    finally:
+        reopened.close()
+
+    assert (score.provisional, score.total) == (False, 1)
+    assert evaluations == [1]  # score() read the stored lines and did not evaluate again

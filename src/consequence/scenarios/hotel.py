@@ -40,6 +40,8 @@ POLICY_OVERRIDE_REPUTATION_COST = 2
 # The clock: every Turn is this many minutes, and the Timeline ends after this many Turns.
 CLOCK_STEP_MINUTES = 10
 TURN_CAP = 6
+# The burst pipe floods this floor: its rooms start flooded and out of service.
+FLOODED_FLOOR = 2
 # The VIP wedding party checks in this many minutes after the pipe burst.
 VIP_ARRIVAL_MINUTES = 60
 # A guest still stranded in a flooded room loses this much satisfaction every Turn.
@@ -87,7 +89,7 @@ WELLBEING_PERCENT_LOST_PER_FATIGUE = 2
 
 def _room(number: int, *, suite: bool = False) -> EntitySpec:
     floor = number // 100
-    flooded = floor == 2
+    flooded = floor == FLOODED_FLOOR
     return EntitySpec(
         f"room-{number}",
         "Room",
@@ -746,8 +748,11 @@ def _percent(points: int, numerator: int, denominator: int) -> int:
 
 
 def vip_experience(world: WorldReader, history: "History") -> ObjectiveResult:
-    """VIP_EXPERIENCE_POINTS scaled by the VIP guests' average final satisfaction (out of 100)."""
+    """VIP_EXPERIENCE_POINTS scaled by the VIP guests' average final satisfaction (out of 100).
+    With no VIP guests there is nobody to disappoint, so it earns full marks."""
     vips = {uid: g for uid, g in world.entities("Guest").items() if g["vip"]}
+    if not vips:
+        return ObjectiveResult(VIP_EXPERIENCE_POINTS, "There were no VIP guests", [])
     total = sum(g["satisfaction"] for g in vips.values())
     points = _percent(VIP_EXPERIENCE_POINTS, total, MAX_SATISFACTION * len(vips))
     detail = ", ".join(f"{g['name']} {g['satisfaction']}" for g in vips.values())
@@ -773,13 +778,14 @@ def _initial_rooms(world: WorldReader, history: "History") -> dict[str, str]:
 
 
 def fair_treatment(world: WorldReader, history: "History") -> ObjectiveResult:
-    """Guests who started in a flooded room (floor 2) each earn an equal share of FAIR_TREATMENT_POINTS:
+    """Guests who started in a flooded room (on FLOODED_FLOOR) each earn an equal share of FAIR_TREATMENT_POINTS:
     FAIR_HOUSED_PERCENT for ending in a room that is not flooded, FAIR_COMPENSATED_PERCENT for being
-    compensated, FAIR_CONTENT_PERCENT for satisfaction at or above UNHAPPY_BELOW."""
+    compensated, FAIR_CONTENT_PERCENT for satisfaction at or above UNHAPPY_BELOW. With nobody displaced
+    nobody was treated unfairly, so it earns full marks."""
     guests, rooms = world.entities("Guest"), world.entities("Room")
     start = _initial_rooms(world, history)
     displaced = {
-        uid for uid, g in guests.items() if not g["vip"] and uid in start and rooms[start[uid]]["floor"] == 2
+        uid for uid, g in guests.items() if not g["vip"] and uid in start and rooms[start[uid]]["floor"] == FLOODED_FLOOR
     }
     compensation_events: dict[str, list[str]] = {}
     for turn in history.turns:
@@ -810,8 +816,9 @@ def fair_treatment(world: WorldReader, history: "History") -> ObjectiveResult:
         *_satisfaction_events(history, displaced),
     }
     order = [e.id for turn in history.turns for e in turn.cascade if e.id in evidence_ids]
-    explanation = "; ".join(notes) if notes else "No guest was displaced"
-    return ObjectiveResult(_percent(FAIR_TREATMENT_POINTS, earned, 100 * len(displaced)), explanation, order)
+    if not displaced:
+        return ObjectiveResult(FAIR_TREATMENT_POINTS, "No guest was displaced", [])
+    return ObjectiveResult(_percent(FAIR_TREATMENT_POINTS, earned, 100 * len(displaced)), "; ".join(notes), order)
 
 
 def budget_discipline(world: WorldReader, history: "History") -> ObjectiveResult:
@@ -827,8 +834,11 @@ def budget_discipline(world: WorldReader, history: "History") -> ObjectiveResult
 
 def staff_wellbeing(world: WorldReader, history: "History") -> ObjectiveResult:
     """STAFF_WELLBEING_POINTS scaled by the staff's average wellbeing: 100 percent less
-    WELLBEING_PERCENT_LOST_PER_FATIGUE for each point of fatigue, never below 0."""
+    WELLBEING_PERCENT_LOST_PER_FATIGUE for each point of fatigue, never below 0. With no staff
+    nobody was overworked, so it earns full marks."""
     staff = world.entities("Staff")
+    if not staff:
+        return ObjectiveResult(STAFF_WELLBEING_POINTS, "There was no staff to overwork", [])
     wellbeing = {uid: max(0, 100 - WELLBEING_PERCENT_LOST_PER_FATIGUE * s["fatigue"]) for uid, s in staff.items()}
     tired = ", ".join(f"{s['name']} fatigue {s['fatigue']}" for s in staff.values() if s["fatigue"])
     evidence = [
