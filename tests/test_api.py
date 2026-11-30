@@ -74,3 +74,33 @@ def test_a_rejected_action_is_a_normal_result_and_changes_nothing(tmp_path):
         assert (bad_params.status_code, bad_params.json()["status"]) == (200, "rejected")
 
         assert client.get(f"/timelines/{timeline_id}/world").json() == before
+
+
+def test_history_and_explain_describe_what_happened_and_why(tmp_path):
+    with TestClient(create_app(tmp_path / "api-history.rl")) as client:
+        timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        url = f"/timelines/{timeline_id}/actions"
+        client.post(url, json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-201"}})
+        client.post(
+            url,
+            json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}, "input_text": "move the Lees"},
+        )
+
+        history = client.get(f"/timelines/{timeline_id}/history")
+        assert history.status_code == 200
+        [turn] = history.json()["turns"]
+        assert turn["number"] == 1
+        assert turn["action"]["params"] == {"guest": "guest-lee", "room": "room-303"}
+        assert turn["action"]["input_text"] == "move the Lees"
+        assert [r["reasons"] for r in turn["rejected_before"]] == [["Room 201 is out of service"]]
+        assert [e["type"] for e in turn["cascade"]] == ["guest_relocated", "satisfaction_changed", "reputation_changed"]
+
+        explained = client.get(f"/events/{turn['cascade'][2]['id']}/explain")
+        assert explained.status_code == 200
+        body = explained.json()
+        assert body["action"]["type"] == "relocate_guest"
+        assert [s["type"] for s in body["chain"]] == ["guest_relocated", "satisfaction_changed", "reputation_changed"]
+        assert "guest-lee" in body["highlight"]
+
+        assert client.get("/timelines/run-404-t1/history").status_code == 404
+        assert client.get("/events/run-404-t1-ev-1/explain").status_code == 404

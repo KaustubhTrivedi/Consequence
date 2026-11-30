@@ -44,6 +44,10 @@ class UnknownTimeline(LookupError):
     """No Timeline has the given id."""
 
 
+class UnknownEvent(LookupError):
+    """No Event has the given id."""
+
+
 class _Refused(Exception):
     """Raised inside a Turn's transaction to roll it back; carries the reasons."""
 
@@ -123,6 +127,51 @@ class Rejected:
     action_id: str
     reasons: list[str]
     status: Literal["rejected"] = "rejected"
+
+
+@dataclass(frozen=True)
+class ActionRecord:
+    """An accepted Action as recorded: its validated type and parameters, plus the input it came from."""
+
+    id: str
+    type: str
+    params: dict[str, Any]
+    input_text: str | None
+
+
+@dataclass(frozen=True)
+class RejectedRecord:
+    id: str
+    type: str
+    params: dict[str, Any]
+    input_text: str | None
+    reasons: list[str]
+
+
+@dataclass(frozen=True)
+class TurnRecord:
+    number: int
+    action: ActionRecord
+    cascade: list[CascadeEvent]
+    # Rejected Actions attempted after the previous Turn and before this one.
+    rejected_before: list[RejectedRecord]
+
+
+@dataclass(frozen=True)
+class History:
+    timeline_id: str
+    turns: list[TurnRecord]
+    # Rejected Actions attempted after the last Turn.
+    rejected_after: list[RejectedRecord]
+
+
+@dataclass(frozen=True)
+class Explanation:
+    event_id: str
+    action: ActionRecord
+    # Events from the one the Action started down to `event_id`.
+    chain: list[CascadeEvent]
+    highlight: list[str]
 
 
 class Engine:
@@ -210,6 +259,91 @@ class Engine:
 
         return self._store.run(read)
 
+    def history(self, timeline_id: str) -> History:
+        """Every Turn in order with its Action and Cascade, and the Rejected Actions between them."""
+
+        def read(tx: Transaction) -> History:
+            _require_timeline(tx, timeline_id)
+            # One place decides which Turns a Timeline shows, so a Branch can later add
+            # the ancestor Turns it reaches through FORKED_FROM.
+            turn_rows = tx.execute(
+                "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), (turn)-[:STARTED_BY]->(a:Action) "
+                "RETURN turn.number AS number, turn.id AS turn_id, a.id AS id, a.type AS type, "
+                "a.params_json AS params, a.input_text AS input_text ORDER BY number",
+                {"t": timeline_id},
+            )
+            event_rows = tx.execute(
+                "MATCH (e:Event)-[:IN_TURN]->(turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), "
+                "(e)-[:CAUSED_BY]->(c) "
+                "RETURN turn.id AS turn_id, e.id AS id, e.type AS type, e.summary AS summary, "
+                "c.id AS cause ORDER BY turn.number, e.seq",
+                {"t": timeline_id},
+            )
+            changes = _changes_by_event(tx, [row["id"] for row in event_rows])
+            cascades: dict[str, list[CascadeEvent]] = {}
+            for row in event_rows:
+                cascades.setdefault(row["turn_id"], []).append(
+                    CascadeEvent(row["id"], row["type"], row["summary"], row["cause"], changes.get(row["id"], []))
+                )
+            rejected = tx.execute(
+                "MATCH (a:Action {status: 'rejected'})-[r:ATTEMPTED_IN]->(:Timeline {id: $t}) "
+                "RETURN a.id AS id, a.type AS type, a.params_json AS params, a.input_text AS input_text, "
+                "a.reasons_json AS reasons, r.after_turn AS after ORDER BY after, id",
+                {"t": timeline_id},
+            )
+            rejected_after_turn: dict[int, list[RejectedRecord]] = {}
+            for row in rejected:
+                rejected_after_turn.setdefault(row["after"], []).append(
+                    RejectedRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"], json.loads(row["reasons"]))
+                )
+            turns = [
+                TurnRecord(
+                    row["number"],
+                    ActionRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"]),
+                    cascades.get(row["turn_id"], []),
+                    rejected_after_turn.pop(row["number"] - 1, []),
+                )
+                for row in turn_rows
+            ]
+            trailing = [r for _, group in sorted(rejected_after_turn.items()) for r in group]
+            return History(timeline_id, turns, trailing)
+
+        return self._store.run(read)
+
+    def explain(self, event_id: str) -> Explanation:
+        """The causal chain from `event_id` back to the Action that started it, ordered root first."""
+
+        def read(tx: Transaction) -> Explanation:
+            chain_rows: list[dict[str, Any]] = []
+            current = event_id
+            while True:
+                rows = tx.execute(
+                    "MATCH (e:Event {id: $id})-[:CAUSED_BY]->(c) "
+                    "RETURN e.id AS id, e.type AS type, e.summary AS summary, c.id AS cause, labels(c) AS labels",
+                    {"id": current},
+                )
+                if not rows:
+                    raise UnknownEvent(event_id)
+                chain_rows.append(rows[0])
+                if "Action" in rows[0]["labels"]:
+                    break
+                current = rows[0]["cause"]
+            chain_rows.reverse()
+            changes = _changes_by_event(tx, [row["id"] for row in chain_rows])
+            chain = [
+                CascadeEvent(r["id"], r["type"], r["summary"], r["cause"], changes.get(r["id"], []))
+                for r in chain_rows
+            ]
+            [a] = tx.execute(
+                "MATCH (a:Action {id: $id}) RETURN a.id AS id, a.type AS type, "
+                "a.params_json AS params, a.input_text AS input_text",
+                {"id": chain[0].cause},
+            )
+            action = ActionRecord(a["id"], a["type"], json.loads(a["params"]), a["input_text"])
+            return Explanation(event_id, action, chain, _highlight(chain))
+
+        return self._store.run(read)
+
     def submit(
         self, timeline_id: str, action_type: str, params: dict[str, Any], input_text: str | None = None
     ) -> Accepted | Rejected:
@@ -275,6 +409,7 @@ class Engine:
                 "params_json": json.dumps(params, sort_keys=True, default=str),
                 "status": "rejected",
                 "reason": "; ".join(reasons),
+                "reasons_json": json.dumps(reasons),
             }
             if input_text is not None:
                 action["input_text"] = input_text
@@ -286,6 +421,37 @@ class Engine:
             return Rejected(action_id, reasons)
 
         return self._store.run(record)
+
+
+def _changes_by_event(tx: Transaction, event_ids: list[str]) -> dict[str, list[AppliedChange]]:
+    """Rebuild each Event's changes from its AFFECTED links (the mirrored end of a link is skipped)."""
+    rows = tx.execute(
+        "MATCH (e:Event)-[r:AFFECTED]->(n:Entity) WHERE e.id IN $ids AND r.mirror IS NULL "
+        "RETURN e.id AS event, n.uid AS entity, r.kind AS kind, r.property AS property, "
+        "r.before AS before, r.after AS after, r.relationship_id AS rel, r.n AS n ORDER BY event, n",
+        {"ids": event_ids},
+    )
+    out: dict[str, list[AppliedChange]] = {}
+    for r in rows:
+        out.setdefault(r["event"], []).append(
+            AppliedChange(r["kind"], r["entity"], r["property"], r["before"], r["after"], r["rel"])
+        )
+    return out
+
+
+def _highlight(events: list[CascadeEvent]) -> list[str]:
+    """Entity uids and relationship ids touched by `events`, in causal order, without repeats."""
+    highlight: list[str] = []
+    for event in events:
+        for c in event.changes:
+            if c.kind == "set":
+                ids = [c.entity]
+            elif c.kind == "link":
+                ids = [c.entity, c.relationship_id, c.after]
+            else:
+                ids = [c.entity, c.before]
+            highlight.extend(i for i in ids if i is not None and i not in highlight)
+    return highlight
 
 
 def _require_timeline(tx: Transaction, timeline_id: str) -> None:
@@ -394,17 +560,26 @@ class _TurnRecorder:
                 "seq": seq,
             },
         )
-        for a in applied:
-            props = {"property": a.property}
+        for n, a in enumerate(applied):
+            # `kind`, `n` and `relationship_id` let history() rebuild the change; `mirror` marks the far end.
+            props: dict[str, Any] = {"property": a.property, "kind": a.kind, "n": n}
             if a.before is not None:
                 props["before"] = a.before
             if a.after is not None:
                 props["after"] = a.after
+            if a.relationship_id is not None:
+                props["relationship_id"] = a.relationship_id
             self._affect(event_id, a.entity, props)
             if a.kind != "set":
                 # A relationship change affects both ends; each end records the other one.
                 other = a.after if a.kind == "link" else a.before
-                swapped = {"property": a.property, "before" if a.kind == "unlink" else "after": a.entity}
+                swapped = {
+                    "property": a.property,
+                    "kind": a.kind,
+                    "n": n,
+                    "mirror": True,
+                    "before" if a.kind == "unlink" else "after": a.entity,
+                }
                 if other != a.entity:
                     self._affect(event_id, other, swapped)
         self._events.append(CascadeEvent(event_id, spec.type, spec.summary, cause_id, applied))
@@ -458,16 +633,7 @@ class _TurnRecorder:
                 return AppliedChange("unlink", source, rel_type, target, None)
 
     def result(self) -> Accepted:
-        highlight: list[str] = []
-        for event in self._events:
-            for c in event.changes:
-                if c.kind == "set":
-                    ids = [c.entity]
-                elif c.kind == "link":
-                    ids = [c.entity, c.relationship_id, c.after]
-                else:
-                    ids = [c.entity, c.before]
-                highlight.extend(i for i in ids if i is not None and i not in highlight)
+        highlight = _highlight(self._events)
         return Accepted(self.number, self.action_id, self._events, highlight)
 
 
