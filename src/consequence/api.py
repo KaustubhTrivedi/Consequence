@@ -16,9 +16,9 @@ from pydantic import BaseModel, Field
 
 from consequence.engine import (
     Accepted,
+    BranchCreated,
     Engine,
     Explanation,
-    Forked,
     History,
     InvalidForkPoint,
     Rejected,
@@ -40,6 +40,8 @@ from consequence.translator import Proposal, Translator
 
 DEFAULT_STORE = "data/working.rl"
 DEFAULT_FRONTEND_ORIGIN = "http://localhost:3000"
+# Longest free-text decision the Translator will read.
+MAX_INPUT_CHARS = 1000
 
 
 class StartRun(BaseModel):
@@ -57,7 +59,7 @@ class SubmitAction(BaseModel):
 
 
 class TranslateRequest(BaseModel):
-    text: str = Field(min_length=1)
+    text: str = Field(min_length=1, max_length=MAX_INPUT_CHARS)
 
 
 class ProposalResult(BaseModel):
@@ -112,8 +114,11 @@ def create_app(
             raise HTTPException(404, f"unknown run {run_id}") from err
 
     @app.post("/timelines/{timeline_id}/fork", status_code=201)
-    def fork(timeline_id: str, body: ForkAt, request: Request) -> Forked:
-        """Branch the Timeline as it was after Turn `at_turn` (0 is the start)."""
+    def fork(timeline_id: str, body: ForkAt, request: Request) -> BranchCreated:
+        """Branch the Timeline as it was after Turn `at_turn` (0 is the start).
+
+        Returns `{run_id, timeline_id (the new Branch), parent_id, at_turn}`.
+        """
         try:
             return engine(request).fork(timeline_id, body.at_turn)
         except UnknownTimeline as err:

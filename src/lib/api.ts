@@ -242,7 +242,7 @@ export interface RunView {
 	timelines: TimelineNode[];
 }
 
-export interface Forked {
+export interface BranchCreated {
 	run_id: string;
 	timeline_id: string;
 	parent_id: string;
@@ -256,7 +256,7 @@ export function fetchRun(runId: string): Promise<RunView> {
 export function forkTimeline(
 	timelineId: string,
 	atTurn: number,
-): Promise<Forked> {
+): Promise<BranchCreated> {
 	return request(`/timelines/${encodeURIComponent(timelineId)}/fork`, {
 		method: "POST",
 		body: JSON.stringify({ at_turn: atTurn }),

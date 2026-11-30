@@ -112,6 +112,8 @@ def test_translate_endpoint_returns_proposal_or_cannot_map(tmp_path):
 
         assert client.post("/timelines/run-404-t1/translate", json={"text": "hi"}).status_code == 404
         assert client.post(url, json={"text": ""}).status_code == 422
+        assert client.post(url, json={"text": "x" * 1000}).status_code == 200
+        assert client.post(url, json={"text": "x" * 1001}).status_code == 422
 
     with TestClient(create_app(tmp_path / "t2.rl", provider=FakeProvider(TextReply("Say more?")))) as client:
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]

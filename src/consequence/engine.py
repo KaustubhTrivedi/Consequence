@@ -197,7 +197,9 @@ class TimelineStatus:
 
 
 @dataclass(frozen=True)
-class Forked:
+class BranchCreated:
+    """A new Branch. `timeline_id` is the Branch, `parent_id` the Timeline it was taken from after `at_turn`."""
+
     run_id: str
     timeline_id: str
     parent_id: str
@@ -415,7 +417,7 @@ class Engine:
 
         return self._store.run(read)
 
-    def fork(self, timeline_id: str, at_turn: int) -> Forked:
+    def fork(self, timeline_id: str, at_turn: int) -> BranchCreated:
         """Branch `timeline_id` as it stood after Turn `at_turn` (0 is the initial world).
 
         The Branch gets a copy of the world at that point (ADR-0003) and shares the history up to it.
@@ -423,7 +425,7 @@ class Engine:
         state, every recorded change of the Turns after `at_turn`, newest first.
         """
 
-        def create(tx: Transaction) -> Forked:
+        def create(tx: Transaction) -> BranchCreated:
             rows = tx.execute(
                 "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) "
                 "RETURN r.id AS run, t.status AS status, t.end_reason AS reason, t.turn_cap AS cap",
@@ -506,7 +508,7 @@ class Engine:
                     f"CREATE (s)-[:{rel_type}]->(d)",
                     {"s": source, "d": target_uid, "t": branch},
                 )
-            return Forked(run_id, branch, timeline_id, at_turn)
+            return BranchCreated(run_id, branch, timeline_id, at_turn)
 
         return self._store.run(create)
 
