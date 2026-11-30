@@ -65,6 +65,8 @@ export default function WorldGraph({
 			layoutOverrides={layoutOverrides}
 			theme={lightTheme}
 			labelType="all"
+			// Self-hosted Inter (SIL OFL 1.1), public/fonts/Inter-OFL.txt; avoids reagraph's CDN default.
+			labelFontUrl="/fonts/inter-latin-400-normal.woff"
 			edgeLabelPosition="natural"
 			draggable={false}
 			animated={false}
