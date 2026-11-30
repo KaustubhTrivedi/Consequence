@@ -1,7 +1,27 @@
 """Hotel Crisis Simulator: a burst pipe floods floor 2 an hour before a VIP
 wedding party checks in. The only place hotel concepts exist."""
 
-from consequence.scenario import EntitySpec, RelationshipSpec, Scenario, World
+from pydantic import BaseModel
+
+from consequence.scenario import (
+    ActionType,
+    EntitySpec,
+    EventSpec,
+    Link,
+    RelationshipSpec,
+    Rule,
+    Scenario,
+    SetProperty,
+    SuggestedAction,
+    Unlink,
+    World,
+    WorldReader,
+)
+
+# A relocated guest who was not compensated loses this much satisfaction.
+RELOCATION_SATISFACTION_COST = 10
+# Satisfaction below this level starts to hurt the hotel's reputation.
+UNHAPPY_BELOW = 65
 
 
 def _room(number: int, *, suite: bool = False) -> EntitySpec:
@@ -73,4 +93,94 @@ def build_world() -> World:
     return World(entities, relationships)
 
 
-HOTEL = Scenario(name="hotel-crisis", build_world=build_world)
+class RelocateGuest(BaseModel):
+    guest: str
+    room: str
+
+
+def _name(world: WorldReader, uid: str) -> str:
+    return str(world.entity(uid)["name"])  # type: ignore[index]
+
+
+def relocate_guest(world: WorldReader, params: RelocateGuest) -> list[EventSpec]:
+    [current] = world.related(params.guest, "STAYS_IN")
+    summary = f"{_name(world, params.guest)} moved from {_name(world, current)} to {_name(world, params.room)}"
+    return [
+        EventSpec(
+            "guest_relocated",
+            summary,
+            [Unlink("STAYS_IN", params.guest, current), Link("STAYS_IN", params.guest, params.room)],
+            {"guest": params.guest, "from_room": current, "to_room": params.room},
+        )
+    ]
+
+
+def unhappy_after_relocation(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    """Moving a guest without compensation costs them satisfaction: they did not choose the move."""
+    guest = event.data["guest"]
+    before = world.entity(guest)["satisfaction"]  # type: ignore[index]
+    after = max(0, before - RELOCATION_SATISFACTION_COST)
+    return [
+        EventSpec(
+            "satisfaction_changed",
+            f"{_name(world, guest)} lost {before - after} satisfaction: moved without compensation",
+            [SetProperty(guest, "satisfaction", after)],
+            {"guest": guest, "before": before, "after": after},
+        )
+    ]
+
+
+def unhappy_guests_hurt_reputation(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    """A guest whose satisfaction drops below the unhappy line costs the hotel 1 reputation."""
+    if not (event.data["before"] >= UNHAPPY_BELOW > event.data["after"]):
+        return []
+    reputation = world.entity("hotel")["reputation"]  # type: ignore[index]
+    return [
+        EventSpec(
+            "reputation_changed",
+            f"{_name(world, event.data['guest'])} is now unhappy (satisfaction below {UNHAPPY_BELOW}): "
+            "hotel reputation -1",
+            [SetProperty("hotel", "reputation", reputation - 1)],
+        )
+    ]
+
+
+def suggest(world: WorldReader) -> list[SuggestedAction]:
+    """Move guests stranded in flooded rooms into free rooms that are in service."""
+    rooms = world.entities("Room")
+    occupied = {room for guest in world.entities("Guest") for room in world.related(guest, "STAYS_IN")}
+    reserved = {room for res in world.entities("Reservation") for room in world.related(res, "RESERVED")}
+    free = [r for r, p in rooms.items() if p["in_service"] and r not in occupied | reserved]
+    stranded = [
+        g
+        for g in world.entities("Guest")
+        if any(rooms[r]["flooded"] for r in world.related(g, "STAYS_IN"))
+    ]
+    return [
+        SuggestedAction(
+            "relocate_guest",
+            {"guest": g, "room": r},
+            f"Move {_name(world, g)} to {rooms[r]['name']}",
+        )
+        for g in stranded
+        for r in free
+    ]
+
+
+HOTEL = Scenario(
+    name="hotel-crisis",
+    build_world=build_world,
+    action_types=(
+        ActionType(
+            "relocate_guest",
+            "Move a guest into a different room.",
+            RelocateGuest,
+            relocate_guest,
+        ),
+    ),
+    rules=(
+        Rule("guest_relocated", unhappy_after_relocation),
+        Rule("satisfaction_changed", unhappy_guests_hurt_reputation),
+    ),
+    suggested_actions=suggest,
+)

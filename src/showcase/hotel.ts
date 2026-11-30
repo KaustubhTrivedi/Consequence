@@ -3,7 +3,12 @@
 
 import type { BandSpec } from "#/components/graph/layout";
 import type { WorldEdge, WorldNode } from "#/components/graph/WorldGraph";
-import type { EntityView, WorldView } from "#/lib/api";
+import type {
+	AppliedChange,
+	EntityView,
+	PropValue,
+	WorldView,
+} from "#/lib/api";
 
 export const HOTEL_BANDS: BandSpec[] = [
 	{ band: "Policy", row: 0 },
@@ -56,3 +61,24 @@ export const HOTEL_LEGEND = [
 	{ label: "Flooded room", color: COLORS.flooded },
 	{ label: "VIP wedding party", color: COLORS.vip },
 ];
+
+/** One line per recorded change, using the entities' names: "Lee family: satisfaction 70 → 60". */
+export function describeChange(
+	change: AppliedChange,
+	world: WorldView,
+): string {
+	const name = (id: PropValue | undefined) => {
+		const entity = world.entities.find((e) => e.id === id);
+		return typeof entity?.props.name === "string"
+			? entity.props.name
+			: String(id);
+	};
+	const subject = name(change.entity);
+	if (change.kind === "set") {
+		const label = change.property.replaceAll("_", " ");
+		return `${subject}: ${label} ${JSON.stringify(change.before ?? null)} → ${JSON.stringify(change.after)}`;
+	}
+	const verb = change.kind === "link" ? "now" : "no longer";
+	const target = name(change.kind === "link" ? change.after : change.before);
+	return `${subject} ${verb} ${change.property.replaceAll("_", " ").toLowerCase()} ${target}`;
+}

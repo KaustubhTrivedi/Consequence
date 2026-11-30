@@ -52,3 +52,51 @@ export function startRun(seed = 1): Promise<RunStarted> {
 export function fetchWorld(timelineId: string): Promise<WorldView> {
 	return request(`/timelines/${encodeURIComponent(timelineId)}/world`);
 }
+
+export interface SuggestedAction {
+	type: string;
+	params: Record<string, PropValue>;
+	label: string;
+}
+
+export interface AppliedChange {
+	kind: "set" | "link" | "unlink";
+	entity: string;
+	property: string;
+	before: PropValue | undefined;
+	after: PropValue | undefined;
+	relationship_id: string | null;
+}
+
+export interface CascadeEvent {
+	id: string;
+	type: string;
+	summary: string;
+	cause: string;
+	changes: AppliedChange[];
+}
+
+export interface Accepted {
+	turn: number;
+	action_id: string;
+	cascade: CascadeEvent[];
+	/** Entity and relationship ids on the Cascade, in causal order. */
+	highlight: string[];
+}
+
+export function fetchSuggestions(
+	timelineId: string,
+): Promise<SuggestedAction[]> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}/suggestions`);
+}
+
+export function submitAction(
+	timelineId: string,
+	action: Pick<SuggestedAction, "type" | "params">,
+	inputText?: string,
+): Promise<Accepted> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}/actions`, {
+		method: "POST",
+		body: JSON.stringify({ ...action, input_text: inputText }),
+	});
+}

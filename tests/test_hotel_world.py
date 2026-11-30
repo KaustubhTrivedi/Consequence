@@ -61,3 +61,51 @@ def test_hotel_starts_with_budget_reputation_staff_and_policies(world):
 
 def test_world_is_small_enough_to_read_at_a_glance(world):
     assert len(world.entities) == 25
+
+
+@pytest.fixture
+def played(tmp_path):
+    store = GraphStore(tmp_path / "hotel-play.rl")
+    engine = Engine(store, HOTEL)
+    timeline = engine.start_run(seed=1).timeline_id
+    yield engine, timeline
+    store.close()
+
+
+def test_suggestions_move_stranded_guests_into_free_rooms_in_service(played):
+    engine, timeline = played
+
+    suggestions = engine.suggested_actions(timeline)
+
+    assert sorted((s.params["guest"], s.params["room"]) for s in suggestions) == [
+        ("guest-ana", "room-303"),
+        ("guest-ana", "room-501"),
+        ("guest-lee", "room-303"),
+        ("guest-lee", "room-501"),
+    ]
+    assert {s.type for s in suggestions} == {"relocate_guest"}
+    assert "Move Lee family to Room 303" in {s.label for s in suggestions}
+
+
+def test_relocating_a_stranded_guest_cascades_to_satisfaction_and_reputation(played):
+    engine, timeline = played
+
+    result = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
+
+    assert [(e.type, e.cause == result.action_id) for e in result.cascade] == [
+        ("guest_relocated", True),
+        ("satisfaction_changed", False),
+        ("reputation_changed", False),
+    ]
+    assert result.cascade[0].summary == "Lee family moved from Room 203 to Room 303"
+    moved, upset, reputation = result.cascade
+    assert upset.cause == moved.id and reputation.cause == upset.id
+    assert [(c.entity, c.before, c.after) for c in upset.changes] == [("guest-lee", 70, 60)]
+    assert [(c.entity, c.before, c.after) for c in reputation.changes] == [("hotel", 70, 69)]
+
+    view = engine.world_view(timeline)
+    assert ("guest-lee", "room-303") in {(r.source, r.target) for r in view.relationships if r.type == "STAYS_IN"}
+    assert ("guest-lee", "room-203") not in {(r.source, r.target) for r in view.relationships if r.type == "STAYS_IN"}
+    new_link = next(r for r in view.relationships if (r.source, r.target) == ("guest-lee", "room-303"))
+    assert result.highlight == ["guest-lee", "room-203", new_link.id, "room-303", "hotel"]
+    assert {s.params["guest"] for s in engine.suggested_actions(timeline)} == {"guest-ana"}

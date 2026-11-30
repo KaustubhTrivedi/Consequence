@@ -1,13 +1,25 @@
 """The engine's public interface: domain-independent simulation over Relate."""
 
+import json
 import re
+from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
 import relate
+from pydantic import ValidationError
 
 from consequence.graph_store import GraphStore, Transaction
-from consequence.scenario import Scenario
+from consequence.scenario import (
+    EventSpec,
+    Link,
+    Scenario,
+    SetProperty,
+    SuggestedAction,
+    Unlink,
+)
+
+DEFAULT_CASCADE_LIMIT = 50
 
 # Properties every entity node carries for the engine, never shown as world state.
 _ENGINE_PROPS = ("uid", "timeline_id")
@@ -30,6 +42,14 @@ def _check_identifier(name: str, kind: str) -> str:
 
 class UnknownTimeline(LookupError):
     """No Timeline has the given id."""
+
+
+class InvalidAction(ValueError):
+    """The Action type is unknown or its parameters don't fit the type's schema."""
+
+
+class CascadeLimitExceeded(RuntimeError):
+    """A Cascade ran past the limit. An engine fault, not a Rejected Action: nothing is persisted."""
 
 
 @dataclass(frozen=True)
@@ -60,10 +80,44 @@ class WorldView:
     relationships: list[RelationshipView]
 
 
+@dataclass(frozen=True)
+class AppliedChange:
+    """One recorded change. `set`: a property of `entity`. `link`/`unlink`: a relationship of
+    type `property` from `entity` to the uid in `after`/`before`."""
+
+    kind: str
+    entity: str
+    property: str
+    before: Any
+    after: Any
+    relationship_id: str | None = None
+
+
+@dataclass(frozen=True)
+class CascadeEvent:
+    id: str
+    type: str
+    summary: str
+    cause: str
+    changes: list[AppliedChange]
+
+
+@dataclass(frozen=True)
+class Accepted:
+    turn: int
+    action_id: str
+    cascade: list[CascadeEvent]
+    # Entity uids and relationship ids touched by the Cascade, in causal order.
+    highlight: list[str]
+
+
 class Engine:
-    def __init__(self, store: GraphStore, scenario: Scenario) -> None:
+    def __init__(
+        self, store: GraphStore, scenario: Scenario, cascade_limit: int = DEFAULT_CASCADE_LIMIT
+    ) -> None:
         self._store = store
         self._scenario = scenario
+        self._cascade_limit = cascade_limit
         store.run(_ensure_schema)
 
     def start_run(self, seed: int) -> RunStarted:
@@ -135,6 +189,218 @@ class Engine:
 
         return self._store.run(read)
 
+    def suggested_actions(self, timeline_id: str) -> list[SuggestedAction]:
+        def read(tx: Transaction) -> list[SuggestedAction]:
+            _require_timeline(tx, timeline_id)
+            return self._scenario.suggested_actions(_Reader(tx, timeline_id))
+
+        return self._store.run(read)
+
+    def submit(
+        self, timeline_id: str, action_type: str, params: dict[str, Any], input_text: str | None = None
+    ) -> Accepted:
+        """Run one Turn: schema check, effect, then Rules breadth-first until the Cascade is done.
+
+        Everything happens in one transaction, so a failure persists nothing.
+        """
+        kind = next((a for a in self._scenario.action_types if a.name == action_type), None)
+        if kind is None:
+            raise InvalidAction(f"unknown action type {action_type!r}")
+        try:
+            validated = kind.params.model_validate(params)
+        except ValidationError as err:
+            raise InvalidAction(f"invalid parameters for {action_type!r}: {err}") from err
+
+        def turn(tx: Transaction) -> Accepted:
+            _require_timeline(tx, timeline_id)
+            reader = _Reader(tx, timeline_id)
+            recorder = _TurnRecorder(tx, timeline_id, self._cascade_limit)
+            recorder.start(action_type, validated.model_dump(mode="json"), input_text)
+
+            queue: deque[tuple[EventSpec, str]] = deque()
+            for spec in kind.effect(reader, validated):
+                queue.append((spec, recorder.record(spec, recorder.action_id)))
+            while queue:
+                spec, event_id = queue.popleft()
+                for rule in self._scenario.rules:
+                    if rule.on != spec.type:
+                        continue
+                    for produced in rule.react(reader, spec):
+                        queue.append((produced, recorder.record(produced, event_id)))
+            return recorder.result()
+
+        return self._store.run(turn)
+
+
+def _require_timeline(tx: Transaction, timeline_id: str) -> None:
+    if not tx.execute("MATCH (t:Timeline {id: $t}) RETURN t.id AS id", {"t": timeline_id}):
+        raise UnknownTimeline(timeline_id)
+
+
+class _Reader:
+    """WorldReader over one Timeline, inside the current transaction."""
+
+    def __init__(self, tx: Transaction, timeline_id: str) -> None:
+        self._tx = tx
+        self._t = timeline_id
+
+    def entity(self, uid: str) -> dict[str, Any] | None:
+        rows = self._tx.execute(
+            "MATCH (n:Entity {uid: $u, timeline_id: $t}) RETURN properties(n) AS props",
+            {"u": uid, "t": self._t},
+        )
+        return _public(rows[0]["props"]) if rows else None
+
+    def entities(self, label: str) -> dict[str, dict[str, Any]]:
+        _check_identifier(label, "entity label")
+        rows = self._tx.execute(
+            f"MATCH (n:Entity:{label} {{timeline_id: $t}}) RETURN n.uid AS uid, properties(n) AS props ORDER BY uid",
+            {"t": self._t},
+        )
+        return {r["uid"]: _public(r["props"]) for r in rows}
+
+    def related(self, uid: str, rel_type: str, *, incoming: bool = False) -> list[str]:
+        _check_identifier(rel_type, "relationship type")
+        pattern = (
+            f"(o:Entity {{timeline_id: $t}})-[:{rel_type}]->(n:Entity {{uid: $u, timeline_id: $t}})"
+            if incoming
+            else f"(n:Entity {{uid: $u, timeline_id: $t}})-[:{rel_type}]->(o:Entity {{timeline_id: $t}})"
+        )
+        rows = self._tx.execute(f"MATCH {pattern} RETURN o.uid AS uid ORDER BY uid", {"u": uid, "t": self._t})
+        return [r["uid"] for r in rows]
+
+
+def _public(props: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in props.items() if k not in _ENGINE_PROPS}
+
+
+class _TurnRecorder:
+    """Applies Events' changes and records the Turn's history in the graph (ADR-0001)."""
+
+    def __init__(self, tx: Transaction, timeline_id: str, limit: int) -> None:
+        self._tx = tx
+        self._t = timeline_id
+        self._limit = limit
+        self._events: list[CascadeEvent] = []
+        self._reader = _Reader(tx, timeline_id)
+
+    def start(self, action_type: str, params: dict[str, Any], input_text: str | None) -> None:
+        tx, t = self._tx, self._t
+        [row] = tx.execute(
+            "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) RETURN count(turn) AS n", {"t": t}
+        )
+        self.number = row["n"] + 1
+        [row] = tx.execute(
+            "MATCH (e:Event)-[:IN_TURN]->(:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) RETURN count(e) AS n",
+            {"t": t},
+        )
+        self._event_base = row["n"]
+        self.turn_id = f"{t}-turn-{self.number}"
+        self.action_id = f"{t}-act-{self.number}"
+        action = {
+            "id": self.action_id,
+            "type": action_type,
+            "params_json": json.dumps(params, sort_keys=True),
+            "status": "accepted",
+        }
+        if input_text is not None:
+            action["input_text"] = input_text
+        tx.execute(
+            "MATCH (tl:Timeline {id: $t}) "
+            "CREATE (turn:Turn {id: $turn, number: $n})-[:IN_TIMELINE]->(tl), "
+            "(turn)-[:STARTED_BY]->(a:Action $action)",
+            {"t": t, "turn": self.turn_id, "n": self.number, "action": action},
+        )
+        if self.number > 1:
+            tx.execute(
+                "MATCH (prev:Turn {id: $prev}), (turn:Turn {id: $turn}) CREATE (prev)-[:NEXT]->(turn)",
+                {"prev": f"{t}-turn-{self.number - 1}", "turn": self.turn_id},
+            )
+
+    def record(self, spec: EventSpec, cause_id: str) -> str:
+        """Apply `spec`'s changes, store it with its cause and AFFECTED links, and return its id."""
+        if len(self._events) >= self._limit:
+            raise CascadeLimitExceeded(f"cascade exceeded {self._limit} events")
+        seq = len(self._events) + 1
+        event_id = f"{self._t}-ev-{self._event_base + seq}"
+        applied = [self._apply(change) for change in spec.changes]
+        cause_label = "Action" if cause_id == self.action_id else "Event"
+        self._tx.execute(
+            f"MATCH (turn:Turn {{id: $turn}}), (cause:{cause_label} {{id: $cause}}) "
+            "CREATE (e:Event {id: $id, type: $type, summary: $summary, seq: $seq}), "
+            "(e)-[:IN_TURN]->(turn), (e)-[:CAUSED_BY]->(cause)",
+            {
+                "turn": self.turn_id,
+                "cause": cause_id,
+                "id": event_id,
+                "type": spec.type,
+                "summary": spec.summary,
+                "seq": seq,
+            },
+        )
+        for a in applied:
+            props = {"property": a.property}
+            if a.before is not None:
+                props["before"] = a.before
+            if a.after is not None:
+                props["after"] = a.after
+            self._tx.execute(
+                "MATCH (e:Event {id: $id}), (n:Entity {uid: $uid, timeline_id: $t}) "
+                "CREATE (e)-[:AFFECTED $props]->(n)",
+                {"id": event_id, "uid": a.entity, "t": self._t, "props": props},
+            )
+        self._events.append(CascadeEvent(event_id, spec.type, spec.summary, cause_id, applied))
+        return event_id
+
+    def _apply(self, change: SetProperty | Link | Unlink) -> AppliedChange:
+        tx, t = self._tx, self._t
+        match change:
+            case SetProperty(entity, prop, value):
+                current = self._reader.entity(entity)
+                if current is None:
+                    raise ValueError(f"cannot set a property of unknown entity {entity!r}")
+                tx.execute(
+                    "MATCH (n:Entity {uid: $u, timeline_id: $t}) SET n += $props",
+                    {"u": entity, "t": t, "props": {prop: value}},
+                )
+                return AppliedChange("set", entity, prop, current.get(prop), value)
+            case Link(rel_type, source, target):
+                _check_identifier(rel_type, "relationship type")
+                if rel_type in _ENGINE_RELATIONSHIPS:
+                    raise ValueError(f"relationship type {rel_type!r} is reserved by the engine")
+                rows = tx.execute(
+                    "MATCH (s:Entity {uid: $s, timeline_id: $t}), (d:Entity {uid: $d, timeline_id: $t}) "
+                    f"CREATE (s)-[r:{rel_type}]->(d) RETURN elementId(r) AS id",
+                    {"s": source, "d": target, "t": t},
+                )
+                if not rows:
+                    raise ValueError(f"cannot link unknown entity {source!r} or {target!r}")
+                return AppliedChange("link", source, rel_type, None, target, rows[0]["id"])
+            case Unlink(rel_type, source, target):
+                _check_identifier(rel_type, "relationship type")
+                rows = tx.execute(
+                    "MATCH (s:Entity {uid: $s, timeline_id: $t})"
+                    f"-[r:{rel_type}]->(d:Entity {{uid: $d, timeline_id: $t}}) "
+                    "DELETE r RETURN 1 AS ok",
+                    {"s": source, "d": target, "t": t},
+                )
+                if not rows:
+                    raise ValueError(f"no {rel_type} relationship from {source!r} to {target!r} to remove")
+                return AppliedChange("unlink", source, rel_type, target, None)
+
+    def result(self) -> Accepted:
+        highlight: list[str] = []
+        for event in self._events:
+            for c in event.changes:
+                if c.kind == "set":
+                    ids = [c.entity]
+                elif c.kind == "link":
+                    ids = [c.entity, c.relationship_id, c.after]
+                else:
+                    ids = [c.entity, c.before]
+                highlight.extend(i for i in ids if i is not None and i not in highlight)
+        return Accepted(self.number, self.action_id, self._events, highlight)
+
 
 def _ensure_schema(tx: Transaction) -> None:
     tx.execute(
@@ -143,3 +409,5 @@ def _ensure_schema(tx: Transaction) -> None:
     )
     tx.execute("CREATE CONSTRAINT run_id IF NOT EXISTS FOR (r:Run) REQUIRE r.id IS UNIQUE")
     tx.execute("CREATE CONSTRAINT timeline_id IF NOT EXISTS FOR (t:Timeline) REQUIRE t.id IS UNIQUE")
+    for label in ("Turn", "Action", "Event"):
+        tx.execute(f"CREATE CONSTRAINT {label.lower()}_id IF NOT EXISTS FOR (n:{label}) REQUIRE n.id IS UNIQUE")

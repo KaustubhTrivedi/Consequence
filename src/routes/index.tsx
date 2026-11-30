@@ -1,10 +1,24 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { z } from "zod";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
-import { type EntityView, fetchWorld, startRun } from "#/lib/api";
-import { HOTEL_BANDS, HOTEL_LEGEND, toGraph } from "#/showcase/hotel";
+import {
+	type Accepted,
+	type EntityView,
+	fetchSuggestions,
+	fetchWorld,
+	type SuggestedAction,
+	startRun,
+	submitAction,
+	type WorldView,
+} from "#/lib/api";
+import {
+	describeChange,
+	HOTEL_BANDS,
+	HOTEL_LEGEND,
+	toGraph,
+} from "#/showcase/hotel";
 
 export const Route = createFileRoute("/")({
 	validateSearch: z.object({ timeline: z.string().optional() }),
@@ -55,7 +69,26 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		queryKey: ["world", timelineId],
 		queryFn: () => fetchWorld(timelineId),
 	});
+	const suggestions = useQuery({
+		queryKey: ["suggestions", timelineId],
+		queryFn: () => fetchSuggestions(timelineId),
+	});
+	const queryClient = useQueryClient();
 	const [selectedId, setSelectedId] = useState<string | null>(null);
+	const [cascade, setCascade] = useState<Accepted | null>(null);
+	const submit = useMutation({
+		mutationFn: (action: SuggestedAction) => submitAction(timelineId, action),
+		onSuccess: async (result) => {
+			// Refetch first so the highlighted ids exist in the graph when they are applied.
+			await queryClient.invalidateQueries({
+				queryKey: ["world", timelineId],
+			});
+			await queryClient.invalidateQueries({
+				queryKey: ["suggestions", timelineId],
+			});
+			setCascade(result);
+		},
+	});
 
 	// Query data is referentially stable between renders, so the layout is too.
 	const graph = useMemo(
@@ -96,20 +129,86 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							nodes={graph.nodes}
 							edges={graph.edges}
 							bands={HOTEL_BANDS}
-							highlighted={selectedId ? [selectedId] : []}
+							highlighted={
+								selectedId ? [selectedId] : (cascade?.highlight ?? [])
+							}
 							onNodeClick={setSelectedId}
 						/>
 					)}
 				</div>
-				<aside className="w-72 overflow-y-auto border-l p-4 text-sm">
-					{selected ? (
-						<EntityDetails entity={selected} />
-					) : (
-						<p className="text-gray-500">Click an entity to see its state.</p>
+				<aside className="w-80 space-y-6 overflow-y-auto border-l p-4 text-sm">
+					<section>
+						<h2 className="mb-2 font-semibold">Suggested actions</h2>
+						{suggestions.data?.length === 0 && (
+							<p className="text-gray-500">Nothing to suggest.</p>
+						)}
+						<div className="flex flex-col gap-2">
+							{suggestions.data?.map((s) => (
+								<button
+									key={s.label}
+									type="button"
+									disabled={submit.isPending}
+									onClick={() => {
+										setSelectedId(null);
+										submit.mutate(s);
+									}}
+									className="rounded border px-3 py-1.5 text-left hover:bg-gray-100 disabled:opacity-50"
+								>
+									{s.label}
+								</button>
+							))}
+						</div>
+						{submit.isError && (
+							<p className="mt-2 text-red-600">{submit.error.message}</p>
+						)}
+					</section>
+					{cascade && world.data && (
+						<CascadePanel cascade={cascade} world={world.data} />
 					)}
+					<section>
+						{selected ? (
+							<EntityDetails entity={selected} />
+						) : (
+							<p className="text-gray-500">Click an entity to see its state.</p>
+						)}
+					</section>
 				</aside>
 			</div>
 		</div>
+	);
+}
+
+function CascadePanel({
+	cascade,
+	world,
+}: {
+	cascade: Accepted;
+	world: WorldView;
+}) {
+	return (
+		<section>
+			<h2 className="mb-2 font-semibold">
+				What happened (turn {cascade.turn})
+			</h2>
+			<ol className="space-y-3">
+				{cascade.cascade.map((event, i) => (
+					<li key={event.id} className="border-l-2 border-amber-400 pl-3">
+						<p className="font-medium">
+							{i + 1}. {event.summary}
+						</p>
+						<ul className="text-gray-600">
+							{event.changes.map((c) => (
+								<li
+									key={`${c.entity}-${c.property}-${c.relationship_id ?? ""}`}
+								>
+									{describeChange(c, world)}
+								</li>
+							))}
+						</ul>
+					</li>
+				))}
+			</ol>
+		</section>
 	);
 }
 

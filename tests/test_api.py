@@ -20,3 +20,39 @@ def test_start_a_run_and_fetch_its_world(tmp_path):
         ).items()
 
         assert client.get("/timelines/run-404-t1/world").status_code == 404
+
+
+def test_submit_a_suggested_action_and_see_its_cascade(tmp_path):
+    with TestClient(create_app(tmp_path / "api-submit.rl")) as client:
+        timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+
+        suggestions = client.get(f"/timelines/{timeline_id}/suggestions").json()
+        lee_to_303 = next(s for s in suggestions if s["label"] == "Move Lee family to Room 303")
+        assert lee_to_303["type"] == "relocate_guest"
+
+        response = client.post(
+            f"/timelines/{timeline_id}/actions",
+            json={"type": lee_to_303["type"], "params": lee_to_303["params"], "input_text": "move the Lees"},
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["turn"] == 1
+        assert [e["type"] for e in body["cascade"]] == [
+            "guest_relocated", "satisfaction_changed", "reputation_changed",
+        ]
+        assert body["cascade"][1]["changes"][0] | {"kind": "set"} == {
+            "kind": "set", "entity": "guest-lee", "property": "satisfaction",
+            "before": 70, "after": 60, "relationship_id": None,
+        }
+        assert "guest-lee" in body["highlight"] and "room-303" in body["highlight"]
+
+        world = client.get(f"/timelines/{timeline_id}/world").json()
+        assert next(e for e in world["entities"] if e["id"] == "guest-lee")["props"]["satisfaction"] == 60
+
+        missing = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-501"}}
+        assert client.post("/timelines/run-404-t1/actions", json=missing).status_code == 404
+        assert client.get("/timelines/run-404-t1/suggestions").status_code == 404
+        assert client.post(f"/timelines/{timeline_id}/actions", json={"type": "nope"}).status_code == 422
+        assert client.post(
+            f"/timelines/{timeline_id}/actions", json={"type": "relocate_guest", "params": {"guest": 1}}
+        ).status_code == 422

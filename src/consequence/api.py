@@ -8,13 +8,15 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from os import PathLike
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from consequence.engine import Engine, RunStarted, UnknownTimeline, WorldView
+from consequence.engine import Accepted, Engine, InvalidAction, RunStarted, UnknownTimeline, WorldView
 from consequence.graph_store import GraphStore
+from consequence.scenario import SuggestedAction
 from consequence.scenarios.hotel import HOTEL
 
 DEFAULT_STORE = "data/working.rl"
@@ -23,6 +25,12 @@ DEFAULT_FRONTEND_ORIGIN = "http://localhost:3000"
 
 class StartRun(BaseModel):
     seed: int = 1
+
+
+class SubmitAction(BaseModel):
+    type: str
+    params: dict[str, Any] = Field(default_factory=dict)
+    input_text: str | None = None
 
 
 def create_app(
@@ -56,6 +64,22 @@ def create_app(
     def world(timeline_id: str, request: Request) -> WorldView:
         try:
             return engine(request).world_view(timeline_id)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+
+    @app.post("/timelines/{timeline_id}/actions")
+    def submit(timeline_id: str, body: SubmitAction, request: Request) -> Accepted:
+        try:
+            return engine(request).submit(timeline_id, body.type, body.params, body.input_text)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+        except InvalidAction as err:
+            raise HTTPException(422, str(err)) from err
+
+    @app.get("/timelines/{timeline_id}/suggestions")
+    def suggestions(timeline_id: str, request: Request) -> list[SuggestedAction]:
+        try:
+            return engine(request).suggested_actions(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
