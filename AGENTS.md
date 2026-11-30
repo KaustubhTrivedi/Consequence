@@ -95,6 +95,7 @@ Beads (`bd`) is the source of truth for actionable work, issues, dependencies, b
 - `src/routes/`: TanStack Start file-based routes. `src/consequence/`: Python package (engine, Scenarios, API). `tests/`: pytest suite, including `test_relate_behaviour.py`, which pins the relate-db behaviour the engine relies on.
 - JavaScript uses npm (`package-lock.json`). Run `npm run dev` for the dev server on port 3000 and `npm run check` for Biome lint and format checks.
 - Python 3.13 runs through uv. Use `uv run <command>`.
+- Run the API with `uv run uvicorn consequence.api:app --factory --port 8000`. It reads and writes the store at `CONSEQUENCE_STORE` (default `data/working.rl`, which is gitignored). The frontend calls it at `VITE_API_URL` (default `http://localhost:8000`).
 
 ## Agent skills
 

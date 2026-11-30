@@ -1,14 +1,130 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { useMutation, useQuery } from "@tanstack/react-query";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useMemo, useState } from "react";
+import { z } from "zod";
+import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
+import { type EntityView, fetchWorld, startRun } from "#/lib/api";
+import { HOTEL_BANDS, HOTEL_LEGEND, toGraph } from "#/showcase/hotel";
 
-export const Route = createFileRoute("/")({ component: Home });
+export const Route = createFileRoute("/")({
+	validateSearch: z.object({ timeline: z.string().optional() }),
+	component: Home,
+});
 
 function Home() {
+	const { timeline } = Route.useSearch();
+	return timeline ? <WorldScreen timelineId={timeline} /> : <StartScreen />;
+}
+
+function StartScreen() {
+	const navigate = useNavigate({ from: "/" });
+	const start = useMutation({
+		mutationFn: () => startRun(),
+		onSuccess: (run) => navigate({ search: { timeline: run.timeline_id } }),
+	});
+
 	return (
-		<div className="p-8">
-			<h1 className="text-4xl font-bold">Welcome to TanStack Start</h1>
-			<p className="mt-4 text-lg">
-				Edit <code>src/routes/index.tsx</code> to get started.
+		<main className="mx-auto flex h-screen max-w-xl flex-col justify-center gap-4 p-8">
+			<h1 className="text-3xl font-bold">Hotel Crisis</h1>
+			<p className="text-gray-600">
+				A burst pipe has flooded floor 2. A VIP wedding party checks in within
+				the hour. Every decision you make changes the hotel.
 			</p>
+			<button
+				type="button"
+				onClick={() => start.mutate()}
+				disabled={start.isPending}
+				className="self-start rounded bg-gray-900 px-4 py-2 text-white disabled:opacity-50"
+			>
+				{start.isPending ? "Starting…" : "Start the crisis"}
+			</button>
+			{start.isError && (
+				<p className="text-red-600">Could not start: {start.error.message}</p>
+			)}
+		</main>
+	);
+}
+
+function WorldScreen({ timelineId }: { timelineId: string }) {
+	const world = useQuery({
+		queryKey: ["world", timelineId],
+		queryFn: () => fetchWorld(timelineId),
+	});
+	const [selectedId, setSelectedId] = useState<string | null>(null);
+
+	// Query data is referentially stable between renders, so the layout is too.
+	const graph = useMemo(
+		() => (world.data ? toGraph(world.data) : null),
+		[world.data],
+	);
+	const selected = world.data?.entities.find((e) => e.id === selectedId);
+
+	return (
+		<div className="flex h-screen flex-col">
+			<header className="flex items-center gap-4 border-b px-4 py-3 text-sm">
+				<span className="font-semibold">Hotel Crisis</span>
+				<span className="text-gray-500">Timeline {timelineId}</span>
+				<span className="ml-auto flex gap-3">
+					{HOTEL_LEGEND.map((item) => (
+						<span key={item.label} className="flex items-center gap-1">
+							<span
+								className="inline-block h-3 w-3 rounded-full"
+								style={{ background: item.color }}
+							/>
+							{item.label}
+						</span>
+					))}
+				</span>
+			</header>
+			<div className="flex flex-1 overflow-hidden">
+				<div className="relative flex-1">
+					{world.isError && (
+						<p className="p-4 text-red-600">
+							Could not load the world: {world.error.message}
+						</p>
+					)}
+					{graph && (
+						<ClientWorldGraph
+							nodes={graph.nodes}
+							edges={graph.edges}
+							bands={HOTEL_BANDS}
+							highlighted={selectedId ? [selectedId] : []}
+							onNodeClick={setSelectedId}
+						/>
+					)}
+				</div>
+				<aside className="w-72 overflow-y-auto border-l p-4 text-sm">
+					{selected ? (
+						<EntityDetails entity={selected} />
+					) : (
+						<p className="text-gray-500">Click an entity to see its state.</p>
+					)}
+				</aside>
+			</div>
+		</div>
+	);
+}
+
+function EntityDetails({ entity }: { entity: EntityView }) {
+	return (
+		<div>
+			<p className="text-xs uppercase tracking-wide text-gray-500">
+				{entity.label}
+			</p>
+			<h2 className="mb-3 text-lg font-semibold">
+				{String(entity.props.name ?? entity.id)}
+			</h2>
+			<dl className="grid grid-cols-2 gap-x-2 gap-y-1">
+				{Object.entries(entity.props)
+					.filter(([key]) => key !== "name")
+					.sort(([a], [b]) => a.localeCompare(b))
+					.map(([key, value]) => (
+						<div key={key} className="contents">
+							<dt className="text-gray-500">{key.replaceAll("_", " ")}</dt>
+							<dd>{JSON.stringify(value)}</dd>
+						</div>
+					))}
+			</dl>
 		</div>
 	);
 }
