@@ -32,9 +32,31 @@ Agreed:
 - Backend: Python and FastAPI, with dependencies managed by uv (initialized)
 - Graph database: Relate by Neo4j
 - Issue tracking and execution management: Beads
-- LLM integration: provider-agnostic
+- LLM integration: provider-agnostic. Claude (Sonnet 5.5) is the first provider, behind a thin provider interface.
+- Hackathon submission: due 2026-12-11, as a 2-minute recorded video plus a repo review. Judges must understand the graph structure from a single viewing.
+- Relate runs embedded in the FastAPI process through `relate-db`, persisted to a single `.rl` file. FastAPI is the only writer. The persisted store is included in the repo so judges can inspect it (a hackathon requirement). See `docs/adr/0002-embedded-relate-single-writer.md`.
+- Actions, Events and causal links are stored as graph elements in Relate, alongside world entities. See `docs/adr/0001-causality-lives-in-the-graph.md`.
+- Rules are Python functions that a Scenario registers with the engine. The engine core stays domain-independent.
+- Time advances in discrete Turns. Randomness comes only from a seeded RNG stored with the timeline.
+- Rejected Actions are recorded with their reason.
+- Submission scope: decision → validation → cascade → causal explanation, plus branching and a comparison of two outcomes. Replay and multiple AI characters are stretch goals.
+- The demo UI centres on the world graph, with each Turn's cascade highlighted as a causal path. Chat is secondary.
+- Showcase premise: a burst pipe floods floor 2 an hour before a VIP wedding party checks in.
+- Scoring: a Scenario declares Objectives, which the engine evaluates deterministically from final world state and Event history. Every Score line traces back to Events. The engine term is Participant, and only showcase copy says "trainee".
+- A Timeline ends when its Scenario-defined End Condition is met or its turn cap is reached.
+- Branch comparison shows the Score difference first, then explains it through the graph difference.
+- Branches copy the world's entity subgraph within one store and link to their parent with `FORKED_FROM`. See `docs/adr/0003-branches-copy-world-within-one-store.md`.
+- The committed demo store is `data/hotel-crisis.rl`. It holds one finished Run with two Branches and their Scores, and the README includes ready-to-paste Cypher queries. The app can regenerate it deterministically from a fixed seed and scripted Actions.
 
-Every other architectural and technology choice is still open. Examples: how responsibilities split between Python and TypeScript, the graph model, how events and timelines are stored, the frontend/backend API, and which LLM providers come first.
+- Python/TypeScript split: FastAPI owns simulation, validation, LLM calls and graph access. TanStack Start handles presentation only and talks to FastAPI over a JSON HTTP API.
+- Action types are defined by the Scenario: a typed parameter schema (which doubles as the LLM tool schema), Python preconditions that query the Timeline's graph, and an effect. A Turn runs as schema check → preconditions → effect → Rules until the Cascade is done, all in one Relate transaction. Any failure rolls back, and the Rejected Action is recorded in a separate write.
+- The validated Action (type plus parameters) is the authoritative record. The natural-language input is kept only as an annotation. Replay and store regeneration never call the LLM. Input the LLM can't map to an Action records nothing and asks the Participant to rephrase.
+- Suggested Actions appear as one-click buttons that bypass the LLM but still go through full validation.
+- Tests: pytest for the engine and the Scenario, test-first, against temporary `.rl` stores. No JS test runner for now.
+
+- Graph visualization: reagraph (Apache-2.0) in 2D, rendered client-only. It uses a custom deterministic layout via `getNodePosition`, and the Cascade is highlighted through the `selections`/`actives` props using IDs the backend returns. Cytoscape.js is the fallback if the first spike fails.
+
+Every other architectural and technology choice is still open. The detailed graph schema, the frontend/backend API shape and the Hotel Scenario's content are to be settled in a spec.
 
 When the user agrees a decision, add it to the list above. Until then, present it as a proposal or assumption.
 
@@ -56,7 +78,7 @@ When the user agrees a decision, add it to the list above. Until then, present i
 - In plans, issues and reviews, label each point as an agreed decision, a proposal or an assumption.
 - Matt Pocock's skills are used for requirements discovery, architecture discussions, planning and implementation. Invoke a skill only when the user explicitly requests it. A skill whose description happens to match the task does not count as a request.
 - Don't preempt future `/grill-me` sessions. If a task depends on an unresolved requirement, flag it and leave the answer to the user.
-- Use test-driven development where appropriate. No test runner is configured yet, and choosing one is an open decision.
+- Use test-driven development where appropriate. Use pytest for Python. Configuring it is still pending.
 
 ## Issue tracking (Beads)
 
