@@ -8,7 +8,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from os import PathLike
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -28,8 +28,10 @@ from consequence.engine import (
     WorldView,
 )
 from consequence.graph_store import GraphStore
+from consequence.llm import ClaudeProvider, LLMProvider, ProviderUnavailable
 from consequence.scenario import SuggestedAction
 from consequence.scenarios.hotel import HOTEL
+from consequence.translator import Proposal, Translator
 
 DEFAULT_STORE = "data/working.rl"
 DEFAULT_FRONTEND_ORIGIN = "http://localhost:3000"
@@ -45,9 +47,29 @@ class SubmitAction(BaseModel):
     input_text: str | None = None
 
 
+class TranslateRequest(BaseModel):
+    text: str = Field(min_length=1)
+
+
+class ProposalResult(BaseModel):
+    status: Literal["proposal"] = "proposal"
+    type: str
+    params: dict[str, Any]
+    paraphrase: str
+
+
+class CannotMapResult(BaseModel):
+    status: Literal["cannot_map"] = "cannot_map"
+    message: str
+
+
 def create_app(
-    store_path: str | PathLike[str], frontend_origin: str = DEFAULT_FRONTEND_ORIGIN
+    store_path: str | PathLike[str],
+    frontend_origin: str = DEFAULT_FRONTEND_ORIGIN,
+    provider: LLMProvider | None = None,
 ) -> FastAPI:
+    translator = Translator(provider or ClaudeProvider())
+
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store = GraphStore(store_path)
@@ -95,6 +117,23 @@ def create_app(
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except TimelineEnded as err:
             raise HTTPException(409, str(err)) from err
+
+    @app.post("/timelines/{timeline_id}/translate")
+    def translate(
+        timeline_id: str, body: TranslateRequest, request: Request
+    ) -> ProposalResult | CannotMapResult:
+        """Propose an Action for free text. Nothing is submitted or recorded."""
+        try:
+            result = translator.translate(engine(request), timeline_id, body.text)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+        except ProviderUnavailable as err:
+            raise HTTPException(
+                503, f"Natural-language actions are unavailable: {err}. Suggested actions still work."
+            ) from err
+        if isinstance(result, Proposal):
+            return ProposalResult(type=result.type, params=result.params, paraphrase=result.paraphrase)
+        return CannotMapResult(message=result.message)
 
     @app.get("/timelines/{timeline_id}/suggestions")
     def suggestions(timeline_id: str, request: Request) -> list[SuggestedAction]:
