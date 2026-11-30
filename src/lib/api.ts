@@ -77,12 +77,22 @@ export interface CascadeEvent {
 }
 
 export interface Accepted {
+	status: "accepted";
 	turn: number;
 	action_id: string;
 	cascade: CascadeEvent[];
 	/** Entity and relationship ids on the Cascade, in causal order. */
 	highlight: string[];
 }
+
+/** An Action the world refused: the world is unchanged and the attempt is on record. */
+export interface Rejected {
+	status: "rejected";
+	action_id: string;
+	reasons: string[];
+}
+
+export type ActionResult = Accepted | Rejected;
 
 export function fetchSuggestions(
 	timelineId: string,
@@ -94,7 +104,7 @@ export function submitAction(
 	timelineId: string,
 	action: Pick<SuggestedAction, "type" | "params">,
 	inputText?: string,
-): Promise<Accepted> {
+): Promise<ActionResult> {
 	return request(`/timelines/${encodeURIComponent(timelineId)}/actions`, {
 		method: "POST",
 		body: JSON.stringify({ ...action, input_text: inputText }),

@@ -102,6 +102,31 @@ def _name(world: WorldReader, uid: str) -> str:
     return str(world.entity(uid)["name"])  # type: ignore[index]
 
 
+def relocate_guest_preconditions(world: WorldReader, params: RelocateGuest) -> list[str]:
+    guests, rooms = world.entities("Guest"), world.entities("Room")
+    if params.guest not in guests or params.room not in rooms:
+        return [
+            *([] if params.guest in guests else [f"there is no guest {params.guest}"]),
+            *([] if params.room in rooms else [f"there is no room {params.room}"]),
+        ]
+    reasons = []
+    guest, room = guests[params.guest], rooms[params.room]
+    if not world.related(params.guest, "STAYS_IN"):
+        reasons.append(f"{guest['name']} is not staying in any room")
+    if not room["in_service"]:
+        reasons.append(f"{room['name']} is out of service")
+    if world.related(params.room, "STAYS_IN", incoming=True):
+        reasons.append(f"{room['name']} is occupied")
+    holders = {
+        holder
+        for res in world.related(params.room, "RESERVED", incoming=True)
+        for holder in world.related(res, "HOLDS", incoming=True)
+    }
+    if holders - {params.guest}:
+        reasons.append(f"{room['name']} is reserved for another guest")
+    return reasons
+
+
 def relocate_guest(world: WorldReader, params: RelocateGuest) -> list[EventSpec]:
     [current] = world.related(params.guest, "STAYS_IN")
     summary = f"{_name(world, params.guest)} moved from {_name(world, current)} to {_name(world, params.room)}"
@@ -176,6 +201,7 @@ HOTEL = Scenario(
             "Move a guest into a different room.",
             RelocateGuest,
             relocate_guest,
+            relocate_guest_preconditions,
         ),
     ),
     rules=(

@@ -14,7 +14,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from consequence.engine import Accepted, Engine, InvalidAction, RunStarted, UnknownTimeline, WorldView
+from consequence.engine import Accepted, Engine, Rejected, RunStarted, UnknownTimeline, WorldView
 from consequence.graph_store import GraphStore
 from consequence.scenario import SuggestedAction
 from consequence.scenarios.hotel import HOTEL
@@ -68,13 +68,11 @@ def create_app(
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
     @app.post("/timelines/{timeline_id}/actions")
-    def submit(timeline_id: str, body: SubmitAction, request: Request) -> Accepted:
+    def submit(timeline_id: str, body: SubmitAction, request: Request) -> Accepted | Rejected:
         try:
             return engine(request).submit(timeline_id, body.type, body.params, body.input_text)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
-        except InvalidAction as err:
-            raise HTTPException(422, str(err)) from err
 
     @app.get("/timelines/{timeline_id}/suggestions")
     def suggestions(timeline_id: str, request: Request) -> list[SuggestedAction]:

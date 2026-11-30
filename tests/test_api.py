@@ -36,6 +36,7 @@ def test_submit_a_suggested_action_and_see_its_cascade(tmp_path):
         )
         assert response.status_code == 200
         body = response.json()
+        assert body["status"] == "accepted"
         assert body["turn"] == 1
         assert [e["type"] for e in body["cascade"]] == [
             "guest_relocated", "satisfaction_changed", "reputation_changed",
@@ -52,7 +53,24 @@ def test_submit_a_suggested_action_and_see_its_cascade(tmp_path):
         missing = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-501"}}
         assert client.post("/timelines/run-404-t1/actions", json=missing).status_code == 404
         assert client.get("/timelines/run-404-t1/suggestions").status_code == 404
-        assert client.post(f"/timelines/{timeline_id}/actions", json={"type": "nope"}).status_code == 422
-        assert client.post(
-            f"/timelines/{timeline_id}/actions", json={"type": "relocate_guest", "params": {"guest": 1}}
-        ).status_code == 422
+
+
+def test_a_rejected_action_is_a_normal_result_and_changes_nothing(tmp_path):
+    with TestClient(create_app(tmp_path / "api-reject.rl")) as client:
+        timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        before = client.get(f"/timelines/{timeline_id}/world").json()
+        url = f"/timelines/{timeline_id}/actions"
+
+        flooded = client.post(url, json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-201"}})
+        assert flooded.status_code == 200
+        assert flooded.json() == {
+            "status": "rejected",
+            "action_id": f"{timeline_id}-rej-1",
+            "reasons": ["Room 201 is out of service"],
+        }
+        unknown = client.post(url, json={"type": "nope"})
+        assert (unknown.status_code, unknown.json()["status"]) == (200, "rejected")
+        bad_params = client.post(url, json={"type": "relocate_guest", "params": {"guest": 1}})
+        assert (bad_params.status_code, bad_params.json()["status"]) == (200, "rejected")
+
+        assert client.get(f"/timelines/{timeline_id}/world").json() == before

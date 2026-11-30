@@ -4,7 +4,7 @@ import json
 import re
 from collections import deque
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
 import relate
 from pydantic import ValidationError
@@ -44,8 +44,12 @@ class UnknownTimeline(LookupError):
     """No Timeline has the given id."""
 
 
-class InvalidAction(ValueError):
-    """The Action type is unknown or its parameters don't fit the type's schema."""
+class _Refused(Exception):
+    """Raised inside a Turn's transaction to roll it back; carries the reasons."""
+
+    def __init__(self, reasons: list[str]) -> None:
+        super().__init__("; ".join(reasons))
+        self.reasons = reasons
 
 
 class CascadeLimitExceeded(RuntimeError):
@@ -109,6 +113,16 @@ class Accepted:
     cascade: list[CascadeEvent]
     # Entity uids and relationship ids touched by the Cascade, in causal order.
     highlight: list[str]
+    status: Literal["accepted"] = "accepted"
+
+
+@dataclass(frozen=True)
+class Rejected:
+    """An Action the world refused. It is recorded with its reasons and changes nothing else."""
+
+    action_id: str
+    reasons: list[str]
+    status: Literal["rejected"] = "rejected"
 
 
 class Engine:
@@ -198,22 +212,27 @@ class Engine:
 
     def submit(
         self, timeline_id: str, action_type: str, params: dict[str, Any], input_text: str | None = None
-    ) -> Accepted:
-        """Run one Turn: schema check, effect, then Rules breadth-first until the Cascade is done.
+    ) -> Accepted | Rejected:
+        """Run one Turn: schema check, preconditions, effect, then Rules breadth-first until the Cascade is done.
 
-        Everything happens in one transaction, so a failure persists nothing.
+        The Turn runs in one transaction, so a failure persists nothing. A schema or precondition
+        failure is a Rejected Action, recorded in a separate write. Anything else that raises
+        (an effect, a Rule, the Cascade limit) is an engine fault and propagates unrecorded.
         """
         kind = next((a for a in self._scenario.action_types if a.name == action_type), None)
         if kind is None:
-            raise InvalidAction(f"unknown action type {action_type!r}")
+            return self._reject(timeline_id, action_type, params, input_text, [f"unknown action type {action_type!r}"])
         try:
             validated = kind.params.model_validate(params)
         except ValidationError as err:
-            raise InvalidAction(f"invalid parameters for {action_type!r}: {err}") from err
+            reasons = [".".join(str(p) for p in e["loc"]) + f": {e['msg']}" for e in err.errors()]
+            return self._reject(timeline_id, action_type, params, input_text, reasons)
 
         def turn(tx: Transaction) -> Accepted:
             _require_timeline(tx, timeline_id)
             reader = _Reader(tx, timeline_id)
+            if reasons := kind.preconditions(reader, validated):
+                raise _Refused(reasons)
             recorder = _TurnRecorder(tx, timeline_id, self._cascade_limit)
             recorder.start(action_type, validated.model_dump(mode="json"), input_text)
 
@@ -229,7 +248,44 @@ class Engine:
                         queue.append((produced, recorder.record(produced, event_id)))
             return recorder.result()
 
-        return self._store.run(turn)
+        try:
+            return self._store.run(turn)
+        except _Refused as refused:
+            # The attempt has rolled back; recording it is a separate write.
+            return self._reject(
+                timeline_id, action_type, validated.model_dump(mode="json"), input_text, refused.reasons
+            )
+
+    def _reject(
+        self, timeline_id: str, action_type: str, params: dict[str, Any], input_text: str | None, reasons: list[str]
+    ) -> Rejected:
+        def record(tx: Transaction) -> Rejected:
+            _require_timeline(tx, timeline_id)
+            [row] = tx.execute(
+                "MATCH (a:Action {status: 'rejected'})-[:ATTEMPTED_IN]->(:Timeline {id: $t}) RETURN count(a) AS n",
+                {"t": timeline_id},
+            )
+            [turns] = tx.execute(
+                "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) RETURN count(turn) AS n", {"t": timeline_id}
+            )
+            action_id = f"{timeline_id}-rej-{row['n'] + 1}"
+            action = {
+                "id": action_id,
+                "type": action_type,
+                "params_json": json.dumps(params, sort_keys=True, default=str),
+                "status": "rejected",
+                "reason": "; ".join(reasons),
+            }
+            if input_text is not None:
+                action["input_text"] = input_text
+            tx.execute(
+                "MATCH (tl:Timeline {id: $t}) "
+                "CREATE (a:Action $action)-[:ATTEMPTED_IN {after_turn: $after}]->(tl)",
+                {"t": timeline_id, "action": action, "after": turns["n"]},
+            )
+            return Rejected(action_id, reasons)
+
+        return self._store.run(record)
 
 
 def _require_timeline(tx: Transaction, timeline_id: str) -> None:

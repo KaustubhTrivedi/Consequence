@@ -87,6 +87,10 @@ class WorldReader(Protocol):
         ...
 
 
+def _no_preconditions(world: WorldReader, params: Any) -> list[str]:
+    return []
+
+
 @dataclass(frozen=True)
 class ActionType:
     """A kind of Action. `params` doubles as the schema the LLM sees as a tool."""
@@ -95,6 +99,8 @@ class ActionType:
     description: str
     params: type[BaseModel]
     effect: Callable[[WorldReader, Any], list[EventSpec]]
+    # Returns the reasons the world forbids this Action; empty means it may proceed.
+    preconditions: Callable[[WorldReader, Any], list[str]] = _no_preconditions
 
 
 @dataclass(frozen=True)

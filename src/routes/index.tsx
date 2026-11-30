@@ -5,9 +5,11 @@ import { z } from "zod";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
 import {
 	type Accepted,
+	type ActionResult,
 	type EntityView,
 	fetchSuggestions,
 	fetchWorld,
+	type Rejected,
 	type SuggestedAction,
 	startRun,
 	submitAction,
@@ -75,18 +77,21 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 	});
 	const queryClient = useQueryClient();
 	const [selectedId, setSelectedId] = useState<string | null>(null);
-	const [cascade, setCascade] = useState<Accepted | null>(null);
+	const [outcome, setOutcome] = useState<ActionResult | null>(null);
+	const cascade = outcome?.status === "accepted" ? outcome : null;
 	const submit = useMutation({
 		mutationFn: (action: SuggestedAction) => submitAction(timelineId, action),
 		onSuccess: async (result) => {
-			// Refetch first so the highlighted ids exist in the graph when they are applied.
-			await queryClient.invalidateQueries({
-				queryKey: ["world", timelineId],
-			});
-			await queryClient.invalidateQueries({
-				queryKey: ["suggestions", timelineId],
-			});
-			setCascade(result);
+			if (result.status === "accepted") {
+				// Refetch first so the highlighted ids exist in the graph when they are applied.
+				await queryClient.invalidateQueries({
+					queryKey: ["world", timelineId],
+				});
+				await queryClient.invalidateQueries({
+					queryKey: ["suggestions", timelineId],
+				});
+			}
+			setOutcome(result);
 		},
 	});
 
@@ -164,6 +169,9 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							<p className="mt-2 text-red-600">{submit.error.message}</p>
 						)}
 					</section>
+					{outcome?.status === "rejected" && (
+						<RejectionNotice rejection={outcome} />
+					)}
 					{cascade && world.data && (
 						<CascadePanel cascade={cascade} world={world.data} />
 					)}
@@ -177,6 +185,25 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				</aside>
 			</div>
 		</div>
+	);
+}
+
+function RejectionNotice({ rejection }: { rejection: Rejected }) {
+	return (
+		<section
+			role="alert"
+			className="rounded border border-red-300 bg-red-50 p-3 text-red-800"
+		>
+			<h2 className="mb-1 font-semibold">Action rejected</h2>
+			<ul className="list-disc pl-4">
+				{rejection.reasons.map((reason) => (
+					<li key={reason}>{reason}</li>
+				))}
+			</ul>
+			<p className="mt-2 text-xs">
+				The hotel is unchanged. The attempt is on record.
+			</p>
+		</section>
 	);
 }
 
