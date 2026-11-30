@@ -65,6 +65,10 @@ class TimelineEnded(RuntimeError):
     """The Timeline's End Condition or turn cap was reached, so it accepts no more Actions."""
 
 
+class IncomparableTimelines(ValueError):
+    """The two Timelines belong to different Runs, so they share no history to compare against."""
+
+
 class _Refused(Exception):
     """Raised inside a Turn's transaction to roll it back; carries the reasons."""
 
@@ -268,6 +272,92 @@ class Score:
     total: int
     max: int
     provisional: bool
+
+
+@dataclass(frozen=True)
+class ScoreDelta:
+    """One Objective in both Timelines. `delta` is B minus A."""
+
+    objective: str
+    a: int
+    b: int
+    delta: int
+    max: int
+
+
+@dataclass(frozen=True)
+class ScoreDifference:
+    """The two Scores side by side. Provisional if either Timeline is still running."""
+
+    total_a: int
+    total_b: int
+    delta: int
+    max: int
+    provisional: bool
+    lines: list[ScoreDelta]
+
+
+@dataclass(frozen=True)
+class PropertyDifference:
+    """An entity property's final value in each Timeline (None where the property is absent)."""
+
+    property: str
+    a: Any
+    b: Any
+
+
+@dataclass(frozen=True)
+class RelationshipDifference:
+    """A relationship one Timeline has more of than the other. `id` is its relationship id in that Timeline."""
+
+    type: str
+    source: str
+    target: str
+    only_in: Literal["a", "b"]
+    id: str
+
+
+@dataclass(frozen=True)
+class EntityDifference:
+    """An entity whose final properties or relationships differ, with the diverging Events that touched it."""
+
+    id: str
+    label: str
+    properties: list[PropertyDifference]
+    relationships: list[RelationshipDifference]
+    events_a: list[str]
+    events_b: list[str]
+
+
+@dataclass(frozen=True)
+class DivergingEvent:
+    """An Event after the shared Turn that touched an entity ending up different. `entities` are those entities."""
+
+    id: str
+    turn: int
+    type: str
+    summary: str
+    entities: list[str]
+    highlight: list[str]
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """Timeline B against Timeline A: the Score difference first, then the graph difference that explains it."""
+
+    a: str
+    b: str
+    run_id: str
+    # The last Turn the two Timelines share; 0 if they share none (they diverge from the initial world).
+    shared_turn: int
+    score: ScoreDifference
+    entities: list[EntityDifference]
+    # Diverging Events in each Timeline, in Turn order.
+    events_a: list[DivergingEvent]
+    events_b: list[DivergingEvent]
+    # Entity ids and (per Timeline) relationship ids to highlight in that Timeline's graph.
+    highlight_a: list[str]
+    highlight_b: list[str]
 
 
 @dataclass(frozen=True)
@@ -601,6 +691,85 @@ class Engine:
 
         return self._store.run(run)
 
+    def compare(self, a: str, b: str) -> Comparison:
+        """Compare Timeline `b` with Timeline `a` of the same Run: Score difference first, then the graph.
+
+        The shared Turn is the last Turn both Timelines have through their FORKED_FROM lineage.
+        Entities are matched by uid. A diverging Event is one after the shared Turn, in either
+        Timeline, that AFFECTED an entity whose final properties or relationships differ.
+        Scores may be provisional; the result says so.
+        """
+
+        def lineages(tx: Transaction) -> tuple[str, int]:
+            runs = []
+            for t in (a, b):
+                rows = tx.execute("MATCH (r:Run)-[:HAS_TIMELINE]->(:Timeline {id: $t}) RETURN r.id AS run", {"t": t})
+                if not rows:
+                    raise UnknownTimeline(t)
+                runs.append(rows[0]["run"])
+            if runs[0] != runs[1]:
+                raise IncomparableTimelines(f"{a} and {b} belong to different Runs ({runs[0]} and {runs[1]})")
+            return runs[0], _shared_turn(tx, a, b)
+
+        run_id, shared = self._store.run(lineages)
+        score_a, score_b = self.score(a), self.score(b)
+        world_a, world_b = self.world_view(a), self.world_view(b)
+        history_a, history_b = self.history(a), self.history(b)
+
+        score = ScoreDifference(
+            score_a.total, score_b.total, score_b.total - score_a.total, score_b.max,
+            score_a.provisional or score_b.provisional,
+            [
+                ScoreDelta(x.objective, x.points, y.points, y.points - x.points, x.max)
+                for x, y in zip(score_a.lines, score_b.lines, strict=True)
+            ],
+        )
+
+        props_a = {e.id: e for e in world_a.entities}
+        props_b = {e.id: e for e in world_b.entities}
+        rels = {"a": _relationship_ids(world_a), "b": _relationship_ids(world_b)}
+        only: list[RelationshipDifference] = []
+        for key in sorted(set(rels["a"]) | set(rels["b"])):
+            ids_a, ids_b = rels["a"].get(key, []), rels["b"].get(key, [])
+            if len(ids_a) > len(ids_b):
+                only += [RelationshipDifference(*key, "a", i) for i in ids_a[len(ids_b):]]
+            elif len(ids_b) > len(ids_a):
+                only += [RelationshipDifference(*key, "b", i) for i in ids_b[len(ids_a):]]
+
+        differing: dict[str, tuple[list[PropertyDifference], list[RelationshipDifference]]] = {}
+        for uid in sorted(set(props_a) | set(props_b)):
+            ea, eb = props_a.get(uid), props_b.get(uid)
+            pa, pb = ea.props if ea else {}, eb.props if eb else {}
+            diffs = [PropertyDifference(k, pa.get(k), pb.get(k)) for k in sorted(set(pa) | set(pb)) if pa.get(k) != pb.get(k)]
+            touching = [r for r in only if uid in (r.source, r.target)]
+            if diffs or touching:
+                differing[uid] = (diffs, touching)
+
+        def diverging(history: History) -> list[DivergingEvent]:
+            out = []
+            for turn in history.turns:
+                if turn.number <= shared:
+                    continue
+                for event in turn.cascade:
+                    touched = [u for u in _touched(event) if u in differing]
+                    if touched:
+                        out.append(DivergingEvent(event.id, turn.number, event.type, event.summary, touched, _highlight([event])))
+            return out
+
+        events_a, events_b = diverging(history_a), diverging(history_b)
+        entities = [
+            EntityDifference(
+                uid, (props_a.get(uid) or props_b[uid]).label, diffs, touching,
+                [e.id for e in events_a if uid in e.entities], [e.id for e in events_b if uid in e.entities],
+            )
+            for uid, (diffs, touching) in differing.items()
+        ]
+        return Comparison(
+            a, b, run_id, shared, score, entities, events_a, events_b,
+            [*differing, *(r.id for r in only if r.only_in == "a")],
+            [*differing, *(r.id for r in only if r.only_in == "b")],
+        )
+
     def explain(self, event_id: str) -> Explanation:
         """The causal chain from `event_id` back to the Action that started it, ordered root first."""
 
@@ -841,6 +1010,39 @@ def _lineage(tx: Transaction, timeline_id: str) -> list[tuple[str, int, int | No
         (t, lo, at if hi is None else min(hi, at)) for t, lo, hi in _lineage(tx, parent) if lo <= at
     ]
     return [*inherited, (timeline_id, at + 1, None)]
+
+
+def _shared_turn(tx: Transaction, a: str, b: str) -> int:
+    """The last Turn both Timelines have in common: Turns owned by a Timeline in both lineages."""
+
+    def owned(timeline_id: str) -> dict[str, tuple[int, int]]:
+        total = _turn_count(tx, timeline_id)
+        return {t: (lo, total if hi is None else hi) for t, lo, hi in _lineage(tx, timeline_id)}
+
+    in_a, in_b = owned(a), owned(b)
+    shared = 0
+    for t in in_a.keys() & in_b.keys():
+        lo = max(in_a[t][0], in_b[t][0])
+        hi = min(in_a[t][1], in_b[t][1])
+        if lo <= hi:
+            shared = max(shared, hi)
+    return shared
+
+
+def _relationship_ids(world: WorldView) -> dict[tuple[str, str, str], list[str]]:
+    out: dict[tuple[str, str, str], list[str]] = {}
+    for r in world.relationships:
+        out.setdefault((r.type, r.source, r.target), []).append(r.id)
+    return out
+
+
+def _touched(event: CascadeEvent) -> list[str]:
+    """Entity uids an Event's changes affected, in order of first appearance."""
+    touched: list[str] = []
+    for c in event.changes:
+        ends = [c.entity] if c.kind == "set" else [c.entity, c.after if c.kind == "link" else c.before]
+        touched.extend(u for u in ends if u not in touched)
+    return touched
 
 
 def _turn_id(tx: Transaction, timeline_id: str, number: int) -> str:

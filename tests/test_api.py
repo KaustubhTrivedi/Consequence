@@ -213,3 +213,36 @@ def test_score_is_provisional_while_playing_then_final_with_evidence(tmp_path):
         assert client.get(f"/timelines/{timeline_id}/score").json() == final
 
         assert client.get("/timelines/run-404-t1/score").status_code == 404
+
+
+def test_compare_two_branches_score_first_then_the_graph(tmp_path):
+    with TestClient(create_app(tmp_path / "api-compare.rl")) as client:
+        main = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        idle = {"type": "assign_staff", "params": {"staff": "staff-desk", "task": "prepare_room", "target": "room-303"}}
+        lee = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
+        client.post(f"/timelines/{main}/actions", json=idle)
+        client.post(f"/timelines/{main}/actions", json=idle)
+        branch = client.post(f"/timelines/{main}/fork", json={"at_turn": 1}).json()["timeline_id"]
+        client.post(f"/timelines/{branch}/actions", json=lee)
+
+        response = client.get("/compare", params={"a": main, "b": branch})
+
+        assert response.status_code == 200
+        body = response.json()
+        assert (body["a"], body["b"], body["run_id"], body["shared_turn"]) == (main, branch, "run-1", 1)
+        assert body["score"]["provisional"] is True
+        assert (body["score"]["total_a"], body["score"]["total_b"], body["score"]["delta"]) == (62, 71, 9)
+        assert body["score"]["lines"][1] == {
+            "objective": "Fair treatment of displaced guests", "a": 0, "b": 6, "delta": 6, "max": 25,
+        }
+        assert [e["id"] for e in body["entities"]] == [
+            "guest-lee", "hotel", "room-203", "room-303", "staff-desk",
+        ]
+        assert body["entities"][0]["properties"] == [{"property": "satisfaction", "a": 60, "b": 55}]
+        assert body["events_b"][0]["type"] == "guest_relocated"
+        assert "guest-lee" in body["highlight_a"] and "guest-lee" in body["highlight_b"]
+
+        other = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        assert client.get("/compare", params={"a": main, "b": other}).status_code == 422
+        assert client.get("/compare", params={"a": main, "b": "run-404-t1"}).status_code == 404
+        assert client.get("/compare", params={"a": main}).status_code == 422

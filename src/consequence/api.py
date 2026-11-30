@@ -17,9 +17,11 @@ from pydantic import BaseModel, Field
 from consequence.engine import (
     Accepted,
     BranchCreated,
+    Comparison,
     Engine,
     Explanation,
     History,
+    IncomparableTimelines,
     InvalidForkPoint,
     Rejected,
     RunStarted,
@@ -124,6 +126,16 @@ def create_app(
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except InvalidForkPoint as err:
+            raise HTTPException(422, str(err)) from err
+
+    @app.get("/compare")
+    def compare(a: str, b: str, request: Request) -> Comparison:
+        """Timeline `b` against `a`: Score difference first, then the entities and Events that differ."""
+        try:
+            return engine(request).compare(a, b)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {err}") from err
+        except IncomparableTimelines as err:
             raise HTTPException(422, str(err)) from err
 
     @app.get("/timelines/{timeline_id}")
