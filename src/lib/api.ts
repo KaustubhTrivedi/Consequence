@@ -262,3 +262,28 @@ export function forkTimeline(
 		body: JSON.stringify({ at_turn: atTurn }),
 	});
 }
+
+/** One Objective's result: points, why, and the Events behind them. */
+export interface ScoreLine {
+	objective: string;
+	points: number;
+	max: number;
+	explanation: string;
+	/** Ids of the Events that earned or cost these points. */
+	evidence: string[];
+	/** Entity and relationship ids those Events touched, in causal order. */
+	highlight: string[];
+}
+
+/** The Timeline's Score by Objective. Provisional while the Timeline is active. */
+export interface Score {
+	timeline_id: string;
+	lines: ScoreLine[];
+	total: number;
+	max: number;
+	provisional: boolean;
+}
+
+export function fetchScore(timelineId: string): Promise<Score> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}/score`);
+}

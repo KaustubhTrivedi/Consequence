@@ -13,6 +13,7 @@ import {
 	fetchExplanation,
 	fetchHistory,
 	fetchRun,
+	fetchScore,
 	fetchSuggestions,
 	fetchTimeline,
 	fetchWorld,
@@ -21,6 +22,7 @@ import {
 	type Rejected,
 	type RejectedRecord,
 	type RunView,
+	type Score,
 	type SuggestedAction,
 	startRun,
 	submitAction,
@@ -116,7 +118,14 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 			navigate({ search: { timeline: forked.timeline_id } });
 		},
 	});
+	const score = useQuery({
+		queryKey: ["score", timelineId],
+		queryFn: () => fetchScore(timelineId),
+	});
 	const [selectedId, setSelectedId] = useState<string | null>(null);
+	const [selectedObjective, setSelectedObjective] = useState<string | null>(
+		null,
+	);
 	const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
 	const explanation = useQuery({
 		queryKey: ["explain", selectedEventId],
@@ -149,6 +158,9 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				await queryClient.invalidateQueries({
 					queryKey: ["timeline", timelineId],
 				});
+				await queryClient.invalidateQueries({
+					queryKey: ["score", timelineId],
+				});
 				await queryClient.invalidateQueries({ queryKey: ["run"] });
 			}
 			setSelectedEventId(null);
@@ -170,10 +182,15 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		selectedEventId && explanation.data?.event_id === selectedEventId
 			? explanation.data
 			: null;
+	// A selected Score line shows the Events behind its points, over everything else.
+	const scoreLine = score.data?.lines.find(
+		(l) => l.objective === selectedObjective,
+	);
 	const highlighted = useMemo(() => {
-		const ids = chosen?.highlight ?? cascade?.highlight ?? [];
+		const ids =
+			scoreLine?.highlight ?? chosen?.highlight ?? cascade?.highlight ?? [];
 		return selectedId && !ids.includes(selectedId) ? [...ids, selectedId] : ids;
-	}, [chosen, cascade, selectedId]);
+	}, [scoreLine, chosen, cascade, selectedId]);
 
 	return (
 		<div className="flex h-screen flex-col">
@@ -253,6 +270,18 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							}
 						/>
 					)}
+					{score.data && (
+						<ScorePanel
+							score={score.data}
+							history={history.data}
+							ended={ended}
+							selectedObjective={selectedObjective}
+							onSelect={(objective) => {
+								setSelectedEventId(null);
+								setSelectedObjective(objective);
+							}}
+						/>
+					)}
 					{run.data && (
 						<TimelineTree
 							run={run.data}
@@ -271,7 +300,10 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							history={history.data}
 							world={world.data}
 							selectedEventId={selectedEventId}
-							onSelectEvent={setSelectedEventId}
+							onSelectEvent={(id) => {
+								setSelectedObjective(null);
+								setSelectedEventId(id);
+							}}
 							onFork={(turn) => fork.mutate(turn)}
 							forking={fork.isPending}
 						/>
@@ -421,6 +453,75 @@ function ClockStatus({ status }: { status: TimelineStatus }) {
 				</span>
 			)}
 		</span>
+	);
+}
+
+/** The Score by Objective once the Timeline has ended (a provisional total before). Click a line to see its evidence on the graph. */
+function ScorePanel({
+	score,
+	history,
+	ended,
+	selectedObjective,
+	onSelect,
+}: {
+	score: Score;
+	history: History | undefined;
+	ended: boolean;
+	selectedObjective: string | null;
+	onSelect: (objective: string | null) => void;
+}) {
+	const summaries = new Map(
+		history?.turns.flatMap((t) => t.cascade.map((e) => [e.id, e.summary])) ??
+			[],
+	);
+	return (
+		<section>
+			<h2 className="mb-2 font-semibold">
+				{ended ? "Score" : "Score so far"}: {score.total} / {score.max}
+				{score.provisional && (
+					<span className="ml-2 text-xs font-normal text-gray-500">
+						provisional
+					</span>
+				)}
+			</h2>
+			{ended && (
+				<ul className="space-y-2">
+					{score.lines.map((line) => {
+						const open = line.objective === selectedObjective;
+						return (
+							<li key={line.objective}>
+								<button
+									type="button"
+									aria-pressed={open}
+									onClick={() => onSelect(open ? null : line.objective)}
+									className={`w-full rounded border px-2 py-1.5 text-left hover:bg-amber-50 ${open ? "border-amber-400 bg-amber-100" : ""}`}
+								>
+									<span className="flex justify-between font-medium">
+										<span>{line.objective}</span>
+										<span className="font-mono">
+											{line.points} / {line.max}
+										</span>
+									</span>
+									<span className="block text-gray-600">
+										{line.explanation}
+									</span>
+								</button>
+								{open && (
+									<ul className="mt-1 list-disc space-y-0.5 pl-6 text-xs text-gray-700">
+										{line.evidence.length === 0 && (
+											<li>No Events behind this line.</li>
+										)}
+										{line.evidence.map((id) => (
+											<li key={id}>{summaries.get(id) ?? id}</li>
+										))}
+									</ul>
+								)}
+							</li>
+						);
+					})}
+				</ul>
+			)}
+		</section>
 	);
 }
 
