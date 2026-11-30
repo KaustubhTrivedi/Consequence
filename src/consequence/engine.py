@@ -45,6 +45,14 @@ class UnknownTimeline(LookupError):
     """No Timeline has the given id."""
 
 
+class UnknownRun(LookupError):
+    """No Run has the given id."""
+
+
+class InvalidForkPoint(ValueError):
+    """The Turn to fork from does not exist in the Timeline's history."""
+
+
 class UnknownEvent(LookupError):
     """No Event has the given id."""
 
@@ -167,6 +175,37 @@ class TimelineStatus:
     turn_cap: int
     turns_remaining: int
     end_reason: str | None
+    run_id: str
+
+
+@dataclass(frozen=True)
+class Forked:
+    run_id: str
+    timeline_id: str
+    parent_id: str
+    at_turn: int
+
+
+@dataclass(frozen=True)
+class TimelineNode:
+    """One Timeline in a Run's tree. `parent_id` and `fork_turn` are None for the Run's first Timeline."""
+
+    id: str
+    name: str
+    parent_id: str | None
+    fork_turn: int | None
+    status: Literal["active", "ended"]
+    turn: int
+    end_reason: str | None
+
+
+@dataclass(frozen=True)
+class RunView:
+    run_id: str
+    scenario: str
+    seed: int
+    # In creation order: the first Timeline, then each Branch.
+    timelines: list[TimelineNode]
 
 
 @dataclass(frozen=True)
@@ -216,7 +255,7 @@ class Engine:
             timeline_id = f"{run_id}-t1"
             tx.execute(
                 "CREATE (r:Run {id: $run, scenario: $scenario, seed: $seed})"
-                "-[:HAS_TIMELINE]->(:Timeline {id: $timeline, name: 'Main', status: 'active', turn_cap: $cap})",
+                "-[:HAS_TIMELINE]->(:Timeline {id: $timeline, name: 'Main', status: 'active', turn_cap: $cap, seq: 1, fork_turn: 0})",
                 {
                     "run": run_id,
                     "scenario": self._scenario.name,
@@ -286,7 +325,8 @@ class Engine:
 
         def read(tx: Transaction) -> TimelineStatus:
             rows = tx.execute(
-                "MATCH (t:Timeline {id: $t}) RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap",
+                "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) "
+                "RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap, r.id AS run",
                 {"t": timeline_id},
             )
             if not rows:
@@ -301,9 +341,129 @@ class Engine:
                 rows[0]["cap"],
                 0 if ended else max(0, rows[0]["cap"] - turns),
                 rows[0]["reason"],
+                rows[0]["run"],
             )
 
         return self._store.run(read)
+
+    def run_view(self, run_id: str) -> RunView:
+        """The Run's Timeline tree: each Timeline with its parent, fork Turn and status."""
+
+        def read(tx: Transaction) -> RunView:
+            runs = tx.execute("MATCH (r:Run {id: $r}) RETURN r.scenario AS scenario, r.seed AS seed", {"r": run_id})
+            if not runs:
+                raise UnknownRun(run_id)
+            rows = tx.execute(
+                "MATCH (:Run {id: $r})-[:HAS_TIMELINE]->(t:Timeline) "
+                "RETURN t.id AS id, t.name AS name, t.parent AS parent, t.fork_turn AS at, "
+                "t.status AS status, t.end_reason AS reason ORDER BY t.seq",
+                {"r": run_id},
+            )
+            nodes = [
+                TimelineNode(
+                    r["id"], r["name"], r["parent"], None if r["parent"] is None else r["at"],
+                    r["status"], _turn_count(tx, r["id"]), r["reason"],
+                )
+                for r in rows
+            ]
+            return RunView(run_id, runs[0]["scenario"], runs[0]["seed"], nodes)
+
+        return self._store.run(read)
+
+    def fork(self, timeline_id: str, at_turn: int) -> Forked:
+        """Branch `timeline_id` as it stood after Turn `at_turn` (0 is the initial world).
+
+        The Branch gets a copy of the world at that point (ADR-0003) and shares the history up to it.
+        The parent is untouched. The past world is rebuilt by undoing, from the parent's current
+        state, every recorded change of the Turns after `at_turn`, newest first.
+        """
+
+        def create(tx: Transaction) -> Forked:
+            rows = tx.execute(
+                "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) "
+                "RETURN r.id AS run, t.status AS status, t.end_reason AS reason, t.turn_cap AS cap",
+                {"t": timeline_id},
+            )
+            if not rows:
+                raise UnknownTimeline(timeline_id)
+            run_id, parent = rows[0]["run"], rows[0]
+            total = _turn_count(tx, timeline_id)
+            if not 0 <= at_turn <= total:
+                raise InvalidForkPoint(f"timeline {timeline_id} has no Turn {at_turn} (it has {total})")
+
+            entities: dict[str, tuple[str, dict[str, Any]]] = {}
+            for row in tx.execute(
+                "MATCH (n:Entity {timeline_id: $t}) RETURN n.uid AS uid, labels(n) AS labels, properties(n) AS props",
+                {"t": timeline_id},
+            ):
+                label = next(lbl for lbl in row["labels"] if lbl != "Entity")
+                entities[row["uid"]] = (label, _public(row["props"]))
+            rels = [
+                (r["type"], r["s"], r["d"])
+                for r in tx.execute(
+                    "MATCH (s:Entity {timeline_id: $t})-[r]->(d:Entity {timeline_id: $t}) "
+                    "RETURN type(r) AS type, s.uid AS s, d.uid AS d ORDER BY s, type, d",
+                    {"t": timeline_id},
+                )
+            ]
+            for turn in reversed([t for t in _history(tx, timeline_id).turns if t.number > at_turn]):
+                for event in reversed(turn.cascade):
+                    for c in reversed(event.changes):
+                        if c.kind == "set":
+                            props = entities[c.entity][1]
+                            if c.before is None:
+                                props.pop(c.property, None)
+                            else:
+                                props[c.property] = c.before
+                        elif c.kind == "link":
+                            rels.remove((c.property, c.entity, c.after))
+                        else:
+                            rels.append((c.property, c.entity, c.before))
+
+            [count] = tx.execute(
+                "MATCH (:Run {id: $r})-[:HAS_TIMELINE]->(t:Timeline) RETURN count(t) AS n", {"r": run_id}
+            )
+            seq = count["n"] + 1
+            branch = f"{run_id}-t{seq}"
+            ended = parent["status"] == "ended" and at_turn == total
+            tx.execute(
+                "MATCH (r:Run {id: $run}) CREATE (r)-[:HAS_TIMELINE]->(:Timeline "
+                "{id: $id, name: $name, status: $status, turn_cap: $cap, seq: $seq, parent: $parent, fork_turn: $at})",
+                {
+                    "run": run_id, "id": branch, "name": f"Branch {seq - 1}", "seq": seq,
+                    "status": "ended" if ended else "active", "cap": parent["cap"],
+                    "parent": timeline_id, "at": at_turn,
+                },
+            )
+            if ended:
+                tx.execute(
+                    "MATCH (t:Timeline {id: $t}) SET t.end_reason = $reason", {"t": branch, "reason": parent["reason"]}
+                )
+            # Turn 0 has no Turn node to point at, so the fork points at the parent Timeline itself.
+            if at_turn == 0:
+                match, target_id = "MATCH (x:Timeline {id: $x})", timeline_id
+            else:
+                match, target_id = "MATCH (x:Turn {id: $x})", _turn_id(tx, timeline_id, at_turn)
+            tx.execute(
+                f"MATCH (t:Timeline {{id: $t}}) {match} CREATE (t)-[:FORKED_FROM {{at_turn: $at}}]->(x)",
+                {"t": branch, "x": target_id, "at": at_turn},
+            )
+            for uid, (label, props) in sorted(entities.items()):
+                _check_identifier(label, "entity label")
+                tx.execute(
+                    f"CREATE (n:Entity:{label}) SET n = $props, n.uid = $uid, n.timeline_id = $t",
+                    {"props": props, "uid": uid, "t": branch},
+                )
+            for rel_type, source, target_uid in rels:
+                _check_identifier(rel_type, "relationship type")
+                tx.execute(
+                    "MATCH (s:Entity {uid: $s, timeline_id: $t}), (d:Entity {uid: $d, timeline_id: $t}) "
+                    f"CREATE (s)-[:{rel_type}]->(d)",
+                    {"s": source, "d": target_uid, "t": branch},
+                )
+            return Forked(run_id, branch, timeline_id, at_turn)
+
+        return self._store.run(create)
 
     def suggested_actions(self, timeline_id: str) -> list[SuggestedAction]:
         def read(tx: Transaction) -> list[SuggestedAction]:
@@ -314,56 +474,11 @@ class Engine:
         return self._store.run(read)
 
     def history(self, timeline_id: str) -> History:
-        """Every Turn in order with its Action and Cascade, and the Rejected Actions between them."""
+        """Every Turn in order with its Action and Cascade, and the Rejected Actions between them.
 
-        def read(tx: Transaction) -> History:
-            _require_timeline(tx, timeline_id)
-            # One place decides which Turns a Timeline shows, so a Branch can later add
-            # the ancestor Turns it reaches through FORKED_FROM.
-            turn_rows = tx.execute(
-                "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), (turn)-[:STARTED_BY]->(a:Action) "
-                "RETURN turn.number AS number, turn.sim_time AS sim_time, turn.id AS turn_id, a.id AS id, a.type AS type, "
-                "a.params_json AS params, a.input_text AS input_text ORDER BY number",
-                {"t": timeline_id},
-            )
-            event_rows = tx.execute(
-                "MATCH (e:Event)-[:IN_TURN]->(turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), "
-                "(e)-[:CAUSED_BY]->(c) "
-                "RETURN turn.id AS turn_id, e.id AS id, e.type AS type, e.summary AS summary, "
-                "c.id AS cause ORDER BY turn.number, e.seq",
-                {"t": timeline_id},
-            )
-            changes = _changes_by_event(tx, [row["id"] for row in event_rows])
-            cascades: dict[str, list[CascadeEvent]] = {}
-            for row in event_rows:
-                cascades.setdefault(row["turn_id"], []).append(
-                    CascadeEvent(row["id"], row["type"], row["summary"], row["cause"], changes.get(row["id"], []))
-                )
-            rejected = tx.execute(
-                "MATCH (a:Action {status: 'rejected'})-[r:ATTEMPTED_IN]->(:Timeline {id: $t}) "
-                "RETURN a.id AS id, a.type AS type, a.params_json AS params, a.input_text AS input_text, "
-                "a.reasons_json AS reasons, r.after_turn AS after, a.seq AS seq ORDER BY after, seq",
-                {"t": timeline_id},
-            )
-            rejected_after_turn: dict[int, list[RejectedRecord]] = {}
-            for row in rejected:
-                rejected_after_turn.setdefault(row["after"], []).append(
-                    RejectedRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"], json.loads(row["reasons"]))
-                )
-            turns = [
-                TurnRecord(
-                    row["number"],
-                    row["sim_time"],
-                    ActionRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"]),
-                    cascades.get(row["turn_id"], []),
-                    rejected_after_turn.pop(row["number"] - 1, []),
-                )
-                for row in turn_rows
-            ]
-            trailing = [r for _, group in sorted(rejected_after_turn.items()) for r in group]
-            return History(timeline_id, turns, trailing)
-
-        return self._store.run(read)
+        A Branch's history starts with the Turns it shares with its ancestors, up to the fork point.
+        """
+        return self._store.run(lambda tx: _history(tx, timeline_id))
 
     def explain(self, event_id: str) -> Explanation:
         """The causal chain from `event_id` back to the Action that started it, ordered root first."""
@@ -494,9 +609,7 @@ class Engine:
                 "MATCH (a:Action {status: 'rejected'})-[:ATTEMPTED_IN]->(:Timeline {id: $t}) RETURN count(a) AS n",
                 {"t": timeline_id},
             )
-            [turns] = tx.execute(
-                "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) RETURN count(turn) AS n", {"t": timeline_id}
-            )
+            turns = {"n": _turn_count(tx, timeline_id)}
             action_id = f"{timeline_id}-rej-{row['n'] + 1}"
             action = {
                 "id": action_id,
@@ -551,10 +664,93 @@ def _highlight(events: list[CascadeEvent]) -> list[str]:
 
 
 def _turn_count(tx: Transaction, timeline_id: str) -> int:
+    """Turns taken so far, counting the ones inherited from ancestors up to the fork point."""
     [row] = tx.execute(
-        "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) RETURN count(turn) AS n", {"t": timeline_id}
+        "MATCH (t:Timeline {id: $t}) OPTIONAL MATCH (turn:Turn)-[:IN_TIMELINE]->(t) "
+        "RETURN count(turn) AS n, t.fork_turn AS base",
+        {"t": timeline_id},
     )
-    return row["n"]
+    return row["n"] + (row["base"] or 0)
+
+
+def _lineage(tx: Transaction, timeline_id: str) -> list[tuple[str, int, int | None]]:
+    """The Timelines whose Turns make up this one's history: (timeline, first number, last number or None)."""
+    rows = tx.execute(
+        "MATCH (t:Timeline {id: $t}) RETURN t.parent AS parent, t.fork_turn AS at", {"t": timeline_id}
+    )
+    if not rows:
+        raise UnknownTimeline(timeline_id)
+    parent, at = rows[0]["parent"], rows[0]["at"]
+    if parent is None:
+        return [(timeline_id, 1, None)]
+    inherited = [
+        (t, lo, at if hi is None else min(hi, at)) for t, lo, hi in _lineage(tx, parent) if lo <= at
+    ]
+    return [*inherited, (timeline_id, at + 1, None)]
+
+
+def _turn_id(tx: Transaction, timeline_id: str, number: int) -> str:
+    for t, lo, hi in _lineage(tx, timeline_id):
+        if lo <= number and (hi is None or number <= hi):
+            return f"{t}-turn-{number}"
+    raise InvalidForkPoint(f"timeline {timeline_id} has no Turn {number}")
+
+
+def _history(tx: Transaction, timeline_id: str) -> History:
+    turns: list[TurnRecord] = []
+    rejected_after_turn: dict[int, list[RejectedRecord]] = {}
+    for t, lo, hi in _lineage(tx, timeline_id):
+        last = 10**9 if hi is None else hi
+        params = {"t": t, "lo": lo, "hi": last}
+        turn_rows = tx.execute(
+            "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), (turn)-[:STARTED_BY]->(a:Action) "
+            "WHERE turn.number >= $lo AND turn.number <= $hi "
+            "RETURN turn.number AS number, turn.sim_time AS sim_time, turn.id AS turn_id, a.id AS id, a.type AS type, "
+            "a.params_json AS params, a.input_text AS input_text ORDER BY number",
+            params,
+        )
+        event_rows = tx.execute(
+            "MATCH (e:Event)-[:IN_TURN]->(turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), "
+            "(e)-[:CAUSED_BY]->(c) WHERE turn.number >= $lo AND turn.number <= $hi "
+            "RETURN turn.id AS turn_id, e.id AS id, e.type AS type, e.summary AS summary, "
+            "c.id AS cause ORDER BY turn.number, e.seq",
+            params,
+        )
+        changes = _changes_by_event(tx, [row["id"] for row in event_rows])
+        cascades: dict[str, list[CascadeEvent]] = {}
+        for row in event_rows:
+            cascades.setdefault(row["turn_id"], []).append(
+                CascadeEvent(row["id"], row["type"], row["summary"], row["cause"], changes.get(row["id"], []))
+            )
+        # Attempts made before Turn lo up to those before the segment's last Turn belong to it;
+        # later ones happened after the fork, in the parent only.
+        rejected = tx.execute(
+            "MATCH (a:Action {status: 'rejected'})-[r:ATTEMPTED_IN]->(:Timeline {id: $t}) "
+            "WHERE r.after_turn >= $lo - 1 AND r.after_turn < $hi "
+            "RETURN a.id AS id, a.type AS type, a.params_json AS params, a.input_text AS input_text, "
+            "a.reasons_json AS reasons, r.after_turn AS after, a.seq AS seq ORDER BY after, seq",
+            params,
+        )
+        for row in rejected:
+            rejected_after_turn.setdefault(row["after"], []).append(
+                RejectedRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"], json.loads(row["reasons"]))
+            )
+        turns.extend(
+            TurnRecord(
+                row["number"],
+                row["sim_time"],
+                ActionRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"]),
+                cascades.get(row["turn_id"], []),
+                [],
+            )
+            for row in turn_rows
+        )
+    turns = [
+        TurnRecord(t.number, t.sim_time, t.action, t.cascade, rejected_after_turn.pop(t.number - 1, []))
+        for t in turns
+    ]
+    trailing = [r for _, group in sorted(rejected_after_turn.items()) for r in group]
+    return History(timeline_id, turns, trailing)
 
 
 def _require_timeline(tx: Transaction, timeline_id: str) -> None:
@@ -617,10 +813,8 @@ class _TurnRecorder:
     ) -> None:
         self.sim_time = sim_time
         tx, t = self._tx, self._t
-        [row] = tx.execute(
-            "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) RETURN count(turn) AS n", {"t": t}
-        )
-        self.number = row["n"] + 1
+        # Numbering continues from the fork point, so a Branch's first Turn follows its parent's.
+        self.number = _turn_count(tx, t) + 1
         [row] = tx.execute(
             "MATCH (e:Event)-[:IN_TURN]->(:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) RETURN count(e) AS n",
             {"t": t},
@@ -645,7 +839,7 @@ class _TurnRecorder:
         if self.number > 1:
             tx.execute(
                 "MATCH (prev:Turn {id: $prev}), (turn:Turn {id: $turn}) CREATE (prev)-[:NEXT]->(turn)",
-                {"prev": f"{t}-turn-{self.number - 1}", "turn": self.turn_id},
+                {"prev": _turn_id(tx, t, self.number - 1), "turn": self.turn_id},
             )
 
     def record(self, spec: EventSpec, cause_id: str) -> str:
