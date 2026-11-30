@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "Consequence",
+  "project_id": "8f23acf6-43ae-49e7-8f12-b99f4a0cebbe"
+}
