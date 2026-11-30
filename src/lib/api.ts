@@ -32,6 +32,7 @@ export interface TimelineStatus {
 	turn_cap: number;
 	turns_remaining: number;
 	end_reason: string | null;
+	run_id: string;
 }
 
 export interface RunStarted {
@@ -171,4 +172,44 @@ export function fetchHistory(timelineId: string): Promise<History> {
 
 export function fetchExplanation(eventId: string): Promise<Explanation> {
 	return request(`/events/${encodeURIComponent(eventId)}/explain`);
+}
+
+export interface TimelineNode {
+	id: string;
+	name: string;
+	parent_id: string | null;
+	/** The Turn this Branch was forked after; null for the Run's first Timeline. */
+	fork_turn: number | null;
+	status: "active" | "ended";
+	turn: number;
+	end_reason: string | null;
+}
+
+/** A Run's Timelines in creation order, linked by parent_id into a tree. */
+export interface RunView {
+	run_id: string;
+	scenario: string;
+	seed: number;
+	timelines: TimelineNode[];
+}
+
+export interface Forked {
+	run_id: string;
+	timeline_id: string;
+	parent_id: string;
+	at_turn: number;
+}
+
+export function fetchRun(runId: string): Promise<RunView> {
+	return request(`/runs/${encodeURIComponent(runId)}`);
+}
+
+export function forkTimeline(
+	timelineId: string,
+	atTurn: number,
+): Promise<Forked> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}/fork`, {
+		method: "POST",
+		body: JSON.stringify({ at_turn: atTurn }),
+	});
 }
