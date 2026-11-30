@@ -2,14 +2,17 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Fragment, useMemo, useState } from "react";
 import { z } from "zod";
+import { ComparePanel } from "#/components/ComparePanel";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
 import {
 	type Accepted,
 	type ActionResult,
 	ApiError,
 	type CascadeEvent,
+	type DivergingEvent,
 	type EntityView,
 	type Explanation,
+	fetchComparison,
 	fetchExplanation,
 	fetchHistory,
 	fetchRun,
@@ -127,6 +130,16 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		null,
 	);
 	const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+	// The Timeline being compared with this one, and the diverging Event picked in the comparison.
+	const [compareWith, setCompareWith] = useState<string | null>(null);
+	const [divergingEvent, setDivergingEvent] = useState<DivergingEvent | null>(
+		null,
+	);
+	const comparison = useQuery({
+		queryKey: ["compare", timelineId, compareWith],
+		queryFn: () => fetchComparison(timelineId, compareWith as string),
+		enabled: compareWith !== null,
+	});
 	const explanation = useQuery({
 		queryKey: ["explain", selectedEventId],
 		queryFn: () => fetchExplanation(selectedEventId as string),
@@ -186,11 +199,37 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 	const scoreLine = score.data?.lines.find(
 		(l) => l.objective === selectedObjective,
 	);
+	const compared =
+		compareWith && comparison.data?.b === compareWith ? comparison.data : null;
 	const highlighted = useMemo(() => {
+		// A diverging Event may come from the other Timeline, so keep only ids this graph has.
+		const known = new Set([
+			...(world.data?.entities.map((e) => e.id) ?? []),
+			...(world.data?.relationships.map((r) => r.id) ?? []),
+		]);
 		const ids =
-			scoreLine?.highlight ?? chosen?.highlight ?? cascade?.highlight ?? [];
+			scoreLine?.highlight ??
+			chosen?.highlight ??
+			divergingEvent?.highlight.filter((id) => known.has(id)) ??
+			compared?.highlight_a ??
+			cascade?.highlight ??
+			[];
 		return selectedId && !ids.includes(selectedId) ? [...ids, selectedId] : ids;
-	}, [scoreLine, chosen, cascade, selectedId]);
+	}, [
+		scoreLine,
+		chosen,
+		divergingEvent,
+		compared,
+		cascade,
+		selectedId,
+		world.data,
+	]);
+	const timelineName = (id: string) =>
+		run.data?.timelines.find((t) => t.id === id)?.name ?? id;
+	const entityName = (id: string) => {
+		const entity = world.data?.entities.find((e) => e.id === id);
+		return typeof entity?.props.name === "string" ? entity.props.name : id;
+	};
 
 	return (
 		<div className="flex h-screen flex-col">
@@ -231,6 +270,31 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 					)}
 				</div>
 				<aside className="w-80 space-y-6 overflow-y-auto border-l p-4 text-sm">
+					{compareWith && comparison.isPending && (
+						<p className="text-gray-500">Comparing…</p>
+					)}
+					{compareWith && comparison.isError && (
+						<p className="text-red-600">
+							Could not compare: {comparison.error.message}
+						</p>
+					)}
+					{compared && (
+						<ComparePanel
+							comparison={compared}
+							nameOf={timelineName}
+							entityName={entityName}
+							selectedEventId={divergingEvent?.id ?? null}
+							onSelectEvent={(event) => {
+								setSelectedObjective(null);
+								setSelectedEventId(null);
+								setDivergingEvent(event);
+							}}
+							onClose={() => {
+								setCompareWith(null);
+								setDivergingEvent(null);
+							}}
+						/>
+					)}
 					<section>
 						<h2 className="mb-2 font-semibold">Suggested actions</h2>
 						{ended && (
@@ -287,6 +351,11 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							run={run.data}
 							currentId={timelineId}
 							onSwitch={(id) => navigate({ search: { timeline: id } })}
+							comparingId={compareWith}
+							onCompare={(id) => {
+								setDivergingEvent(null);
+								setCompareWith(id);
+							}}
 						/>
 					)}
 					{outcome?.status === "rejected" && (
@@ -565,6 +634,14 @@ function HistoryPanel({
 	return (
 		<section>
 			<h2 className="mb-2 font-semibold">History</h2>
+			<button
+				type="button"
+				disabled={forking}
+				onClick={() => onFork(0)}
+				className="mb-2 text-xs text-blue-700 underline disabled:opacity-50"
+			>
+				Try a different decision from the very beginning
+			</button>
 			<ol className="space-y-3">
 				{history.turns.map((turn: TurnRecord) => (
 					<Fragment key={turn.number}>
@@ -610,10 +687,14 @@ function TimelineTree({
 	run,
 	currentId,
 	onSwitch,
+	comparingId,
+	onCompare,
 }: {
 	run: RunView;
 	currentId: string;
 	onSwitch: (timelineId: string) => void;
+	comparingId: string | null;
+	onCompare: (timelineId: string) => void;
 }) {
 	if (run.timelines.length < 2) return null;
 	const rows: { node: TimelineNode; depth: number }[] = [];
@@ -629,12 +710,16 @@ function TimelineTree({
 			<h2 className="mb-2 font-semibold">Timelines</h2>
 			<ul className="space-y-1">
 				{rows.map(({ node, depth }) => (
-					<li key={node.id} style={{ paddingLeft: depth * 12 }}>
+					<li
+						key={node.id}
+						className="flex items-center gap-1"
+						style={{ paddingLeft: depth * 12 }}
+					>
 						<button
 							type="button"
 							aria-current={node.id === currentId}
 							onClick={() => onSwitch(node.id)}
-							className={`w-full rounded px-2 py-1 text-left hover:bg-gray-100 ${node.id === currentId ? "bg-gray-200 font-medium" : ""}`}
+							className={`min-w-0 flex-1 rounded px-2 py-1 text-left hover:bg-gray-100 ${node.id === currentId ? "bg-gray-200 font-medium" : ""}`}
 						>
 							{node.name}
 							<span className="text-xs text-gray-500">
@@ -643,6 +728,16 @@ function TimelineTree({
 								{node.status === "ended" && ", ended"}
 							</span>
 						</button>
+						{node.id !== currentId && (
+							<button
+								type="button"
+								aria-pressed={node.id === comparingId}
+								onClick={() => onCompare(node.id)}
+								className={`rounded border px-2 py-0.5 text-xs hover:bg-gray-100 ${node.id === comparingId ? "border-amber-400 bg-amber-100" : ""}`}
+							>
+								Compare
+							</button>
+						)}
 					</li>
 				))}
 			</ul>

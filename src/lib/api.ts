@@ -287,3 +287,79 @@ export interface Score {
 export function fetchScore(timelineId: string): Promise<Score> {
 	return request(`/timelines/${encodeURIComponent(timelineId)}/score`);
 }
+
+/** One Objective in both compared Timelines. `delta` is B minus A. */
+export interface ScoreDelta {
+	objective: string;
+	a: number;
+	b: number;
+	delta: number;
+	max: number;
+}
+
+export interface ScoreDifference {
+	total_a: number;
+	total_b: number;
+	delta: number;
+	max: number;
+	/** True if either Timeline is still running. */
+	provisional: boolean;
+	lines: ScoreDelta[];
+}
+
+export interface PropertyDifference {
+	property: string;
+	a: PropValue | null;
+	b: PropValue | null;
+}
+
+/** A relationship one Timeline has and the other lacks; `id` is its id in that Timeline. */
+export interface RelationshipDifference {
+	type: string;
+	source: string;
+	target: string;
+	only_in: "a" | "b";
+	id: string;
+}
+
+export interface EntityDifference {
+	id: string;
+	label: string;
+	properties: PropertyDifference[];
+	relationships: RelationshipDifference[];
+	/** Ids of the diverging Events in each Timeline that touched this entity. */
+	events_a: string[];
+	events_b: string[];
+}
+
+export interface DivergingEvent {
+	id: string;
+	turn: number;
+	type: string;
+	summary: string;
+	/** The differing entities this Event touched. */
+	entities: string[];
+	highlight: string[];
+}
+
+/** Timeline B against Timeline A: the Score difference first, then the graph difference. */
+export interface Comparison {
+	a: string;
+	b: string;
+	run_id: string;
+	/** The last Turn both Timelines share; 0 if they diverge from the start. */
+	shared_turn: number;
+	score: ScoreDifference;
+	entities: EntityDifference[];
+	events_a: DivergingEvent[];
+	events_b: DivergingEvent[];
+	/** Ids to highlight in A's and B's graph (entities, and relationships only that side has). */
+	highlight_a: string[];
+	highlight_b: string[];
+}
+
+export function fetchComparison(a: string, b: string): Promise<Comparison> {
+	return request(
+		`/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`,
+	);
+}

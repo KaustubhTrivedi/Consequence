@@ -114,7 +114,7 @@ export function describeAction(
 	return `${action.type.replaceAll("_", " ")}${parts.length ? `: ${parts.join(" ")}` : ""}`;
 }
 
-/** "chance 30%, rolled 0.20" for an outcome that decided an Event. */
+/** "30% chance, rolled 0.62: didn't happen" for an outcome that decided (or failed to decide) an Event. */
 export function describeChance(outcome: ChanceOutcome): string {
-	return `chance ${Math.round(outcome.probability * 100)}%, rolled ${outcome.roll.toFixed(2)}`;
+	return `${Math.round(outcome.probability * 100)}% chance, rolled ${outcome.roll.toFixed(2)}: ${outcome.happened ? "happened" : "didn't happen"}`;
 }
