@@ -26,3 +26,4 @@ Local notes (homelab bootstrap):
 ## Where the data lives
 
 Path to the persistent store in this repo: `./data/relate.rl`
+# Consequence
