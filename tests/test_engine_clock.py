@@ -16,6 +16,7 @@ from consequence.scenario import (
     Rule,
     Scenario,
     SetProperty,
+    SuggestedAction,
     World,
 )
 
@@ -168,3 +169,35 @@ def test_an_ended_timeline_stays_ended_after_reopening_the_store(tmp_path):
 def test_status_of_an_unknown_timeline_is_an_error(store):
     with pytest.raises(UnknownTimeline):
         Engine(store, timed()).timeline_status("run-404-t1")
+
+
+def test_the_turn_cap_stored_on_the_timeline_is_the_one_that_applies(store):
+    timeline = Engine(store, timed(turn_cap=2)).start_run(seed=1).timeline_id
+    later = Engine(store, timed(turn_cap=5))
+
+    later.submit(timeline, "add", {"n": 1})
+    last = later.submit(timeline, "add", {"n": 1})
+
+    assert (last.ended, last.end_reason) == (True, "Turn cap of 2 reached")
+    with pytest.raises(TimelineEnded):
+        later.submit(timeline, "add", {"n": 1})
+
+
+def test_an_ended_timeline_offers_no_suggestions(store):
+    scenario = timed(turn_cap=1)
+    scenario = Scenario(
+        scenario.name,
+        scenario.build_world,
+        scenario.action_types,
+        scenario.rules,
+        suggested_actions=lambda world: [SuggestedAction("add", {"n": 1}, "Add one")],
+        clock_step=scenario.clock_step,
+        turn_cap=1,
+    )
+    engine = Engine(store, scenario)
+    timeline = engine.start_run(seed=1).timeline_id
+    assert [s.label for s in engine.suggested_actions(timeline)] == ["Add one"]
+
+    engine.submit(timeline, "add", {"n": 1})
+
+    assert engine.suggested_actions(timeline) == []

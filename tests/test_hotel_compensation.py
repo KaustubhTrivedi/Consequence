@@ -182,3 +182,44 @@ def test_overriding_an_inactive_or_unknown_policy_is_rejected(game):
 
     assert again.reasons == ["the No refunds policy is not active"]
     assert unknown.reasons == ["there is no policy policy-x"]
+
+
+def test_credit_beyond_the_cost_of_the_move_becomes_satisfaction_when_the_guest_is_moved(game):
+    engine, timeline = game
+    engine.submit(timeline, "compensate_guest", comp("guest-lee", "meal", 300))
+
+    result = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
+
+    assert [e.type for e in result.cascade[:3]] == ["guest_relocated", "compensation_credit_used", "satisfaction_changed"]
+    assert result.cascade[1].summary == (
+        "Lee family's compensation covered 10 of the 10 satisfaction the move cost: credit 30 -> 0; "
+        "the other 20 points became satisfaction"
+    )
+    assert result.cascade[2].summary == (
+        "Lee family regained 20 satisfaction: moved with 30 points of credit, 10 of them used on the move"
+    )
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 85
+    assert prop(engine, timeline, "guest-lee", "relocation_credit") == 0
+
+
+def test_credit_a_guest_never_used_becomes_satisfaction_when_the_repair_finishes(game):
+    engine, timeline = game
+    engine.submit(timeline, "compensate_guest", comp("guest-lee", "meal", 100))
+    engine.submit(timeline, "call_contractor", {"urgency": "emergency"})
+
+    result = engine.submit(
+        timeline, "assign_staff", {"staff": "staff-desk", "task": "prepare_room", "target": "room-303"}
+    )
+
+    assert [e.type for e in result.cascade[-3:]] == [
+        "repair_completed", "compensation_credit_converted", "satisfaction_changed",
+    ]
+    assert result.cascade[-2].summary == (
+        "Lee family no longer needs to be moved, so 10 points of banked compensation credit "
+        "became satisfaction: credit 10 -> 0"
+    )
+    assert result.cascade[-1].summary == "Lee family regained 10 satisfaction: their unused compensation credit"
+    assert prop(engine, timeline, "guest-lee", "relocation_credit") == 0
+    # 70 - 5 per Turn spent stranded (3 Turns) + 10 from the converted credit.
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 65
+    assert prop(engine, timeline, "guest-ana", "satisfaction") == 55

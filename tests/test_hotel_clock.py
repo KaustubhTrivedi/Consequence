@@ -149,3 +149,30 @@ def test_a_repaired_hotel_with_the_stranded_guests_moved_honours_every_vip_reser
     assert all(prop(engine, timeline, g, "arrived") for g in ("guest-vip-lead", "guest-vip-2", "guest-vip-3"))
     status = engine.timeline_status(timeline)
     assert (status.status, status.end_reason) == ("ended", "The VIP wedding party arrived at T+60 min")
+
+
+def test_a_vip_already_at_full_satisfaction_gains_nothing_from_an_honoured_reservation(game):
+    engine, timeline = game
+    engine.submit(timeline, "compensate_guest", {"guest": "guest-vip-lead", "kind": "meal", "amount": 300})
+    engine.submit(timeline, "call_contractor", {"urgency": "emergency"})
+    engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
+    engine.submit(timeline, "relocate_guest", {"guest": "guest-ana", "room": "room-201"})
+    idle(engine, timeline, 1)
+
+    last = engine.submit(timeline, "assign_staff", {"staff": "staff-housekeeper", "task": "prepare_room", "target": "room-303"})
+
+    assert [e.summary for e in last.cascade if e.type == "satisfaction_changed"] == [
+        "Wedding guest regained 20 satisfaction: their reservation was honoured",
+        "Wedding guest regained 20 satisfaction: their reservation was honoured",
+    ]
+    assert [prop(engine, timeline, g, "satisfaction") for g in ("guest-vip-lead", "guest-vip-2", "guest-vip-3")] == [100, 90, 90]
+
+
+def test_a_bumped_vip_loses_50_from_where_they_were(game):
+    engine, timeline = game
+    engine.submit(timeline, "compensate_guest", {"guest": "guest-vip-2", "kind": "meal", "amount": 300})
+
+    idle(engine, timeline, 5)
+
+    assert prop(engine, timeline, "guest-vip-2", "satisfaction") == 50
+    assert prop(engine, timeline, "guest-vip-3", "satisfaction") == 20

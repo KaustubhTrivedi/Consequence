@@ -39,8 +39,8 @@ TURN_CAP = 6
 VIP_ARRIVAL_MINUTES = 60
 # A guest still stranded in a flooded room loses this much satisfaction every Turn.
 DISPLACED_SATISFACTION_LOSS_PER_TURN = 5
-# Satisfaction a VIP guest is left with once their reservation is resolved.
-VIP_SATISFACTION = {"honoured": 90, "upgraded": 100, "bumped": 20}
+# How a VIP guest's satisfaction changes once their reservation is resolved.
+VIP_SATISFACTION_CHANGE = {"honoured": 20, "upgraded": 30, "bumped": -50}
 # Contractors: what they cost and how many minutes the repair then needs. Each Turn's clock
 # counts those minutes down; at zero floor 2 comes back into service.
 CONTRACTOR_COST = {"standard": 500, "emergency": 1500}
@@ -218,20 +218,26 @@ def unhappy_after_relocation(world: WorldReader, event: EventSpec) -> list[Event
     guest = event.data["guest"]
     credit = world.entity(guest)["relocation_credit"]  # type: ignore[index]
     offset = min(credit, RELOCATION_SATISFACTION_COST)
+    leftover = credit - offset
     events: list[EventSpec] = []
     if offset:
+        # The guest is no longer stranded, so any credit beyond the move's cost is paid out now.
+        extra = f"; the other {leftover} points became satisfaction" if leftover else ""
         events.append(
             EventSpec(
                 "compensation_credit_used",
                 f"{_name(world, guest)}'s compensation covered {offset} of the "
-                f"{RELOCATION_SATISFACTION_COST} satisfaction the move cost: credit {credit} -> {credit - offset}",
-                [SetProperty(guest, "relocation_credit", credit - offset)],
+                f"{RELOCATION_SATISFACTION_COST} satisfaction the move cost: credit {credit} -> 0{extra}",
+                [SetProperty(guest, "relocation_credit", 0)],
             )
         )
-    why = (
-        f"moved with only {offset} points of credit" if offset else "moved before being compensated"
-    )
-    return [*events, *_satisfaction_change(world, guest, offset - RELOCATION_SATISFACTION_COST, why)]
+    if leftover:
+        why = f"moved with {credit} points of credit, {offset} of them used on the move"
+    elif offset:
+        why = f"moved with only {offset} points of credit"
+    else:
+        why = "moved before being compensated"
+    return [*events, *_satisfaction_change(world, guest, credit - RELOCATION_SATISFACTION_COST, why)]
 
 
 def _satisfaction_change(world: WorldReader, guest: str, delta: int, why: str) -> list[EventSpec]:
@@ -566,6 +572,25 @@ def repair_completes(world: WorldReader, event: EventSpec) -> list[EventSpec]:
     return [EventSpec("repair_completed", f"The repair is finished: {names} are back in service", changes)]
 
 
+def unused_credit_becomes_satisfaction(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    """Once the repair is done nobody needs moving, so banked compensation credit is paid out as satisfaction."""
+    return [
+        EventSpec(
+            "compensation_credit_converted",
+            f"{_name(world, guest)} no longer needs to be moved, so {props['relocation_credit']} points of "
+            f"banked compensation credit became satisfaction: credit {props['relocation_credit']} -> 0",
+            [SetProperty(guest, "relocation_credit", 0)],
+            {"guest": guest, "points": props["relocation_credit"]},
+        )
+        for guest, props in world.entities("Guest").items()
+        if props["relocation_credit"] > 0
+    ]
+
+
+def converted_credit_restores_satisfaction(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    return _satisfaction_change(world, event.data["guest"], event.data["points"], "their unused compensation credit")
+
+
 def vip_party_arrives(world: WorldReader, event: EventSpec) -> list[EventSpec]:
     if event.data["sim_time"] < VIP_ARRIVAL_MINUTES or world.entity("hotel")["vip_arrived"]:  # type: ignore[index]
         return []
@@ -625,10 +650,7 @@ def vip_reservations_resolve(world: WorldReader, event: EventSpec) -> list[Event
 
 def vip_satisfaction_follows_outcome(world: WorldReader, event: EventSpec) -> list[EventSpec]:
     guest, outcome = event.data["guest"], event.data["outcome"]
-    current = world.entity(guest)["satisfaction"]  # type: ignore[index]
-    return _satisfaction_change(
-        world, guest, VIP_SATISFACTION[outcome] - current, f"their reservation was {outcome}"
-    )
+    return _satisfaction_change(world, guest, VIP_SATISFACTION_CHANGE[outcome], f"their reservation was {outcome}")
 
 
 def vip_end_condition(world: WorldReader) -> str | None:
@@ -754,6 +776,8 @@ HOTEL = Scenario(
         Rule(CLOCK_ADVANCED, repair_progresses),
         Rule(CLOCK_ADVANCED, vip_party_arrives),
         Rule("repair_progressed", repair_completes),
+        Rule("repair_completed", unused_credit_becomes_satisfaction),
+        Rule("compensation_credit_converted", converted_credit_restores_satisfaction),
         Rule("vip_party_arrived", vip_reservations_resolve),
         Rule("vip_reservation_resolved", vip_satisfaction_follows_outcome),
     ),

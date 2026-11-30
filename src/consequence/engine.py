@@ -56,9 +56,11 @@ class TimelineEnded(RuntimeError):
 class _Refused(Exception):
     """Raised inside a Turn's transaction to roll it back; carries the reasons."""
 
-    def __init__(self, reasons: list[str]) -> None:
+    def __init__(self, reasons: list[str], params: dict[str, Any] | None = None) -> None:
         super().__init__("; ".join(reasons))
         self.reasons = reasons
+        # The parameters to record the Rejected Action with, when they differ from the validated ones.
+        self.params = params
 
 
 class CascadeLimitExceeded(RuntimeError):
@@ -307,7 +309,11 @@ class Engine:
 
     def suggested_actions(self, timeline_id: str) -> list[SuggestedAction]:
         def read(tx: Transaction) -> list[SuggestedAction]:
-            _require_timeline(tx, timeline_id)
+            rows = tx.execute("MATCH (t:Timeline {id: $t}) RETURN t.status AS status", {"t": timeline_id})
+            if not rows:
+                raise UnknownTimeline(timeline_id)
+            if rows[0]["status"] == "ended":
+                return []
             now = _turn_count(tx, timeline_id) * self._scenario.clock_step
             return self._scenario.suggested_actions(_Reader(tx, timeline_id, now))
 
@@ -412,23 +418,34 @@ class Engine:
         which time-based Rules react to. Afterwards the End Condition and the turn cap are checked,
         and a Timeline that has ended raises TimelineEnded for every later submit.
         """
-        self._require_active(timeline_id)
-        kind = next((a for a in self._scenario.action_types if a.name == action_type), None)
-        if kind is None:
-            return self._reject(timeline_id, action_type, params, input_text, [f"unknown action type {action_type!r}"])
-        try:
-            validated = kind.params.model_validate(params)
-        except ValidationError as err:
-            reasons = [".".join(str(p) for p in e["loc"]) + f": {e['msg']}" for e in err.errors()]
-            return self._reject(timeline_id, action_type, params, input_text, reasons)
-
         def turn(tx: Transaction) -> Accepted:
-            _require_timeline(tx, timeline_id)
+            # Everything is decided inside the Turn's transaction, so an ended Timeline is
+            # refused before anything else, and the turn cap is the one stored on the Timeline.
+            rows = tx.execute(
+                "MATCH (t:Timeline {id: $t}) "
+                "RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap",
+                {"t": timeline_id},
+            )
+            if not rows:
+                raise UnknownTimeline(timeline_id)
+            if rows[0]["status"] == "ended":
+                raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
+            turn_cap = rows[0]["cap"]
+            kind = next((a for a in self._scenario.action_types if a.name == action_type), None)
+            if kind is None:
+                raise _Refused([f"unknown action type {action_type!r}"], params)
+            try:
+                validated = kind.params.model_validate(params)
+            except ValidationError as err:
+                raise _Refused(
+                    [".".join(str(p) for p in e["loc"]) + f": {e['msg']}" for e in err.errors()], params
+                ) from err
             step = self._scenario.clock_step
-            start = _turn_count(tx, timeline_id) * step
+            taken = _turn_count(tx, timeline_id)
+            start = taken * step
             reader = _Reader(tx, timeline_id, start)
             if reasons := kind.preconditions(reader, validated):
-                raise _Refused(reasons)
+                raise _Refused(reasons, validated.model_dump(mode="json"))
             recorder = _TurnRecorder(tx, timeline_id, self._cascade_limit)
             recorder.start(action_type, validated.model_dump(mode="json"), input_text, start, start + step)
 
@@ -458,8 +475,8 @@ class Engine:
             cascade()
 
             reason = self._scenario.end_condition(reader)
-            if reason is None and recorder.number >= self._scenario.turn_cap:
-                reason = f"Turn cap of {self._scenario.turn_cap} reached"
+            if reason is None and recorder.number >= turn_cap:
+                reason = f"Turn cap of {turn_cap} reached"
             if reason is not None:
                 tx.execute(
                     "MATCH (t:Timeline {id: $t}) SET t.status = 'ended', t.end_reason = $reason",
@@ -471,19 +488,7 @@ class Engine:
             return self._store.run(turn)
         except _Refused as refused:
             # The attempt has rolled back; recording it is a separate write.
-            return self._reject(
-                timeline_id, action_type, validated.model_dump(mode="json"), input_text, refused.reasons
-            )
-
-    def _require_active(self, timeline_id: str) -> None:
-        def check(tx: Transaction) -> None:
-            rows = tx.execute("MATCH (t:Timeline {id: $t}) RETURN t.status AS status, t.end_reason AS reason", {"t": timeline_id})
-            if not rows:
-                raise UnknownTimeline(timeline_id)
-            if rows[0]["status"] == "ended":
-                raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
-
-        self._store.run(check)
+            return self._reject(timeline_id, action_type, refused.params or params, input_text, refused.reasons)
 
     def _reject(
         self, timeline_id: str, action_type: str, params: dict[str, Any], input_text: str | None, reasons: list[str]
@@ -661,13 +666,13 @@ class _TurnRecorder:
             "CREATE (e:Event {id: $id, type: $type, summary: $summary, seq: $seq, sim_time: $time}), "
             "(e)-[:IN_TURN]->(turn), (e)-[:CAUSED_BY]->(cause)",
             {
-                "turn": self.turn_id,
-                "cause": cause_id,
                 "id": event_id,
                 "type": spec.type,
                 "summary": spec.summary,
                 "seq": seq,
                 "time": self.sim_time,
+                "turn": self.turn_id,
+                "cause": cause_id,
             },
         )
         for n, a in enumerate(applied):
