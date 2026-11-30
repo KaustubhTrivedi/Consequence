@@ -4,6 +4,7 @@ Relate connections are thread-affine, so the store owns one worker thread that
 opens the connection and runs every unit of work on it, one at a time.
 """
 
+import threading
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from os import PathLike
@@ -14,7 +15,7 @@ import relate
 T = TypeVar("T")
 
 
-class Tx:
+class Transaction:
     """The handle a unit of work uses to query the store."""
 
     def __init__(self, conn: relate.Connection) -> None:
@@ -25,27 +26,41 @@ class Tx:
 
 
 class GraphStore:
+    """Runs units of work against one `.rl` store, each in its own transaction.
+
+    `run` blocks the calling thread until the work finishes. Call it from
+    synchronous code (such as sync FastAPI handlers, which run in a thread
+    pool), not directly from an event loop.
+    """
+
     def __init__(self, path: str | PathLike[str]) -> None:
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="graph-store")
+        self._worker: threading.Thread | None = None
         self._conn: relate.Connection = self._executor.submit(self._open, str(path)).result()
 
-    @staticmethod
-    def _open(path: str) -> relate.Connection:
+    def _open(self, path: str) -> relate.Connection:
+        self._worker = threading.current_thread()
         conn = relate.connect(path)
         conn.autocommit = False
         return conn
 
-    def run(self, work: Callable[[Tx], T]) -> T:
-        """Run `work` in one transaction on the store thread and return its result."""
+    def run(self, work: Callable[[Transaction], T]) -> T:
+        """Run `work` in one transaction and return its result.
+
+        The transaction commits if `work` returns and the commit succeeds.
+        Otherwise it rolls back and the error propagates.
+        """
+        if threading.current_thread() is self._worker:
+            raise RuntimeError("nested GraphStore.run: use the Transaction you were given")
         return self._executor.submit(self._in_transaction, work).result()
 
-    def _in_transaction(self, work: Callable[[Tx], T]) -> T:
+    def _in_transaction(self, work: Callable[[Transaction], T]) -> T:
         try:
-            result = work(Tx(self._conn))
+            result = work(Transaction(self._conn))
+            self._conn.commit()
         except BaseException:
             self._conn.rollback()
             raise
-        self._conn.commit()
         return result
 
     def close(self) -> None:

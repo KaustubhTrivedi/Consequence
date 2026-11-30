@@ -78,7 +78,7 @@ When the user agrees a decision, add it to the list above. Until then, present i
 - In plans, issues and reviews, label each point as an agreed decision, a proposal or an assumption.
 - Matt Pocock's skills are used for requirements discovery, architecture discussions, planning and implementation. Invoke a skill only when the user explicitly requests it. A skill whose description happens to match the task does not count as a request.
 - Don't preempt future `/grill-me` sessions. If a task depends on an unresolved requirement, flag it and leave the answer to the user.
-- Use test-driven development where appropriate. Use pytest for Python. Configuring it is still pending.
+- Use test-driven development where appropriate. Python tests use pytest: run `uv run pytest`. Tests live in `tests/`.
 
 ## Issue tracking (Beads)
 
@@ -92,7 +92,7 @@ Beads (`bd`) is the source of truth for actionable work, issues, dependencies, b
 
 ## Repository
 
-- `src/routes/`: TanStack Start file-based routes. `src/consequence/`: Python package (currently a stub).
+- `src/routes/`: TanStack Start file-based routes. `src/consequence/`: Python package (engine, Scenarios, API). `tests/`: pytest suite, including `test_relate_behaviour.py`, which pins the relate-db behaviour the engine relies on.
 - JavaScript uses npm (`package-lock.json`). Run `npm run dev` for the dev server on port 3000 and `npm run check` for Biome lint and format checks.
 - Python 3.13 runs through uv. Use `uv run <command>`.
 

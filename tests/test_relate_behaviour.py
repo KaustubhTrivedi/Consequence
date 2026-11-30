@@ -42,7 +42,7 @@ def test_commit_persists_across_reopen(tmp_path):
     c.execute("CREATE (:A {id: 1})-[:R]->(:B {id: 2})")
     c.commit()
     c.close()
-    c2 = relate.connect(path)
+    c2 = connect(path)
     assert list(c2.execute("MATCH (:A)-[:R]->(b:B) RETURN b.id AS id")) == [{"id": 2}]
     c2.close()
 
@@ -61,7 +61,6 @@ def test_list_of_primitives_property(conn):
 def test_nested_map_property_is_rejected(conn):
     with pytest.raises(relate.DataError):
         conn.execute("CREATE (:A {m: $m})", {"m": {"k": 1}})
-        conn.commit()
 
 
 def test_composite_uniqueness_constraint(conn):
@@ -75,7 +74,19 @@ def test_composite_uniqueness_constraint(conn):
     conn.commit()
     with pytest.raises(relate.IntegrityError):
         conn.execute("CREATE (:Entity {uid: 'g1', timeline_id: 't1'})")
-        conn.commit()
+
+
+def test_composite_index(conn):
+    conn.execute("CREATE INDEX entity_lookup IF NOT EXISTS FOR (e:Entity) ON (e.uid, e.timeline_id)")
+    conn.commit()
+    conn.execute("CREATE (:Entity {uid: 'g1', timeline_id: 't1', name: 'Ana'})")
+    rows = list(
+        conn.execute(
+            "MATCH (e:Entity {uid: $uid, timeline_id: $t}) RETURN e.name AS name",
+            {"uid": "g1", "t": "t1"},
+        )
+    )
+    assert rows == [{"name": "Ana"}]
 
 
 def test_connection_is_bound_to_opening_thread(conn):
