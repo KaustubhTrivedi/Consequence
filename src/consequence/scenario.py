@@ -80,6 +80,10 @@ class EventSpec:
 # like any other Event; its data carries `sim_time` (the new time) and `step`.
 CLOCK_ADVANCED = "clock_advanced"
 
+# The Event the engine records when an effect or Rule drew a chance but returned no Event, so a
+# draw that didn't come off is still visible. It carries the Chance Outcomes and changes nothing.
+CHANCE_RESOLVED = "chance_resolved"
+
 
 class WorldReader(Protocol):
     """Read-only view of one Timeline's world. Scenarios change the world only by returning Events."""
@@ -102,7 +106,8 @@ class WorldReader(Protocol):
         """True with this probability, rolled from the Turn's seeded RNG (the only source of randomness).
 
         The probability and roll are recorded on the first Event the same effect or Rule call
-        returns, so a chance that produces no Event leaves no trace. Only available while a Turn runs.
+        returns, or on a `chance_resolved` Event if it returns none. Only available inside
+        effects and Rules: preconditions, the End Condition and suggestions raise an error.
         """
         ...
 

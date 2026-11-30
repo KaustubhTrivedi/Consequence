@@ -82,3 +82,31 @@ def test_a_bad_review_explains_itself_back_to_the_action_through_the_vip_arrival
     assert explained.chain[-1].chance[0].probability == 0.3
     assert explained.action.type == "assign_staff"
     store.close()
+
+
+def test_a_review_that_is_not_posted_is_still_recorded_with_its_roll(tmp_path):
+    store, engine, timeline = play(tmp_path, seed=3)
+
+    missed = [e for turn in engine.history(timeline).turns for e in turn.cascade if e.type == "chance_resolved"]
+
+    assert [(c.label, c.probability, c.happened) for e in missed for c in e.chance] == [
+        ("Wedding guest posts a bad review", 0.3, False),
+        ("Wedding guest posts a bad review", 0.3, False),
+    ]
+    assert [round(c.roll, 4) for e in missed for c in e.chance] == [0.6922, 0.6092]
+    assert missed[0].summary == "Wedding guest posts a bad review: did not happen"
+    store.close()
+
+
+def test_a_branch_making_the_same_decisions_rolls_the_same_reviews(tmp_path):
+    store, engine, main = play(tmp_path, seed=1)
+    branch = engine.fork(main, 3).timeline_id
+
+    for staff in IDLERS[3:]:
+        engine.submit(branch, "assign_staff", {"staff": staff, "task": "prepare_room", "target": "room-303"})
+
+    assert [(e.summary, e.chance) for e in reviews(engine, branch)] == [
+        (e.summary, e.chance) for e in reviews(engine, main)
+    ]
+    assert reputation(engine, branch) == reputation(engine, main) == 60
+    store.close()

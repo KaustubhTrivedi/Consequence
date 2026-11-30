@@ -5,6 +5,7 @@ import json
 import random
 import re
 from collections import deque
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
@@ -13,6 +14,7 @@ from pydantic import ValidationError
 
 from consequence.graph_store import GraphStore, Transaction
 from consequence.scenario import (
+    CHANCE_RESOLVED,
     CLOCK_ADVANCED,
     EventSpec,
     Link,
@@ -681,21 +683,24 @@ class Engine:
 
             queue: deque[tuple[EventSpec, str]] = deque()
 
+            def enqueue(produced: list[EventSpec], chance: list[ChanceOutcome], cause_id: str) -> None:
+                for n, event in enumerate(produced):
+                    queue.append((event, recorder.record(event, cause_id, chance if n == 0 else [])))
+                if chance and not produced:
+                    # Nothing happened, but the draw is part of the story: record it on its own Event.
+                    labels = "; ".join(c.label for c in chance)
+                    recorder.record(EventSpec(CHANCE_RESOLVED, f"{labels}: did not happen"), cause_id, chance)
+
             def cascade() -> None:
                 while queue:
                     spec, event_id = queue.popleft()
                     for rule in self._scenario.rules:
                         if rule.on != spec.type:
                             continue
-                        produced = rule.react(reader, spec)
-                        chance = reader.take_chances()
-                        for n, event in enumerate(produced):
-                            queue.append((event, recorder.record(event, event_id, chance if n == 0 else [])))
+                        produced = reader.drawing(rule.react, reader, spec)
+                        enqueue(produced, reader.take_chances(), event_id)
 
-            effects = kind.effect(reader, validated)
-            chance = reader.take_chances()
-            for n, spec in enumerate(effects):
-                queue.append((spec, recorder.record(spec, recorder.action_id, chance if n == 0 else [])))
+            enqueue(reader.drawing(kind.effect, reader, validated), reader.take_chances(), recorder.action_id)
             cascade()
             # The Action's Cascade is done; now the clock moves and time-based Rules get their turn.
             now = start + step
@@ -919,11 +924,21 @@ class _Reader:
         self.sim_time = sim_time
         self._rng = rng
         self._chances: list[ChanceOutcome] = []
+        self._drawing = False
+
+    def drawing(self, fn: Callable[..., list[EventSpec]], *args: Any) -> list[EventSpec]:
+        """Call an effect or Rule, the only places `chance` may be used."""
+        self._drawing = True
+        try:
+            return fn(*args)
+        finally:
+            self._drawing = False
 
     def chance(self, probability: float, label: str) -> bool:
-        """Roll the Turn's seeded RNG: True with this probability. The outcome is recorded on the Event that follows."""
-        if self._rng is None:
-            raise RuntimeError("chance is only available while a Turn runs")
+        """Roll the Turn's seeded RNG: True with this probability. The outcome is recorded on the Event that follows,
+        or on a `chance_resolved` Event when the effect or Rule produces none."""
+        if self._rng is None or not self._drawing:
+            raise RuntimeError("chance is only available inside effects and Rules")
         if not 0 <= probability <= 1:
             raise ValueError(f"probability must be between 0 and 1, got {probability}")
         roll = self._rng.random()
@@ -1020,30 +1035,30 @@ class _TurnRecorder:
         event_id = f"{self._t}-ev-{self._event_base + seq}"
         applied = [self._apply(change) for change in spec.changes]
         cause_label = "Action" if cause_id == self.action_id else "Event"
-        props: dict[str, Any] = {
+        event_props: dict[str, Any] = {
             "id": event_id, "type": spec.type, "summary": spec.summary, "seq": seq, "sim_time": self.sim_time,
         }
         if chance:
-            props["chance_json"] = json.dumps([asdict(c) for c in chance])
+            event_props["chance_json"] = json.dumps([asdict(c) for c in chance])
         self._tx.execute(
             f"MATCH (turn:Turn {{id: $turn}}), (cause:{cause_label} {{id: $cause}}) "
             "CREATE (e:Event $props), (e)-[:IN_TURN]->(turn), (e)-[:CAUSED_BY]->(cause)",
             {
-                "props": props,
+                "props": event_props,
                 "turn": self.turn_id,
                 "cause": cause_id,
             },
         )
         for n, a in enumerate(applied):
             # `kind`, `n` and `relationship_id` let history() rebuild the change; `mirror` marks the far end.
-            props: dict[str, Any] = {"property": a.property, "kind": a.kind, "n": n}
+            link_props: dict[str, Any] = {"property": a.property, "kind": a.kind, "n": n}
             if a.before is not None:
-                props["before"] = a.before
+                link_props["before"] = a.before
             if a.after is not None:
-                props["after"] = a.after
+                link_props["after"] = a.after
             if a.relationship_id is not None:
-                props["relationship_id"] = a.relationship_id
-            self._affect(event_id, a.entity, props)
+                link_props["relationship_id"] = a.relationship_id
+            self._affect(event_id, a.entity, link_props)
             if a.kind != "set":
                 # A relationship change affects both ends; each end records the other one.
                 other = a.after if a.kind == "link" else a.before

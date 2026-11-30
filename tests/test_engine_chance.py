@@ -131,7 +131,7 @@ def test_chance_outside_a_turn_is_an_error(store):
     engine = Engine(store, scenario)
     timeline = engine.start_run(seed=1).timeline_id
 
-    with pytest.raises(RuntimeError, match="only available while a Turn runs"):
+    with pytest.raises(RuntimeError, match="only available inside effects and Rules"):
         engine.suggested_actions(timeline)
 
 
@@ -152,3 +152,89 @@ def test_a_probability_outside_zero_to_one_is_an_error(store):
     with pytest.raises(ValueError, match="between 0 and 1"):
         engine.submit(timeline, "flip", {})
     assert engine.history(timeline).turns == []
+
+
+def test_a_chance_that_does_not_come_off_is_recorded_on_a_chance_resolved_event(store):
+    engine = Engine(store, coin())
+    timeline = engine.start_run(seed=1).timeline_id
+
+    first, second = flips(engine, timeline, 2)
+
+    assert [(e.type, e.summary, e.chance) for e in second.cascade] == [
+        ("flipped", "The coin was flipped", []),
+        (
+            "chance_resolved",
+            "coin lands heads: did not happen",
+            [ChanceOutcome("coin lands heads", 0.5, 0.837652311981141, False)],
+        ),
+        ("clock_advanced", "The clock advanced 1 minutes to T+2 min", []),
+    ]
+    missed = second.cascade[1]
+    assert (missed.cause, missed.changes) == (second.cascade[0].id, [])
+    assert engine.explain(missed.id).chain[-1].chance == missed.chance
+    assert engine.history(timeline).turns[1].cascade[1].chance == missed.chance
+    assert first.cascade[1].type == "heads"
+
+
+def test_a_chance_in_an_effect_that_returns_no_event_is_recorded_caused_by_the_action(store):
+    def gamble(world, params):
+        world.chance(0.25, "windfall")
+        return []
+
+    scenario = Scenario(
+        "gamble",
+        lambda: World([EntitySpec("coin", "Coin", {})], []),
+        (ActionType("flip", "Gamble", Flip, gamble),),
+    )
+    engine = Engine(store, scenario)
+    timeline = engine.start_run(seed=1).timeline_id
+
+    result = engine.submit(timeline, "flip", {})
+
+    resolved = result.cascade[0]
+    assert (resolved.type, resolved.summary, resolved.cause) == (
+        "chance_resolved", "windfall: did not happen", result.action_id,
+    )
+    assert resolved.chance == [ChanceOutcome("windfall", 0.25, 0.4684641308478299, False)]
+
+
+def test_chance_is_refused_in_preconditions_and_end_conditions(store):
+    def picky(world, params):
+        world.chance(0.5, "sneaky")
+        return []
+
+    def ends(world):
+        world.chance(0.5, "sneaky")
+        return None
+
+    for scenario in (
+        Scenario(
+            "pre", lambda: World([EntitySpec("coin", "Coin", {})], []),
+            (ActionType("flip", "Flip", Flip, flip_effect, picky),),
+        ),
+        Scenario(
+            "end", lambda: World([EntitySpec("coin", "Coin", {})], []),
+            (ActionType("flip", "Flip", Flip, flip_effect),), end_condition=ends,
+        ),
+    ):
+        engine = Engine(store, scenario)
+        timeline = engine.start_run(seed=1).timeline_id
+        with pytest.raises(RuntimeError, match="only available inside effects and Rules"):
+            engine.submit(timeline, "flip", {})
+        assert engine.history(timeline).turns == []
+
+
+def test_the_same_decisions_after_a_branch_reproduce_the_parents_chance_outcomes(store):
+    engine = Engine(store, coin())
+    main = engine.start_run(seed=1).timeline_id
+    parent = flips(engine, main, 4)
+    branch = engine.fork(main, 2).timeline_id
+
+    replayed = flips(engine, branch, 2)
+
+    def chances(result):
+        return [(e.type, e.chance) for e in result.cascade]
+
+    assert [chances(r) for r in replayed] == [chances(r) for r in parent[2:]]
+    assert [e.type for e in replayed[0].cascade] == ["flipped", "heads", "clock_advanced"]
+    assert [e.type for e in replayed[1].cascade] == ["flipped", "chance_resolved", "clock_advanced"]
