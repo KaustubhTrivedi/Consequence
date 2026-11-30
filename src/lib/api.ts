@@ -110,3 +110,46 @@ export function submitAction(
 		body: JSON.stringify({ ...action, input_text: inputText }),
 	});
 }
+
+export interface ActionRecord {
+	id: string;
+	type: string;
+	params: Record<string, PropValue>;
+	input_text: string | null;
+}
+
+export interface RejectedRecord extends ActionRecord {
+	reasons: string[];
+}
+
+export interface TurnRecord {
+	number: number;
+	action: ActionRecord;
+	cascade: CascadeEvent[];
+	/** Rejected Actions attempted after the previous Turn and before this one. */
+	rejected_before: RejectedRecord[];
+}
+
+export interface History {
+	timeline_id: string;
+	turns: TurnRecord[];
+	/** Rejected Actions attempted after the last Turn. */
+	rejected_after: RejectedRecord[];
+}
+
+export interface Explanation {
+	event_id: string;
+	action: ActionRecord;
+	/** Events from the one the Action started down to `event_id`. */
+	chain: CascadeEvent[];
+	/** Entity and relationship ids on the chain, in causal order. */
+	highlight: string[];
+}
+
+export function fetchHistory(timelineId: string): Promise<History> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}/history`);
+}
+
+export function fetchExplanation(eventId: string): Promise<Explanation> {
+	return request(`/events/${encodeURIComponent(eventId)}/explain`);
+}

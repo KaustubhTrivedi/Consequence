@@ -14,7 +14,17 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from consequence.engine import Accepted, Engine, Rejected, RunStarted, UnknownTimeline, WorldView
+from consequence.engine import (
+    Accepted,
+    Engine,
+    Explanation,
+    History,
+    Rejected,
+    RunStarted,
+    UnknownEvent,
+    UnknownTimeline,
+    WorldView,
+)
 from consequence.graph_store import GraphStore
 from consequence.scenario import SuggestedAction
 from consequence.scenarios.hotel import HOTEL
@@ -80,6 +90,20 @@ def create_app(
             return engine(request).suggested_actions(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+
+    @app.get("/timelines/{timeline_id}/history")
+    def history(timeline_id: str, request: Request) -> History:
+        try:
+            return engine(request).history(timeline_id)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+
+    @app.get("/events/{event_id}/explain")
+    def explain(event_id: str, request: Request) -> Explanation:
+        try:
+            return engine(request).explain(event_id)
+        except UnknownEvent as err:
+            raise HTTPException(404, f"unknown event {event_id}") from err
 
     return app
 

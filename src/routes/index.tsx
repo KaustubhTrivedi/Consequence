@@ -1,21 +1,28 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { z } from "zod";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
 import {
 	type Accepted,
 	type ActionResult,
 	type EntityView,
+	type Explanation,
+	fetchExplanation,
+	fetchHistory,
 	fetchSuggestions,
 	fetchWorld,
+	type History,
 	type Rejected,
+	type RejectedRecord,
 	type SuggestedAction,
 	startRun,
 	submitAction,
+	type TurnRecord,
 	type WorldView,
 } from "#/lib/api";
 import {
+	describeAction,
 	describeChange,
 	HOTEL_BANDS,
 	HOTEL_LEGEND,
@@ -75,13 +82,27 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		queryKey: ["suggestions", timelineId],
 		queryFn: () => fetchSuggestions(timelineId),
 	});
+	const history = useQuery({
+		queryKey: ["history", timelineId],
+		queryFn: () => fetchHistory(timelineId),
+	});
 	const queryClient = useQueryClient();
 	const [selectedId, setSelectedId] = useState<string | null>(null);
+	const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
+	const explanation = useQuery({
+		queryKey: ["explain", selectedEventId],
+		queryFn: () => fetchExplanation(selectedEventId as string),
+		enabled: selectedEventId !== null,
+	});
 	const [outcome, setOutcome] = useState<ActionResult | null>(null);
 	const cascade = outcome?.status === "accepted" ? outcome : null;
 	const submit = useMutation({
 		mutationFn: (action: SuggestedAction) => submitAction(timelineId, action),
 		onSuccess: async (result) => {
+			// Rejected attempts are on record too, so history changes either way.
+			await queryClient.invalidateQueries({
+				queryKey: ["history", timelineId],
+			});
 			if (result.status === "accepted") {
 				// Refetch first so the highlighted ids exist in the graph when they are applied.
 				await queryClient.invalidateQueries({
@@ -91,6 +112,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 					queryKey: ["suggestions", timelineId],
 				});
 			}
+			setSelectedEventId(null);
 			setOutcome(result);
 		},
 	});
@@ -102,10 +124,15 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 	);
 	const selected = world.data?.entities.find((e) => e.id === selectedId);
 	// Selecting a node adds to the Cascade highlight instead of replacing it.
+	// A selected Event's causal chain takes over from the latest Cascade.
+	const chosen =
+		selectedEventId && explanation.data?.event_id === selectedEventId
+			? explanation.data
+			: null;
 	const highlighted = useMemo(() => {
-		const ids = cascade?.highlight ?? [];
+		const ids = chosen?.highlight ?? cascade?.highlight ?? [];
 		return selectedId && !ids.includes(selectedId) ? [...ids, selectedId] : ids;
-	}, [cascade, selectedId]);
+	}, [chosen, cascade, selectedId]);
 
 	return (
 		<div className="flex h-screen flex-col">
@@ -175,6 +202,21 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 					{cascade && world.data && (
 						<CascadePanel cascade={cascade} world={world.data} />
 					)}
+					{history.data && world.data && (
+						<HistoryPanel
+							history={history.data}
+							world={world.data}
+							selectedEventId={selectedEventId}
+							onSelectEvent={setSelectedEventId}
+						/>
+					)}
+					{selectedEventId && world.data && (
+						<ExplanationPanel
+							explanation={chosen}
+							error={explanation.isError}
+							world={world.data}
+						/>
+					)}
 					<section>
 						{selected ? (
 							<EntityDetails entity={selected} />
@@ -185,6 +227,118 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				</aside>
 			</div>
 		</div>
+	);
+}
+
+function RejectedAttempts({
+	attempts,
+	world,
+}: {
+	attempts: RejectedRecord[];
+	world: WorldView;
+}) {
+	return (
+		<>
+			{attempts.map((r) => (
+				<li key={r.id} className="border-l-2 border-red-300 pl-3 text-red-800">
+					<p>Rejected: {describeAction(r, world)}</p>
+					<p className="text-xs">{r.reasons.join("; ")}</p>
+				</li>
+			))}
+		</>
+	);
+}
+
+function HistoryPanel({
+	history,
+	world,
+	selectedEventId,
+	onSelectEvent,
+}: {
+	history: History;
+	world: WorldView;
+	selectedEventId: string | null;
+	onSelectEvent: (eventId: string) => void;
+}) {
+	if (history.turns.length === 0 && history.rejected_after.length === 0) {
+		return null;
+	}
+	return (
+		<section>
+			<h2 className="mb-2 font-semibold">History</h2>
+			<ol className="space-y-3">
+				{history.turns.map((turn: TurnRecord) => (
+					<Fragment key={turn.number}>
+						<RejectedAttempts attempts={turn.rejected_before} world={world} />
+						<li className="border-l-2 border-gray-300 pl-3">
+							<p className="font-medium">
+								Turn {turn.number}: {describeAction(turn.action, world)}
+							</p>
+							<ul className="mt-1 space-y-1">
+								{turn.cascade.map((event) => (
+									<li key={event.id}>
+										<button
+											type="button"
+											aria-pressed={event.id === selectedEventId}
+											onClick={() => onSelectEvent(event.id)}
+											className={`w-full rounded px-2 py-1 text-left hover:bg-amber-50 ${event.id === selectedEventId ? "bg-amber-100" : ""}`}
+										>
+											{event.summary}
+										</button>
+									</li>
+								))}
+							</ul>
+						</li>
+					</Fragment>
+				))}
+				<RejectedAttempts attempts={history.rejected_after} world={world} />
+			</ol>
+		</section>
+	);
+}
+
+function ExplanationPanel({
+	explanation,
+	error,
+	world,
+}: {
+	explanation: Explanation | null;
+	error: boolean;
+	world: WorldView;
+}) {
+	if (error)
+		return <p className="text-red-600">Could not explain that event.</p>;
+	if (!explanation) return <p className="text-gray-500">Tracing the cause…</p>;
+	return (
+		<section>
+			<h2 className="mb-2 font-semibold">Why did this happen?</h2>
+			<ol className="space-y-3">
+				<li className="border-l-2 border-gray-900 pl-3">
+					<p className="font-medium">
+						You: {describeAction(explanation.action, world)}
+					</p>
+					{explanation.action.input_text && (
+						<p className="text-xs text-gray-500">
+							“{explanation.action.input_text}”
+						</p>
+					)}
+				</li>
+				{explanation.chain.map((event) => (
+					<li key={event.id} className="border-l-2 border-amber-400 pl-3">
+						<p className="font-medium">{event.summary}</p>
+						<ul className="text-gray-600">
+							{event.changes.map((c) => (
+								<li
+									key={`${event.id}-${c.kind}-${c.entity}-${c.property}-${String(c.before)}-${String(c.after)}`}
+								>
+									{describeChange(c, world)}
+								</li>
+							))}
+						</ul>
+					</li>
+				))}
+			</ol>
+		</section>
 	);
 }
 
