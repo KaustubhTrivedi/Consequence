@@ -4,6 +4,7 @@
 import type { BandSpec } from "#/components/graph/layout";
 import type { WorldEdge, WorldNode } from "#/components/graph/WorldGraph";
 import type {
+	ActionRecord,
 	AppliedChange,
 	EntityView,
 	PropValue,
@@ -81,4 +82,22 @@ export function describeChange(
 	const verb = change.kind === "link" ? "now" : "no longer";
 	const target = name(change.kind === "link" ? change.after : change.before);
 	return `${subject} ${verb} ${change.property.replaceAll("_", " ").toLowerCase()} ${target}`;
+}
+
+/** A one-line, hotel-worded description of a recorded Action. */
+export function describeAction(
+	action: Pick<ActionRecord, "type" | "params">,
+	world: WorldView,
+): string {
+	const name = (id: PropValue | undefined) => {
+		const entity = world.entities.find((e) => e.id === id);
+		return typeof entity?.props.name === "string"
+			? entity.props.name
+			: String(id);
+	};
+	if (action.type === "relocate_guest") {
+		return `Move ${name(action.params.guest)} to ${name(action.params.room)}`;
+	}
+	const params = Object.values(action.params).map(name).join(", ");
+	return `${action.type.replaceAll("_", " ")}${params ? `: ${params}` : ""}`;
 }
