@@ -18,13 +18,16 @@ from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL
 
 DEFAULT_STORE = "data/working.rl"
+DEFAULT_FRONTEND_ORIGIN = "http://localhost:3000"
 
 
 class StartRun(BaseModel):
     seed: int = 1
 
 
-def create_app(store_path: str | PathLike[str]) -> FastAPI:
+def create_app(
+    store_path: str | PathLike[str], frontend_origin: str = DEFAULT_FRONTEND_ORIGIN
+) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store = GraphStore(store_path)
@@ -37,7 +40,7 @@ def create_app(store_path: str | PathLike[str]) -> FastAPI:
     app = FastAPI(title="Consequence", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["http://localhost:3000"],
+        allow_origins=[frontend_origin],
         allow_methods=["*"],
         allow_headers=["*"],
     )
@@ -60,5 +63,8 @@ def create_app(store_path: str | PathLike[str]) -> FastAPI:
 
 
 def app() -> FastAPI:
-    """Factory for `uvicorn --factory`; the store path comes from CONSEQUENCE_STORE."""
-    return create_app(os.environ.get("CONSEQUENCE_STORE", DEFAULT_STORE))
+    """Factory for `uvicorn --factory`, configured by CONSEQUENCE_STORE and CONSEQUENCE_FRONTEND_ORIGIN."""
+    return create_app(
+        os.environ.get("CONSEQUENCE_STORE", DEFAULT_STORE),
+        os.environ.get("CONSEQUENCE_FRONTEND_ORIGIN", DEFAULT_FRONTEND_ORIGIN),
+    )

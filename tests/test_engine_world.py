@@ -102,3 +102,28 @@ def test_duplicate_entity_uid_is_refused(store):
     world = World([EntitySpec("a", "A"), EntitySpec("a", "B")], [])
     with pytest.raises(ValueError, match="'a'"):
         Engine(store, Scenario("bad", lambda: world)).start_run(seed=1)
+
+
+def test_parallel_relationships_have_distinct_stable_ids(tmp_path):
+    world = World(
+        [EntitySpec("a", "A"), EntitySpec("b", "B")],
+        [RelationshipSpec("LINKS", "a", "b"), RelationshipSpec("LINKS", "a", "b")],
+    )
+    path = tmp_path / "rels.rl"
+    store = GraphStore(path)
+    engine = Engine(store, Scenario("parallel", lambda: world))
+    timeline = engine.start_run(seed=1).timeline_id
+    ids = [r.id for r in engine.world_view(timeline).relationships]
+    store.close()
+    reopened = GraphStore(path)
+    ids_after = [r.id for r in Engine(reopened, Scenario("parallel", lambda: world)).world_view(timeline).relationships]
+    reopened.close()
+
+    assert len(set(ids)) == 2
+    assert ids_after == ids
+
+
+def test_scenario_cannot_use_engine_relationship_types(store):
+    world = World([EntitySpec("a", "A"), EntitySpec("b", "B")], [RelationshipSpec("FORKED_FROM", "a", "b")])
+    with pytest.raises(ValueError, match="reserved"):
+        Engine(store, Scenario("bad", lambda: world)).start_run(seed=1)

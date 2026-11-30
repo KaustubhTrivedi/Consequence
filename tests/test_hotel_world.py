@@ -1,4 +1,4 @@
-"""Hotel Scenario, through the Engine seam: the crisis as the trainee first sees it."""
+"""Hotel Scenario, through the Engine seam: the crisis as the Participant first sees it."""
 
 import pytest
 

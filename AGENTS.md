@@ -37,7 +37,7 @@ Agreed:
 - Relate runs embedded in the FastAPI process through `relate-db`, persisted to a single `.rl` file. FastAPI is the only writer. The persisted store is included in the repo so judges can inspect it (a hackathon requirement). See `docs/adr/0002-embedded-relate-single-writer.md`.
 - Actions, Events and causal links are stored as graph elements in Relate, alongside world entities. See `docs/adr/0001-causality-lives-in-the-graph.md`.
 - Rules are Python functions that a Scenario registers with the engine. The engine core stays domain-independent.
-- Time advances in discrete Turns. Randomness comes only from a seeded RNG stored with the timeline.
+- Time advances in discrete Turns. Randomness comes only from a seeded RNG: the seed is stored on the Run, and each Turn's RNG is derived from the seed plus the Turn number, so a Branch shares its parent's rolls.
 - Rejected Actions are recorded with their reason.
 - Submission scope: decision → validation → cascade → causal explanation, plus branching and a comparison of two outcomes. Replay and multiple AI characters are stretch goals.
 - The demo UI centres on the world graph, with each Turn's cascade highlighted as a causal path. Chat is secondary.
@@ -95,7 +95,7 @@ Beads (`bd`) is the source of truth for actionable work, issues, dependencies, b
 - `src/routes/`: TanStack Start file-based routes. `src/consequence/`: Python package (engine, Scenarios, API). `tests/`: pytest suite, including `test_relate_behaviour.py`, which pins the relate-db behaviour the engine relies on.
 - JavaScript uses npm (`package-lock.json`). Run `npm run dev` for the dev server on port 3000 and `npm run check` for Biome lint and format checks.
 - Python 3.13 runs through uv. Use `uv run <command>`.
-- Run the API with `uv run uvicorn consequence.api:app --factory --port 8000`. It reads and writes the store at `CONSEQUENCE_STORE` (default `data/working.rl`, which is gitignored). The frontend calls it at `VITE_API_URL` (default `http://localhost:8000`).
+- Run the API with `uv run uvicorn consequence.api:app --factory --port 8000`. It reads and writes the store at `CONSEQUENCE_STORE` (default `data/working.rl`, which is gitignored), and allows CORS from `CONSEQUENCE_FRONTEND_ORIGIN` (default `http://localhost:3000`). The frontend calls it at `VITE_API_URL` (default `http://localhost:8000`).
 
 ## Agent skills
 

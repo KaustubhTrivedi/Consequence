@@ -11,8 +11,12 @@ from consequence.scenario import Scenario
 
 # Properties every entity node carries for the engine, never shown as world state.
 _ENGINE_PROPS = ("uid", "timeline_id")
-# Labels the engine owns; a Scenario may not use them for its entities.
+# Labels and relationship types the engine owns; a Scenario may not use them.
 _ENGINE_LABELS = {"Entity", "Run", "Timeline", "Turn", "Action", "Event", "ScoreLine"}
+_ENGINE_RELATIONSHIPS = {
+    "HAS_TIMELINE", "FORKED_FROM", "IN_TIMELINE", "NEXT", "STARTED_BY", "ATTEMPTED_IN",
+    "IN_TURN", "CAUSED_BY", "AFFECTED", "SCORED", "EVIDENCED_BY",
+}
 # Scenario labels and relationship types are interpolated into Cypher (it cannot
 # parameterize them), so they must be plain identifiers.
 _IDENTIFIER = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
@@ -72,7 +76,7 @@ class Engine:
             timeline_id = f"{run_id}-t1"
             tx.execute(
                 "CREATE (r:Run {id: $run, scenario: $scenario, seed: $seed})"
-                "-[:HAS_TIMELINE]->(:Timeline {id: $timeline, status: 'active'})",
+                "-[:HAS_TIMELINE]->(:Timeline {id: $timeline, name: 'Main', status: 'active'})",
                 {"run": run_id, "scenario": self._scenario.name, "seed": seed, "timeline": timeline_id},
             )
             for e in world.entities:
@@ -88,6 +92,8 @@ class Engine:
                     raise ValueError(f"duplicate entity uid {e.uid!r}") from err
             for r in world.relationships:
                 _check_identifier(r.type, "relationship type")
+                if r.type in _ENGINE_RELATIONSHIPS:
+                    raise ValueError(f"relationship type {r.type!r} is reserved by the engine")
                 created = tx.execute(
                     "MATCH (s:Entity {uid: $s, timeline_id: $t}), (d:Entity {uid: $d, timeline_id: $t}) "
                     f"CREATE (s)-[:{r.type}]->(d) RETURN 1 AS ok",
@@ -110,7 +116,7 @@ class Engine:
             )
             rels = tx.execute(
                 "MATCH (s:Entity {timeline_id: $t})-[r]->(d:Entity {timeline_id: $t}) "
-                "RETURN s.uid AS s, type(r) AS type, d.uid AS d ORDER BY s, type, d",
+                "RETURN elementId(r) AS id, s.uid AS s, type(r) AS type, d.uid AS d ORDER BY s, type, d, id",
                 {"t": timeline_id},
             )
             entities = [
@@ -122,7 +128,7 @@ class Engine:
                 for row in nodes
             ]
             relationships = [
-                RelationshipView(id=f"{row['s']}-{row['type']}-{row['d']}", type=row["type"], source=row["s"], target=row["d"])
+                RelationshipView(id=row["id"], type=row["type"], source=row["s"], target=row["d"])
                 for row in rels
             ]
             return WorldView(timeline_id, entities, relationships)

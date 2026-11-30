@@ -13,7 +13,12 @@ export const Route = createFileRoute("/")({
 
 function Home() {
 	const { timeline } = Route.useSearch();
-	return timeline ? <WorldScreen timelineId={timeline} /> : <StartScreen />;
+	// Keyed so switching Timelines resets per-Timeline UI state such as selection.
+	return timeline ? (
+		<WorldScreen key={timeline} timelineId={timeline} />
+	) : (
+		<StartScreen />
+	);
 }
 
 function StartScreen() {
@@ -78,6 +83,9 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 			</header>
 			<div className="flex flex-1 overflow-hidden">
 				<div className="relative flex-1">
+					{world.isPending && (
+						<p className="p-4 text-gray-500">Loading the hotel…</p>
+					)}
 					{world.isError && (
 						<p className="p-4 text-red-600">
 							Could not load the world: {world.error.message}

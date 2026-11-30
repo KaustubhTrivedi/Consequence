@@ -29,9 +29,13 @@ export interface RunStarted {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+	// Only requests with a body declare JSON, so plain GETs skip the CORS preflight.
+	const headers: HeadersInit = init?.body
+		? { "Content-Type": "application/json" }
+		: {};
 	const response = await fetch(`${env.VITE_API_URL}${path}`, {
 		...init,
-		headers: { "Content-Type": "application/json", ...init?.headers },
+		headers,
 	});
 	if (!response.ok) {
 		throw new Error(
