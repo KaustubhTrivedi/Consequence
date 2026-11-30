@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 import { ComparePanel } from "#/components/ComparePanel";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
@@ -135,11 +135,29 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 	const [divergingEvent, setDivergingEvent] = useState<DivergingEvent | null>(
 		null,
 	);
+	// Which side of the comparison the graph shows: this Timeline (A) or the one compared with (B).
+	const [viewingB, setViewingB] = useState(false);
 	const comparison = useQuery({
 		queryKey: ["compare", timelineId, compareWith],
 		queryFn: () => fetchComparison(timelineId, compareWith as string),
 		enabled: compareWith !== null,
 	});
+	const worldB = useQuery({
+		queryKey: ["world", compareWith],
+		queryFn: () => fetchWorld(compareWith as string),
+		enabled: compareWith !== null && viewingB,
+	});
+	// Switching Timelines starts afresh: nothing selected, no comparison, no diverging Event.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the Timeline changes
+	useEffect(() => {
+		setSelectedId(null);
+		setSelectedObjective(null);
+		setSelectedEventId(null);
+		setCompareWith(null);
+		setDivergingEvent(null);
+		setViewingB(false);
+		setOutcome(null);
+	}, [timelineId]);
 	const explanation = useQuery({
 		queryKey: ["explain", selectedEventId],
 		queryFn: () => fetchExplanation(selectedEventId as string),
@@ -184,11 +202,15 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 	const ended = status.data?.status === "ended";
 
 	// Query data is referentially stable between renders, so the layout is too.
+	const compared =
+		compareWith && comparison.data?.b === compareWith ? comparison.data : null;
+	// The graph shows the other side of the comparison while B is toggled on.
+	const shownWorld = compared && viewingB ? worldB.data : world.data;
 	const graph = useMemo(
-		() => (world.data ? toGraph(world.data) : null),
-		[world.data],
+		() => (shownWorld ? toGraph(shownWorld) : null),
+		[shownWorld],
 	);
-	const selected = world.data?.entities.find((e) => e.id === selectedId);
+	const selected = shownWorld?.entities.find((e) => e.id === selectedId);
 	// Selecting a node adds to the Cascade highlight instead of replacing it.
 	// A selected Event's causal chain takes over from the latest Cascade.
 	const chosen =
@@ -199,19 +221,17 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 	const scoreLine = score.data?.lines.find(
 		(l) => l.objective === selectedObjective,
 	);
-	const compared =
-		compareWith && comparison.data?.b === compareWith ? comparison.data : null;
 	const highlighted = useMemo(() => {
 		// A diverging Event may come from the other Timeline, so keep only ids this graph has.
 		const known = new Set([
-			...(world.data?.entities.map((e) => e.id) ?? []),
-			...(world.data?.relationships.map((r) => r.id) ?? []),
+			...(shownWorld?.entities.map((e) => e.id) ?? []),
+			...(shownWorld?.relationships.map((r) => r.id) ?? []),
 		]);
 		const ids =
 			scoreLine?.highlight ??
 			chosen?.highlight ??
 			divergingEvent?.highlight.filter((id) => known.has(id)) ??
-			compared?.highlight_a ??
+			(viewingB ? compared?.highlight_b : compared?.highlight_a) ??
 			cascade?.highlight ??
 			[];
 		return selectedId && !ids.includes(selectedId) ? [...ids, selectedId] : ids;
@@ -222,7 +242,8 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		compared,
 		cascade,
 		selectedId,
-		world.data,
+		shownWorld,
+		viewingB,
 	]);
 	const timelineName = (id: string) =>
 		run.data?.timelines.find((t) => t.id === id)?.name ?? id;
@@ -279,6 +300,26 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 						</p>
 					)}
 					{compared && (
+						<div className="flex gap-2">
+							{(["a", "b"] as const).map((side) => (
+								<button
+									key={side}
+									type="button"
+									aria-pressed={viewingB === (side === "b")}
+									onClick={() => setViewingB(side === "b")}
+									className={`flex-1 rounded border px-2 py-1 ${viewingB === (side === "b") ? "bg-gray-900 text-white" : "hover:bg-gray-100"}`}
+								>
+									Show {timelineName(side === "a" ? compared.a : compared.b)}
+								</button>
+							))}
+						</div>
+					)}
+					{viewingB && worldB.isError && (
+						<p className="text-red-600">
+							Could not load the other Timeline: {worldB.error.message}
+						</p>
+					)}
+					{compared && (
 						<ComparePanel
 							comparison={compared}
 							nameOf={timelineName}
@@ -292,6 +333,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							onClose={() => {
 								setCompareWith(null);
 								setDivergingEvent(null);
+								setViewingB(false);
 							}}
 						/>
 					)}
@@ -334,6 +376,11 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							}
 						/>
 					)}
+					{score.isError && (
+						<p className="text-red-600">
+							Could not load the Score: {score.error.message}
+						</p>
+					)}
 					{score.data && (
 						<ScorePanel
 							score={score.data}
@@ -354,6 +401,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							comparingId={compareWith}
 							onCompare={(id) => {
 								setDivergingEvent(null);
+								setViewingB(false);
 								setCompareWith(id);
 							}}
 						/>
