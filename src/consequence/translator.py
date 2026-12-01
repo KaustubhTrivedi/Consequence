@@ -12,6 +12,8 @@ from consequence.engine import Engine
 from consequence.llm import LLMProvider, TextReply, ToolSpec
 
 PARAPHRASE = "paraphrase"
+# Longest free-text decision the Translator will read.
+MAX_INPUT_CHARS = 1000
 REPHRASE = "I couldn't turn that into one of the available actions. Please rephrase."
 
 SYSTEM_PROMPT = """You translate a participant's plain-language decision into exactly one action \

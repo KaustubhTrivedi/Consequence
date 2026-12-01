@@ -4,7 +4,8 @@
 responsibility: `world` (the entity subgraph and its reader), `timelines` (Runs, status, lineage), `branching`
 (forks), `actors` (who may perform which Action), `turn` and `recorder` (submitting and recording
 Turns and Rejected Actions), `history` (reading it back),
-`scoring` and `comparison`. The results and errors live in `results` and are re-exported here.
+`scoring` and `comparison`, and `conversations` (talking with Characters, which never touches world state).
+The results and errors live in `results` and are re-exported here.
 """
 
 from typing import Any
@@ -13,12 +14,14 @@ from consequence import (
     actors,
     branching,
     comparison,
+    conversations,
     recorder,
     scoring,
     timelines,
     turn,
     world,
 )
+from consequence.conversations import HUNG_UP
 from consequence.graph_store import GraphStore, Transaction
 from consequence.history import explain_event, read_history
 from consequence.results import (
@@ -30,6 +33,9 @@ from consequence.results import (
     CascadeLimitExceeded,
     ChanceOutcome,
     Comparison,
+    ConversationClosed,
+    ConversationOpen,
+    ConversationView,
     DivergingEvent,
     EntityDifference,
     EntityView,
@@ -51,7 +57,10 @@ from consequence.results import (
     TimelineEnded,
     TimelineNode,
     TimelineStatus,
+    TranscriptLine,
     TurnRecord,
+    UnknownCharacter,
+    UnknownConversation,
     UnknownEvent,
     UnknownRun,
     UnknownTimeline,
@@ -62,6 +71,7 @@ from consequence.schema import ensure_schema
 
 __all__ = [
     "DEFAULT_CASCADE_LIMIT",
+    "HUNG_UP",
     "Accepted",
     "ActionRecord",
     "AppliedChange",
@@ -70,6 +80,9 @@ __all__ = [
     "CascadeLimitExceeded",
     "ChanceOutcome",
     "Comparison",
+    "ConversationClosed",
+    "ConversationOpen",
+    "ConversationView",
     "DivergingEvent",
     "Engine",
     "EntityDifference",
@@ -92,7 +105,10 @@ __all__ = [
     "TimelineEnded",
     "TimelineNode",
     "TimelineStatus",
+    "TranscriptLine",
     "TurnRecord",
+    "UnknownCharacter",
+    "UnknownConversation",
     "UnknownEvent",
     "UnknownRun",
     "UnknownTimeline",
@@ -234,3 +250,44 @@ class Engine:
                 tx, timeline_id, action_type, recorded_params, input_text, reasons, actor, character
             )
         )
+
+    # Conversations (ADR-0004). Each operation is its own small transaction outside any Turn: talking
+    # takes no Turn and never changes world state.
+
+    def open_conversation(self, timeline_id: str, character: str) -> ConversationView:
+        """The Participant opens a Conversation with the Character speaking for entity `character`.
+
+        Raises UnknownCharacter, TimelineEnded, or ConversationOpen if the Timeline already has one open.
+        """
+        return self._store.run(lambda tx: conversations.open_conversation(tx, self._scenario, timeline_id, character))
+
+    def conversation(self, conversation_id: str) -> ConversationView:
+        return self._store.run(lambda tx: conversations.read(tx, conversation_id))
+
+    def current_conversation(self, timeline_id: str) -> ConversationView | None:
+        """The Timeline's open Conversation, or None."""
+        return self._store.run(lambda tx: conversations.current(tx, timeline_id))
+
+    def append_exchange(self, conversation_id: str, lines: list[TranscriptLine]) -> ConversationView:
+        """Add an exchange's lines to an open Conversation's Transcript, in one small transaction."""
+        return self._store.run(lambda tx: conversations.append(tx, conversation_id, lines))
+
+    def close_conversation(self, conversation_id: str, reason: str) -> ConversationView:
+        """Close an open Conversation, recording why. Raises ConversationClosed if it already has."""
+        return self._store.run(lambda tx: conversations.close(tx, conversation_id, reason))
+
+    def character_briefing(self, timeline_id: str, character: str) -> str:
+        """What the Character knows of the Timeline's world right now, as the Scenario writes it.
+
+        A Character sees only this, never the engine's own view of the world. No briefing: it knows nothing.
+        """
+        spec = conversations.character(self._scenario, character)
+
+        def read(tx: Transaction) -> str:
+            timelines.require_timeline(tx, timeline_id)
+            if spec.briefing is None:
+                return ""
+            now = timelines.turn_count(tx, timeline_id) * self._scenario.clock_step
+            return spec.briefing(world.TimelineReader(tx, timeline_id, now))
+
+        return self._store.run(read)

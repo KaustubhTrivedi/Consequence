@@ -8,16 +8,21 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from os import PathLike
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
+from consequence.character_service import MAX_LINE_CHARS, CharacterService
 from consequence.engine import (
+    HUNG_UP,
     Accepted,
     BranchCreated,
     Comparison,
+    ConversationClosed,
+    ConversationOpen,
+    ConversationView,
     Engine,
     Explanation,
     History,
@@ -29,6 +34,8 @@ from consequence.engine import (
     Score,
     TimelineEnded,
     TimelineStatus,
+    UnknownCharacter,
+    UnknownConversation,
     UnknownEvent,
     UnknownRun,
     UnknownTimeline,
@@ -38,12 +45,10 @@ from consequence.graph_store import GraphStore
 from consequence.llm import ClaudeProvider, LLMProvider, ProviderUnavailable
 from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
-from consequence.translator import Proposal, Translator
+from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
 
 DEFAULT_STORE = "data/working.rl"
 DEFAULT_FRONTEND_ORIGIN = "http://localhost:3000"
-# Longest free-text decision the Translator will read.
-MAX_INPUT_CHARS = 1000
 
 
 class StartRun(BaseModel):
@@ -66,6 +71,25 @@ class TranslateRequest(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_INPUT_CHARS)
 
 
+class OpenConversation(BaseModel):
+    # The Character's entity uid.
+    character: str
+
+
+class SayRequest(BaseModel):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_LINE_CHARS)]
+
+
+class SayResult(BaseModel):
+    reply: str
+    ended: bool
+
+
+class CharacterSummary(BaseModel):
+    uid: str
+    name: str
+
+
 class ProposalResult(BaseModel):
     status: Literal["proposal"] = "proposal"
     type: str
@@ -83,7 +107,9 @@ def create_app(
     frontend_origin: str = DEFAULT_FRONTEND_ORIGIN,
     provider: LLMProvider | None = None,
 ) -> FastAPI:
-    translator = Translator(provider or ClaudeProvider())
+    llm = provider or ClaudeProvider()
+    translator = Translator(llm)
+    characters = CharacterService(llm)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -206,6 +232,63 @@ def create_app(
             return engine(request).score(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+
+    @app.get("/characters")
+    def list_characters(request: Request) -> list[CharacterSummary]:
+        """The Scenario's Characters the Participant can call."""
+        return [CharacterSummary(uid=c.entity, name=c.name) for c in engine(request).scenario.characters]
+
+    @app.post("/timelines/{timeline_id}/conversations", status_code=201)
+    def open_conversation(timeline_id: str, body: OpenConversation, request: Request) -> ConversationView:
+        """The Participant opens a Conversation with a Character. Talking takes no Turn and changes nothing."""
+        try:
+            return engine(request).open_conversation(timeline_id, body.character)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+        except UnknownCharacter as err:
+            raise HTTPException(422, str(err)) from err
+        except (TimelineEnded, ConversationOpen) as err:
+            raise HTTPException(409, str(err)) from err
+
+    @app.get("/timelines/{timeline_id}/conversation")
+    def current_conversation(timeline_id: str, request: Request) -> ConversationView | None:
+        """The Timeline's open Conversation, or null."""
+        try:
+            return engine(request).current_conversation(timeline_id)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+
+    @app.get("/conversations/{conversation_id}")
+    def conversation(conversation_id: str, request: Request) -> ConversationView:
+        try:
+            return engine(request).conversation(conversation_id)
+        except UnknownConversation as err:
+            raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+
+    @app.post("/conversations/{conversation_id}/say")
+    def say(conversation_id: str, body: SayRequest, request: Request) -> SayResult:
+        """Say one line to the Character and get its reply. Both join the Transcript; the world is untouched."""
+        try:
+            reply = characters.say(engine(request), conversation_id, body.text)
+        except UnknownConversation as err:
+            raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+        except ConversationClosed as err:
+            raise HTTPException(409, str(err)) from err
+        except ProviderUnavailable as err:
+            raise HTTPException(
+                503, f"Conversations are unavailable: {err}. Suggested actions still work."
+            ) from err
+        return SayResult(reply=reply.text, ended=reply.ended)
+
+    @app.post("/conversations/{conversation_id}/close")
+    def close_conversation(conversation_id: str, request: Request) -> ConversationView:
+        """The Participant hangs up."""
+        try:
+            return engine(request).close_conversation(conversation_id, HUNG_UP)
+        except UnknownConversation as err:
+            raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+        except ConversationClosed as err:
+            raise HTTPException(409, str(err)) from err
 
     @app.get("/events/{event_id}/explain")
     def explain(event_id: str, request: Request) -> Explanation:

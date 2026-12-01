@@ -4,6 +4,7 @@ These test Relate, not Consequence. If an upgrade breaks one, re-check the
 engine's assumptions before bumping the pin.
 """
 
+import json
 import threading
 
 import pytest
@@ -110,3 +111,48 @@ def test_connection_is_bound_to_opening_thread(conn):
     t.start()
     t.join()
     assert errors, "expected Relate to refuse use from another thread"
+
+
+def test_a_json_string_property_updated_across_transactions_persists(tmp_path):
+    # A Conversation's Transcript: a JSON string rewritten after each exchange, each in its own transaction.
+    path = str(tmp_path / "s.rl")
+    c = connect(path)
+    c.execute("CREATE (:C {id: 'c1', transcript_json: '[]'})")
+    c.commit()
+    for n in range(3):
+        [row] = list(c.execute("MATCH (x:C {id: 'c1'}) RETURN x.transcript_json AS j"))
+        lines = json.loads(row["j"]) + [{"speaker": "p", "text": f"line {n} with \"quotes\" and ünïcode"}]
+        c.execute("MATCH (x:C {id: 'c1'}) SET x.transcript_json = $j", {"j": json.dumps(lines)})
+        c.commit()
+    c.close()
+    c2 = connect(path)
+    [row] = list(c2.execute("MATCH (x:C {id: 'c1'}) RETURN x.transcript_json AS j"))
+    assert [line["text"] for line in json.loads(row["j"])] == [
+        f"line {n} with \"quotes\" and ünïcode" for n in range(3)
+    ]
+    c2.close()
+
+
+def test_a_relationship_integer_property_reads_back_as_int_and_filters(conn):
+    # HELD_IN {after_turn}: which Turn a Conversation opened after.
+    conn.execute("CREATE (:T {id: 't'})")
+    for n in (0, 2, 5):
+        conn.execute(
+            "MATCH (t:T {id: 't'}) CREATE (:C {n: $n})-[:HELD_IN {after_turn: $n}]->(t)", {"n": n}
+        )
+    rows = list(conn.execute(
+        "MATCH (c:C)-[h:HELD_IN]->(:T {id: 't'}) WHERE h.after_turn <= $at "
+        "RETURN c.n AS n, h.after_turn AS after ORDER BY n",
+        {"at": 2},
+    ))
+    assert rows == [{"n": 0, "after": 0}, {"n": 2, "after": 2}]
+    assert all(type(r["after"]) is int for r in rows)
+
+
+def test_set_merges_a_map_parameter_into_a_node(conn):
+    # Closing a Conversation sets status and close_reason in one SET +=.
+    conn.execute("CREATE (:C {id: 'c', status: 'open', transcript_json: '[]'})")
+    conn.execute("MATCH (c:C {id: 'c'}) SET c += $props", {"props": {"status": "closed", "close_reason": "hung up"}})
+    assert list(conn.execute("MATCH (c:C) RETURN properties(c) AS p")) == [
+        {"p": {"id": "c", "status": "closed", "close_reason": "hung up", "transcript_json": "[]"}}
+    ]

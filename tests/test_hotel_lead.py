@@ -171,3 +171,42 @@ def test_a_guest_cannot_be_relocated_into_a_room_the_lead_has_taken_for_the_part
     result = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
 
     assert result.status == "rejected"
+
+def test_the_leads_persona_is_stressed_but_reasonable_and_keeps_the_party_together():
+    [lead] = HOTEL.characters
+    persona = lead.persona.lower()
+    for trait in ("stressed", "reasonable", "together", "floor 3", "suite", "bumped"):
+        assert trait in persona, trait
+
+
+def test_the_leads_briefing_covers_the_partys_rooms_the_free_rooms_and_the_time_left(game):
+    engine, timeline = game
+
+    briefing = engine.character_briefing(timeline, LEAD)
+
+    # The party's reservations and the state of their rooms.
+    for known in ("Reservation 202", "Reservation 203", "Reservation 204", "Room 202", "Room 203", "Room 204",
+                  "flooded", "for you", "Wedding guest"):
+        assert known in briefing, known
+    # Rooms free right now: dry, in service, nobody in them and not reserved.
+    free = briefing[briefing.index("free right now"):]
+    assert "Room 303" in free and "Suite 501" in free
+    for taken in ("Room 201", "Room 301", "Room 302"):
+        assert taken not in free, taken
+    assert "60 minutes" in briefing
+
+
+def test_the_leads_briefing_omits_what_the_lead_would_not_know(game):
+    engine, timeline = game
+    engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
+
+    briefing = engine.character_briefing(timeline, LEAD)
+
+    # No other guests, no satisfaction, no budget, no staff, no reputation or policies.
+    for unknown in ("Lee family", "Ana", "Okafor", "Duarte", "satisfaction", "70", "budget", "5000",
+                    "Duty manager", "Front desk", "Housekeeper", "Maintenance", "fatigue", "reputation",
+                    "No refunds", "Overtime", "contractor"):
+        assert unknown not in briefing, unknown
+    # Room 303 is now occupied, so it is no longer offered as free; the clock has moved on.
+    assert "Room 303" not in briefing[briefing.index("free right now"):]
+    assert "50 minutes" in briefing
