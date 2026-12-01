@@ -1,7 +1,11 @@
-// Text Conversations with the Scenario's Characters. Talking takes no Turn and changes nothing in the world.
+// Conversations with the Scenario's Characters. Talking takes no Turn and changes nothing in the world.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import {
+	ConversationVoiceControls,
+	useConversationVoice,
+} from "#/components/ConversationVoice";
 import {
 	ApiError,
 	type CharacterSummary,
@@ -117,13 +121,15 @@ function OpenCall({
 }) {
 	const name = character?.name ?? conversation.character;
 	const [text, setText] = useState("");
+	const voice = useConversationVoice(conversation.id);
 	const queryClient = useQueryClient();
 	const refetch = () =>
 		queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) });
 	const say = useMutation({
 		mutationFn: (line: string) => sayToCharacter(conversation.id, line),
-		onSuccess: async () => {
-			setText("");
+		onSuccess: async ({ reply }, line) => {
+			setText((draft) => (draft.trim() === line ? "" : draft));
+			void voice.playReply(reply);
 			await refetch();
 		},
 		// A 409 means the call closed elsewhere.
@@ -143,9 +149,11 @@ function OpenCall({
 		end.current?.scrollIntoView({ block: "end" });
 	}, [lines, say.isPending]);
 
-	const send = () => {
-		const line = text.trim();
-		if (line && !say.isPending) say.mutate(line);
+	const send = (input: string) => {
+		const line = input.trim();
+		if (!line || say.isPending || hangUp.isPending) return;
+		voice.cancelRecording();
+		say.mutate(line);
 	};
 
 	return (
@@ -159,7 +167,10 @@ function OpenCall({
 				<button
 					type="button"
 					disabled={hangUp.isPending}
-					onClick={() => hangUp.mutate()}
+					onClick={() => {
+						voice.cancelRecording();
+						hangUp.mutate();
+					}}
 					className="ml-auto rounded bg-red-600 px-3 py-1 text-white hover:bg-red-700 disabled:opacity-50"
 				>
 					Hang up
@@ -193,7 +204,7 @@ function OpenCall({
 				className="flex flex-col gap-2 border-t p-4"
 				onSubmit={(e) => {
 					e.preventDefault();
-					send();
+					send(text);
 				}}
 			>
 				{unavailable && (
@@ -215,13 +226,19 @@ function OpenCall({
 						Could not hang up: {hangUp.error.message}
 					</p>
 				)}
+				<ConversationVoiceControls
+					voice={voice}
+					busy={say.isPending || hangUp.isPending}
+					onTranscript={send}
+				/>
+
 				<textarea
 					value={text}
 					onChange={(e) => setText(e.target.value)}
 					onKeyDown={(e) => {
 						if (e.key === "Enter" && !e.shiftKey) {
 							e.preventDefault();
-							send();
+							send(text);
 						}
 					}}
 					rows={2}

@@ -1,0 +1,343 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useId, useRef, useState } from "react";
+import { fetchCapabilities, MAX_LINE_CHARS, synthesizeSpeech } from "#/lib/api";
+import { connectScribe, openMicrophone } from "#/lib/speech";
+
+type Capture = {
+	setup?: AbortController;
+	mic?: Awaited<ReturnType<typeof openMicrophone>>;
+	scribe?: ReturnType<typeof connectScribe>;
+	press?: number | string;
+};
+
+function cancelSpeech(capture: Capture) {
+	capture.press = undefined;
+	capture.scribe?.close();
+	capture.scribe = undefined;
+	capture.mic?.stop(false);
+}
+
+function closeMicrophone(capture: Capture) {
+	cancelSpeech(capture);
+	capture.setup?.abort();
+	capture.setup = undefined;
+	capture.mic?.close();
+	capture.mic = undefined;
+}
+
+type Playback = {
+	element?: HTMLAudioElement;
+	request?: AbortController;
+	url?: string;
+};
+
+function clearPlayback(player: Playback) {
+	player.request?.abort();
+	player.request = undefined;
+	player.element?.pause();
+	player.element?.removeAttribute("src");
+	if (player.url) URL.revokeObjectURL(player.url);
+	player.url = undefined;
+}
+
+export function useConversationVoice(conversationId: string) {
+	const capabilities = useQuery({
+		queryKey: ["capabilities"],
+		queryFn: ({ signal }) => fetchCapabilities(signal),
+		staleTime: Number.POSITIVE_INFINITY,
+	});
+	const capture = useRef<Capture>({});
+	const playback = useRef<Playback>({});
+	const audio = useRef<HTMLAudioElement>(null);
+	const [phase, setPhase] = useState<
+		"off" | "enabling" | "ready" | "holding" | "committing"
+	>("off");
+	const [partial, setPartial] = useState("");
+	const [note, setNote] = useState("");
+	const [audioNote, setAudioNote] = useState("");
+	const [hasAudio, setHasAudio] = useState(false);
+	const [loadingAudio, setLoadingAudio] = useState(false);
+	const [playing, setPlaying] = useState(false);
+	const available = capabilities.data?.voice === true;
+
+	useEffect(() => {
+		const mic = capture.current;
+		const player = playback.current;
+		function onBlur() {
+			if (mic.press === undefined) return;
+			cancelSpeech(mic);
+			setPartial("");
+			setPhase("ready");
+		}
+		window.addEventListener("blur", onBlur);
+		return () => {
+			window.removeEventListener("blur", onBlur);
+			closeMicrophone(mic);
+			clearPlayback(player);
+		};
+	}, []);
+
+	async function enableMicrophone() {
+		const mic = capture.current;
+		if (!available || mic.setup || mic.mic) return;
+		const setup = new AbortController();
+		mic.setup = setup;
+		setNote("");
+		setPhase("enabling");
+		try {
+			const opened = await openMicrophone(setup.signal, (chunk) =>
+				mic.scribe?.add(chunk),
+			);
+			if (setup.signal.aborted) {
+				opened.close();
+				return;
+			}
+			mic.mic = opened;
+			setPhase("ready");
+		} catch (error) {
+			if (setup.signal.aborted) return;
+			const detail =
+				error instanceof DOMException && error.name === "NotAllowedError"
+					? "Microphone permission was denied."
+					: error instanceof DOMException && error.name === "NotFoundError"
+						? "No microphone was found."
+						: "The microphone could not be opened.";
+			setNote(`${detail} You can still type.`);
+			setPhase("off");
+		} finally {
+			if (mic.setup === setup) mic.setup = undefined;
+		}
+	}
+
+	function cancelRecording() {
+		const mic = capture.current;
+		if (!mic.scribe) return;
+		cancelSpeech(mic);
+		setPartial("");
+		setPhase("ready");
+	}
+
+	function disableMicrophone() {
+		closeMicrophone(capture.current);
+		clearPlayback(playback.current);
+		setHasAudio(false);
+		setLoadingAudio(false);
+		setPlaying(false);
+		setAudioNote("");
+		setPartial("");
+		setNote("");
+		setPhase("off");
+	}
+
+	function hold(press: number | string, onTranscript: (line: string) => void) {
+		const mic = capture.current;
+		const player = playback.current;
+		if (
+			!mic.mic ||
+			mic.scribe ||
+			player.request ||
+			audio.current?.paused === false
+		)
+			return false;
+		setNote("");
+		setPartial("");
+		setPhase("holding");
+		mic.press = press;
+		const parts: string[] = [];
+		mic.scribe = connectScribe({
+			partial: (line) => setPartial([...parts, line].join(" ").trim()),
+			committed(value, finished) {
+				if (value.trim()) parts.push(value.trim());
+				const line = parts.join(" ");
+				if (!finished) {
+					setPartial(line);
+					return;
+				}
+				cancelRecording();
+				if (!line)
+					setNote("No speech was detected. Try again or type a message.");
+				else if (Array.from(line).length > MAX_LINE_CHARS)
+					setNote("That transcript was too long. Try a shorter message.");
+				else onTranscript(line);
+			},
+			failed(message) {
+				disableMicrophone();
+				setNote(`${message} You can still type.`);
+			},
+		});
+		mic.mic.start();
+		return true;
+	}
+
+	function release(press: number | string) {
+		const mic = capture.current;
+		if (mic.press !== press) return;
+		mic.press = undefined;
+		mic.mic?.stop(true);
+		setPhase("committing");
+	}
+
+	async function playReply(text: string) {
+		const player = playback.current;
+		const element = audio.current;
+		if (!available || !capture.current.mic || !element || !text.trim()) return;
+		clearPlayback(player);
+		const request = new AbortController();
+		player.element = element;
+		player.request = request;
+		setHasAudio(false);
+		setAudioNote("");
+		setLoadingAudio(true);
+		try {
+			const blob = await synthesizeSpeech(
+				conversationId,
+				text,
+				AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]),
+			);
+			if (request.signal.aborted) return;
+			player.url = URL.createObjectURL(blob);
+			element.src = player.url;
+			setHasAudio(true);
+			await element.play();
+		} catch (error) {
+			if (request.signal.aborted) return;
+			setAudioNote(
+				error instanceof DOMException && error.name === "NotAllowedError"
+					? "Press Play to hear the reply."
+					: "The reply audio could not be played.",
+			);
+		} finally {
+			if (!request.signal.aborted) {
+				player.request = undefined;
+				setLoadingAudio(false);
+			}
+		}
+	}
+
+	return {
+		available,
+		checking: capabilities.isPending,
+		phase,
+		partial,
+		note,
+		audioNote,
+		hasAudio,
+		audio,
+		audioBusy: loadingAudio || playing,
+		setPlaying,
+		enableMicrophone,
+		disableMicrophone,
+		hold,
+		release,
+		cancelHold(press: number | string) {
+			if (capture.current.press === press) cancelRecording();
+		},
+		cancelRecording,
+		playReply,
+	};
+}
+
+export function ConversationVoiceControls({
+	voice,
+	busy,
+	onTranscript,
+}: {
+	voice: ReturnType<typeof useConversationVoice>;
+	busy: boolean;
+	onTranscript: (line: string) => void;
+}) {
+	const help = useId();
+	if (voice.checking) return null;
+	if (!voice.available)
+		return (
+			<p className="text-gray-600">Voice is unavailable. You can type below.</p>
+		);
+
+	const ready = voice.phase === "ready" && !busy && !voice.audioBusy;
+	return (
+		<div className="flex flex-col gap-2">
+			{voice.phase === "off" ? (
+				<button
+					type="button"
+					onClick={() => void voice.enableMicrophone()}
+					className="self-start rounded border px-3 py-1.5 hover:bg-gray-100"
+				>
+					Enable microphone
+				</button>
+			) : voice.phase !== "enabling" ? (
+				<div className="flex flex-wrap gap-2">
+					<button
+						type="button"
+						aria-disabled={!ready && voice.phase !== "holding"}
+						aria-pressed={voice.phase === "holding"}
+						aria-describedby={help}
+						className="touch-none select-none rounded border px-3 py-1.5 hover:bg-gray-100 aria-disabled:opacity-50 aria-pressed:bg-gray-200"
+						onPointerDown={(event) => {
+							if (!event.isPrimary || event.button !== 0 || !ready) return;
+							if (voice.hold(event.pointerId, onTranscript))
+								event.currentTarget.setPointerCapture(event.pointerId);
+						}}
+						onPointerUp={(event) => voice.release(event.pointerId)}
+						onLostPointerCapture={(event) => voice.cancelHold(event.pointerId)}
+						onPointerCancel={(event) => voice.cancelHold(event.pointerId)}
+						onKeyDown={(event) => {
+							if (event.key !== " " && event.key !== "Enter") return;
+							event.preventDefault();
+							if (!event.repeat && ready) voice.hold(event.key, onTranscript);
+						}}
+						onKeyUp={(event) => {
+							if (event.key !== " " && event.key !== "Enter") return;
+							event.preventDefault();
+							voice.release(event.key);
+						}}
+						onBlur={() => {
+							voice.cancelHold(" ");
+							voice.cancelHold("Enter");
+						}}
+					>
+						Hold to talk
+					</button>
+					<button
+						type="button"
+						onClick={voice.disableMicrophone}
+						className="rounded border px-3 py-1.5 hover:bg-gray-100"
+					>
+						Disable microphone
+					</button>
+					<p className="w-full text-xs text-gray-600" id={help}>
+						Hold the button, Space, or Enter. Release to send.
+					</p>
+				</div>
+			) : null}
+			<output className="empty:hidden">
+				{voice.phase === "enabling" && "Opening microphone…"}
+				{voice.phase === "holding" && "Listening…"}
+				{voice.phase === "committing" && "Transcribing…"}
+			</output>
+			{voice.partial && (
+				<p className="break-words text-gray-600">{voice.partial}</p>
+			)}
+			{voice.note && <output>{voice.note}</output>}
+			{voice.audioNote && <output>{voice.audioNote}</output>}
+			{/* biome-ignore lint/a11y/useMediaCaption: the reply is shown in the Transcript above. */}
+			<audio
+				ref={voice.audio}
+				hidden={
+					!voice.hasAudio ||
+					voice.phase === "holding" ||
+					voice.phase === "committing"
+				}
+				className="w-full"
+				controls
+				aria-label="Character reply"
+				onPlay={() => {
+					voice.cancelRecording();
+					voice.setPlaying(true);
+				}}
+				onPause={() => voice.setPlaying(false)}
+				onEnded={() => voice.setPlaying(false)}
+				onError={() => voice.setPlaying(false)}
+			/>
+		</div>
+	);
+}

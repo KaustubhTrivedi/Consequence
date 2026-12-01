@@ -54,7 +54,7 @@ export class ApiError extends Error {
 	}
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function requestResponse(path: string, init?: RequestInit) {
 	// Only requests with a body declare JSON, so plain GETs skip the CORS preflight.
 	const headers: HeadersInit = init?.body
 		? { "Content-Type": "application/json" }
@@ -71,7 +71,39 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 			typeof body?.detail === "string" ? body.detail : undefined,
 		);
 	}
-	return response.json() as Promise<T>;
+	return response;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+	return (await requestResponse(path, init)).json() as Promise<T>;
+}
+
+export interface Capabilities {
+	voice: boolean;
+	character_llm: boolean;
+}
+
+export function fetchCapabilities(signal: AbortSignal): Promise<Capabilities> {
+	return request("/capabilities", { signal });
+}
+
+export function mintSpeechToken(
+	signal: AbortSignal,
+): Promise<{ token: string }> {
+	return request("/speech/token", { method: "POST", signal });
+}
+
+export async function synthesizeSpeech(
+	conversationId: string,
+	text: string,
+	signal: AbortSignal,
+): Promise<Blob> {
+	const response = await requestResponse("/speech/synthesize", {
+		method: "POST",
+		body: JSON.stringify({ conversation_id: conversationId, text }),
+		signal,
+	});
+	return response.blob();
 }
 
 export function startRun(seed = 1): Promise<RunStarted> {
