@@ -1,0 +1,319 @@
+"""The engine's public results and errors: frozen views of world state and history, and what can go wrong."""
+
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+
+class UnknownTimeline(LookupError):
+    """No Timeline has the given id."""
+
+
+class UnknownRun(LookupError):
+    """No Run has the given id."""
+
+
+class InvalidForkPoint(ValueError):
+    """The Turn to fork from does not exist in the Timeline's history."""
+
+
+class UnknownEvent(LookupError):
+    """No Event has the given id."""
+
+
+class TimelineEnded(RuntimeError):
+    """The Timeline's End Condition or turn cap was reached, so it accepts no more Actions."""
+
+
+class IncomparableTimelines(ValueError):
+    """The two Timelines belong to different Runs, so they share no history to compare against."""
+
+
+class CascadeLimitExceeded(RuntimeError):
+    """A Cascade ran past the limit. An engine fault, not a Rejected Action: nothing is persisted."""
+
+
+@dataclass(frozen=True)
+class RunStarted:
+    run_id: str
+    timeline_id: str
+
+
+@dataclass(frozen=True)
+class EntityView:
+    id: str
+    label: str
+    props: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class RelationshipView:
+    id: str
+    type: str
+    source: str
+    target: str
+
+
+@dataclass(frozen=True)
+class WorldView:
+    timeline_id: str
+    entities: list[EntityView]
+    relationships: list[RelationshipView]
+
+
+@dataclass(frozen=True)
+class AppliedChange:
+    """One recorded change. `set`: a property of `entity`. `link`/`unlink`: a relationship of
+    type `property` from `entity` to the uid in `after`/`before`."""
+
+    kind: str
+    entity: str
+    property: str
+    before: Any
+    after: Any
+    relationship_id: str | None = None
+
+
+@dataclass(frozen=True)
+class ChanceOutcome:
+    """One seeded chance an Event depended on: its probability, the roll, and whether it came off."""
+
+    label: str
+    probability: float
+    roll: float
+    happened: bool
+
+
+@dataclass(frozen=True)
+class CascadeEvent:
+    id: str
+    type: str
+    summary: str
+    cause: str
+    changes: list[AppliedChange]
+    # The chance outcomes that decided this Event, in draw order; empty for a deterministic Event.
+    chance: list[ChanceOutcome] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class Accepted:
+    turn: int
+    action_id: str
+    cascade: list[CascadeEvent]
+    # Entity uids and relationship ids touched by the Cascade, in causal order.
+    highlight: list[str]
+    # Simulated time after this Turn, and whether it ended the Timeline (and why).
+    sim_time: int
+    ended: bool
+    end_reason: str | None
+    status: Literal["accepted"] = "accepted"
+
+
+@dataclass(frozen=True)
+class Rejected:
+    """An Action the world refused. It is recorded with its reasons and changes nothing else."""
+
+    action_id: str
+    reasons: list[str]
+    status: Literal["rejected"] = "rejected"
+
+
+@dataclass(frozen=True)
+class ActionRecord:
+    """An accepted Action as recorded: its validated type and parameters, plus the input it came from."""
+
+    id: str
+    type: str
+    params: dict[str, Any]
+    input_text: str | None
+
+
+@dataclass(frozen=True)
+class RejectedRecord:
+    id: str
+    type: str
+    params: dict[str, Any]
+    input_text: str | None
+    reasons: list[str]
+
+
+@dataclass(frozen=True)
+class TimelineStatus:
+    timeline_id: str
+    status: Literal["active", "ended"]
+    # Minutes of simulated time elapsed, and the Turns taken so far.
+    sim_time: int
+    turn: int
+    turn_cap: int
+    turns_remaining: int
+    end_reason: str | None
+    run_id: str
+
+
+@dataclass(frozen=True)
+class BranchCreated:
+    """A new Branch. `timeline_id` is the Branch, `parent_id` the Timeline it was taken from after `at_turn`."""
+
+    run_id: str
+    timeline_id: str
+    parent_id: str
+    at_turn: int
+
+
+@dataclass(frozen=True)
+class TimelineNode:
+    """One Timeline in a Run's tree. `parent_id` and `fork_turn` are None for the Run's first Timeline."""
+
+    id: str
+    name: str
+    parent_id: str | None
+    fork_turn: int | None
+    status: Literal["active", "ended"]
+    turn: int
+    end_reason: str | None
+
+
+@dataclass(frozen=True)
+class RunView:
+    run_id: str
+    scenario: str
+    seed: int
+    # In creation order: the first Timeline, then each Branch.
+    timelines: list[TimelineNode]
+
+
+@dataclass(frozen=True)
+class TurnRecord:
+    number: int
+    # Simulated time at the end of the Turn.
+    sim_time: int
+    action: ActionRecord
+    cascade: list[CascadeEvent]
+    # Rejected Actions attempted after the previous Turn and before this one.
+    rejected_before: list[RejectedRecord]
+
+
+@dataclass(frozen=True)
+class History:
+    timeline_id: str
+    turns: list[TurnRecord]
+    # Rejected Actions attempted after the last Turn.
+    rejected_after: list[RejectedRecord]
+
+
+@dataclass(frozen=True)
+class ScoreLine:
+    """One Objective's result. `evidence` are Event ids; `highlight` the entity and relationship ids they touched."""
+
+    objective: str
+    points: int
+    max: int
+    explanation: str
+    evidence: list[str]
+    highlight: list[str]
+
+
+@dataclass(frozen=True)
+class Score:
+    """The Timeline's Score by Objective. Provisional while the Timeline is active: not stored, may still change."""
+
+    timeline_id: str
+    lines: list[ScoreLine]
+    total: int
+    max: int
+    provisional: bool
+
+
+@dataclass(frozen=True)
+class ScoreDelta:
+    """One Objective in both Timelines. `delta` is B minus A."""
+
+    objective: str
+    a: int
+    b: int
+    delta: int
+    max: int
+
+
+@dataclass(frozen=True)
+class ScoreDifference:
+    """The two Scores side by side. Provisional if either Timeline is still running."""
+
+    total_a: int
+    total_b: int
+    delta: int
+    max: int
+    provisional: bool
+    lines: list[ScoreDelta]
+
+
+@dataclass(frozen=True)
+class PropertyDifference:
+    """An entity property's final value in each Timeline (None where the property is absent)."""
+
+    property: str
+    a: Any
+    b: Any
+
+
+@dataclass(frozen=True)
+class RelationshipDifference:
+    """A relationship one Timeline has more of than the other. `id` is its relationship id in that Timeline."""
+
+    type: str
+    source: str
+    target: str
+    only_in: Literal["a", "b"]
+    id: str
+
+
+@dataclass(frozen=True)
+class EntityDifference:
+    """An entity whose final properties or relationships differ, with the diverging Events that touched it."""
+
+    id: str
+    label: str
+    properties: list[PropertyDifference]
+    relationships: list[RelationshipDifference]
+    events_a: list[str]
+    events_b: list[str]
+
+
+@dataclass(frozen=True)
+class DivergingEvent:
+    """An Event after the shared Turn that touched an entity ending up different. `entities` are those entities."""
+
+    id: str
+    turn: int
+    type: str
+    summary: str
+    entities: list[str]
+    highlight: list[str]
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """Timeline B against Timeline A: the Score difference first, then the graph difference that explains it."""
+
+    a: str
+    b: str
+    run_id: str
+    # The last Turn the two Timelines share; 0 if they share none (they diverge from the initial world).
+    shared_turn: int
+    score: ScoreDifference
+    entities: list[EntityDifference]
+    # Diverging Events in each Timeline, in Turn order.
+    events_a: list[DivergingEvent]
+    events_b: list[DivergingEvent]
+    # Entity ids and (per Timeline) relationship ids to highlight in that Timeline's graph.
+    highlight_a: list[str]
+    highlight_b: list[str]
+
+
+@dataclass(frozen=True)
+class Explanation:
+    event_id: str
+    action: ActionRecord
+    # Events from the one the Action started down to `event_id`.
+    chain: list[CascadeEvent]
+    highlight: list[str]
+

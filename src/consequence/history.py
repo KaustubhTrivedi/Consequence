@@ -1,0 +1,161 @@
+"""Reading a Timeline's recorded history back from the graph: Turns, Cascades, Rejected Actions and causal chains."""
+
+import json
+from typing import Any
+
+from consequence.graph_store import Transaction
+from consequence.results import (
+    ActionRecord,
+    AppliedChange,
+    CascadeEvent,
+    ChanceOutcome,
+    Explanation,
+    History,
+    RejectedRecord,
+    TurnRecord,
+    UnknownEvent,
+)
+from consequence.timelines import lineage
+
+
+def read_history(tx: Transaction, timeline_id: str) -> History:
+    """Every Turn in order with its Action and Cascade, and the Rejected Actions between them.
+
+    A Branch's history starts with the Turns it shares with its ancestors, up to the fork point.
+    """
+    turns: list[TurnRecord] = []
+    rejected_after_turn: dict[int, list[RejectedRecord]] = {}
+    for t, lo, hi in lineage(tx, timeline_id):
+        last = 10**9 if hi is None else hi
+        params = {"t": t, "lo": lo, "hi": last}
+        turn_rows = tx.execute(
+            "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), (turn)-[:STARTED_BY]->(a:Action) "
+            "WHERE turn.number >= $lo AND turn.number <= $hi "
+            "RETURN turn.number AS number, turn.sim_time AS sim_time, turn.id AS turn_id, a.id AS id, a.type AS type, "
+            "a.params_json AS params, a.input_text AS input_text ORDER BY number",
+            params,
+        )
+        event_rows = tx.execute(
+            "MATCH (e:Event)-[:IN_TURN]->(turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), "
+            "(e)-[:CAUSED_BY]->(c) WHERE turn.number >= $lo AND turn.number <= $hi "
+            "RETURN turn.id AS turn_id, e.id AS id, e.type AS type, e.summary AS summary, "
+            "c.id AS cause, e.chance_json AS chance ORDER BY turn.number, e.seq",
+            params,
+        )
+        changes = changes_by_event(tx, [row["id"] for row in event_rows])
+        cascades: dict[str, list[CascadeEvent]] = {}
+        for row in event_rows:
+            cascades.setdefault(row["turn_id"], []).append(
+                CascadeEvent(
+                    row["id"], row["type"], row["summary"], row["cause"], changes.get(row["id"], []),
+                    chance_from_json(row["chance"]),
+                )
+            )
+        # Attempts made before Turn lo up to those before the segment's last Turn belong to it;
+        # later ones happened after the fork, in the parent only.
+        rejected = tx.execute(
+            "MATCH (a:Action {status: 'rejected'})-[r:ATTEMPTED_IN]->(:Timeline {id: $t}) "
+            "WHERE r.after_turn >= $lo - 1 AND r.after_turn < $hi "
+            "RETURN a.id AS id, a.type AS type, a.params_json AS params, a.input_text AS input_text, "
+            "a.reasons_json AS reasons, r.after_turn AS after, a.seq AS seq ORDER BY after, seq",
+            params,
+        )
+        for row in rejected:
+            rejected_after_turn.setdefault(row["after"], []).append(
+                RejectedRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"], json.loads(row["reasons"]))
+            )
+        turns.extend(
+            TurnRecord(
+                row["number"],
+                row["sim_time"],
+                ActionRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"]),
+                cascades.get(row["turn_id"], []),
+                [],
+            )
+            for row in turn_rows
+        )
+    turns = [
+        TurnRecord(t.number, t.sim_time, t.action, t.cascade, rejected_after_turn.pop(t.number - 1, []))
+        for t in turns
+    ]
+    trailing = [r for _, group in sorted(rejected_after_turn.items()) for r in group]
+    return History(timeline_id, turns, trailing)
+
+
+def explain_event(tx: Transaction, event_id: str) -> Explanation:
+    """The causal chain from `event_id` back to the Action that started it, ordered root first."""
+    chain_rows: list[dict[str, Any]] = []
+    current = event_id
+    while True:
+        rows = tx.execute(
+            "MATCH (e:Event {id: $id})-[:CAUSED_BY]->(c) "
+            "RETURN e.id AS id, e.type AS type, e.summary AS summary, c.id AS cause, labels(c) AS labels, "
+            "e.chance_json AS chance",
+            {"id": current},
+        )
+        if not rows:
+            raise UnknownEvent(event_id)
+        chain_rows.append(rows[0])
+        if "Action" in rows[0]["labels"]:
+            break
+        current = rows[0]["cause"]
+    chain_rows.reverse()
+    changes = changes_by_event(tx, [row["id"] for row in chain_rows])
+    chain = [
+        CascadeEvent(
+            r["id"], r["type"], r["summary"], r["cause"], changes.get(r["id"], []),
+            chance_from_json(r["chance"]),
+        )
+        for r in chain_rows
+    ]
+    [a] = tx.execute(
+        "MATCH (a:Action {id: $id}) RETURN a.id AS id, a.type AS type, "
+        "a.params_json AS params, a.input_text AS input_text",
+        {"id": chain[0].cause},
+    )
+    action = ActionRecord(a["id"], a["type"], json.loads(a["params"]), a["input_text"])
+    return Explanation(event_id, action, chain, highlight(chain))
+
+
+def changes_by_event(tx: Transaction, event_ids: list[str]) -> dict[str, list[AppliedChange]]:
+    """Rebuild each Event's changes from its AFFECTED links (the mirrored end of a link is skipped)."""
+    rows = tx.execute(
+        "MATCH (e:Event)-[r:AFFECTED]->(n:Entity) WHERE e.id IN $ids AND r.mirror IS NULL "
+        "RETURN e.id AS event, n.uid AS entity, r.kind AS kind, r.property AS property, "
+        "r.before AS before, r.after AS after, r.relationship_id AS rel, r.n AS n ORDER BY event, n",
+        {"ids": event_ids},
+    )
+    out: dict[str, list[AppliedChange]] = {}
+    for r in rows:
+        out.setdefault(r["event"], []).append(
+            AppliedChange(r["kind"], r["entity"], r["property"], r["before"], r["after"], r["rel"])
+        )
+    return out
+
+
+def chance_from_json(raw: str | None) -> list[ChanceOutcome]:
+    return [ChanceOutcome(**c) for c in json.loads(raw)] if raw else []
+
+
+def highlight(events: list[CascadeEvent]) -> list[str]:
+    """Entity uids and relationship ids touched by `events`, in causal order, without repeats."""
+    ids_seen: list[str] = []
+    for event in events:
+        for c in event.changes:
+            if c.kind == "set":
+                ids = [c.entity]
+            elif c.kind == "link":
+                ids = [c.entity, c.relationship_id, c.after]
+            else:
+                ids = [c.entity, c.before]
+            ids_seen.extend(i for i in ids if i is not None and i not in ids_seen)
+    return ids_seen
+
+
+def touched(event: CascadeEvent) -> list[str]:
+    """Entity uids an Event's changes affected, in order of first appearance."""
+    uids: list[str] = []
+    for c in event.changes:
+        ends = [c.entity] if c.kind == "set" else [c.entity, c.after if c.kind == "link" else c.before]
+        uids.extend(u for u in ends if u not in uids)
+    return uids
