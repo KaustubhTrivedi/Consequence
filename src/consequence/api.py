@@ -59,7 +59,7 @@ class SubmitAction(BaseModel):
     params: dict[str, Any] = Field(default_factory=dict)
     input_text: str | None = None
     # Who performs it: the Participant, or a Character's entity uid. The engine checks it first.
-    actor: str = PARTICIPANT
+    actor: str = Field(default=PARTICIPANT, min_length=1, max_length=100)
 
 
 class TranslateRequest(BaseModel):

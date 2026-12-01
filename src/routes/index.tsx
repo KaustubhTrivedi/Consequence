@@ -848,7 +848,6 @@ function ExplanationPanel({
 			<ol className="space-y-3">
 				<li className="border-l-2 border-gray-900 pl-3">
 					<p className="font-medium">
-						{actorName(explanation.action.actor, world)}:{" "}
 						{describeAction(explanation.action, world)}
 					</p>
 					<p className="text-xs text-gray-500">

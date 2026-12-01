@@ -143,3 +143,31 @@ def test_suggestions_never_offer_the_leads_action(game):
     seen |= {s.type for s in engine.suggested_actions(timeline)}
     assert seen
     assert not seen & character_types
+
+
+def test_a_reservation_moved_to_the_suite_keeps_it_and_no_two_parties_share_a_room(game):
+    engine, timeline = game
+
+    moved = engine.submit(timeline, "accept_room_change", {"reservation": "res-204", "room": "room-501"}, actor=LEAD)
+    assert moved.status == "accepted"
+    for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk"):
+        last = engine.submit(timeline, "assign_staff", {"staff": staff, "task": "prepare_room", "target": "room-303"})
+    assert last.ended
+
+    outcomes = {
+        e.changes[0].entity: e.summary for e in last.cascade if e.type == "vip_reservation_resolved"
+    }
+    assert outcomes["res-204"] == "Reservation 204 honoured: Wedding guest checked in to Suite 501"
+    assert "upgraded" not in outcomes["res-202"]
+    stays = [r for r in engine.world_view(timeline).relationships if r.type == "STAYS_IN"]
+    rooms = [r.target for r in stays]
+    assert len(rooms) == len(set(rooms)), f"two parties share a room: {sorted(rooms)}"
+
+
+def test_a_guest_cannot_be_relocated_into_a_room_the_lead_has_taken_for_the_party(game):
+    engine, timeline = game
+    engine.submit(timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"}, actor=LEAD)
+
+    result = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
+
+    assert result.status == "rejected"

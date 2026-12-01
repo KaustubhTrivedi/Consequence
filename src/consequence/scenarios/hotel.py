@@ -712,6 +712,14 @@ def vip_reservations_resolve(world: WorldReader, event: EventSpec) -> list[Event
     rooms = world.entities("Room")
     reservations = world.entities("Reservation")
     suites = [uid for uid, room in rooms.items() if room["suite"] and room["in_service"]]
+    # A room another booked reservation holds is never offered as an upgrade, so a party moved
+    # into the suite keeps it even though earlier reservations resolve first.
+    held = {
+        room: res
+        for res, reservation in reservations.items()
+        if reservation["status"] == "booked"
+        for room in world.related(res, "RESERVED")
+    }
     taken: set[str] = set()
     events = []
     for res, reservation in reservations.items():
@@ -721,13 +729,20 @@ def vip_reservations_resolve(world: WorldReader, event: EventSpec) -> list[Event
         [guest] = world.related(res, "HOLDS", incoming=True)
         who = _name(world, guest)
         occupants = world.related(room, "STAYS_IN", incoming=True)
-        if rooms[room]["in_service"] and not occupants:
+        if rooms[room]["in_service"] and not occupants and room not in taken:
             outcome, placed = "honoured", room
             summary = f"{reservation['name']} honoured: {who} checked in to {rooms[room]['name']}"
         else:
             problem = "out of service" if not rooms[room]["in_service"] else "occupied"
             free_suite = next(
-                (s for s in suites if s not in taken and not world.related(s, "STAYS_IN", incoming=True)), None
+                (
+                    s
+                    for s in suites
+                    if s not in taken
+                    and held.get(s, res) == res
+                    and not world.related(s, "STAYS_IN", incoming=True)
+                ),
+                None,
             )
             if free_suite:
                 outcome, placed = "upgraded", free_suite
