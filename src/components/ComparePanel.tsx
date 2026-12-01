@@ -188,7 +188,7 @@ export function ComparePanel({
 						return (
 							<li key={e.id}>
 								<details className="group">
-									<summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-1 hover:bg-amber-50">
+									<summary className="flex cursor-pointer list-none items-center gap-2 px-2 py-1 hover:bg-amber-50 [&::-webkit-details-marker]:hidden">
 										<span
 											aria-hidden="true"
 											className="text-xs text-gray-400 group-open:rotate-90"
@@ -204,6 +204,10 @@ export function ComparePanel({
 												title={`${o.objective} ${signed(o.delta)}`}
 												className={`shrink-0 rounded px-1 text-xs ${o.delta > 0 ? "bg-green-100 text-green-800" : "bg-red-100 text-red-800"}`}
 											>
+												<span aria-hidden="true">
+													{o.objective.split(" ")[0]}{" "}
+												</span>
+												<span className="sr-only">{o.objective} </span>
 												{signed(o.delta)}
 											</span>
 										))}
@@ -252,6 +256,7 @@ export function ComparePanel({
 				{ranked.length > VISIBLE_ENTITIES && (
 					<button
 						type="button"
+						aria-expanded={showAll}
 						onClick={() => setShowAll(!showAll)}
 						className="mt-1 text-xs text-blue-700 underline"
 					>
@@ -262,8 +267,9 @@ export function ComparePanel({
 				)}
 				{ranked.some((r) => r.objectives.length > 0) && (
 					<p className="mt-1 text-xs text-gray-500">
-						Most Score-relevant first. Badges are the Score change each entity
-						explains.
+						Most Score-relevant first. A badge names an Objective whose change
+						this entity's diverging Events count toward, with that Objective's
+						whole change; badges don't add up to the Score difference.
 					</p>
 				)}
 			</div>

@@ -221,6 +221,10 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				await queryClient.invalidateQueries({
 					queryKey: ["score", timelineId],
 				});
+				// An open comparison against this Timeline is now out of date too.
+				await queryClient.invalidateQueries({
+					queryKey: ["compare", timelineId],
+				});
 				await queryClient.invalidateQueries({ queryKey: ["run"] });
 			}
 			setSelectedEventId(null);
@@ -391,8 +395,17 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							Could not load the other Timeline: {worldB.error.message}
 						</p>
 					)}
+					{compared && scoreB.isPending && (
+						<p className="text-xs text-gray-500">Ranking by Score…</p>
+					)}
+					{compared && scoreB.isError && (
+						<p className="text-xs text-red-600">
+							Couldn't rank the differences by Score: {scoreB.error.message}
+						</p>
+					)}
 					{compared && (
 						<ComparePanel
+							key={compareWith}
 							comparison={compared}
 							scoreA={score.data}
 							scoreB={scoreB.data}
