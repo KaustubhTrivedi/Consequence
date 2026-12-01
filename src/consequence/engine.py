@@ -305,7 +305,7 @@ class Engine:
 
     def decline_conversation(self, conversation_id: str) -> ConversationView:
         """Refuse a ringing call: it closes, declined, and stays recorded. Raises ConversationNotRinging otherwise."""
-        return self._store.run(lambda tx: conversations.decline(tx, conversation_id))
+        return self._store.run(lambda tx: conversations.decline(tx, self._scenario, conversation_id))
 
     def append_exchange(
         self, conversation_id: str, lines: list[TranscriptLine], after: int | None = None
@@ -318,7 +318,7 @@ class Engine:
 
     def close_conversation(self, conversation_id: str, reason: str) -> ConversationView:
         """Close an open Conversation, recording why. Raises ConversationClosed if it already has."""
-        return self._store.run(lambda tx: conversations.close(tx, conversation_id, reason))
+        return self._store.run(lambda tx: conversations.close(tx, self._scenario, conversation_id, reason))
 
     def character_briefing(self, timeline_id: str, character: str) -> str:
         """What the Character knows of the Timeline's world right now, as the Scenario writes it.

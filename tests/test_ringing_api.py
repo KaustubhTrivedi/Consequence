@@ -47,6 +47,7 @@ def test_the_lead_rings_after_turn_1_and_the_call_is_answered(client):
         "status": "ringing",
         "outcome": None,
         "close_reason": None,
+        "recap": None,
         "after_turn": 1,
         "transcript": [],
     }
@@ -74,7 +75,13 @@ def test_a_declined_call_is_recorded_and_the_lead_does_not_ring_again(client):
     declined = client.post(f"{url}/decline")
 
     assert declined.status_code == 200
-    expected = {**ringing, "status": "closed", "outcome": "declined", "close_reason": "declined"}
+    recap = (
+        "Nothing was agreed.\nStill open:\n"
+        "- Reservation 202 is still booked into Room 202 (flooded and out of service).\n"
+        "- Reservation 203 is still booked into Room 203 (flooded and out of service).\n"
+        "- Reservation 204 is still booked into Room 204 (flooded and out of service)."
+    )
+    expected = {**ringing, "status": "closed", "outcome": "declined", "close_reason": "declined", "recap": recap}
     assert declined.json() == expected
     assert client.get(url).json() == expected
     assert client.get(f"/timelines/{timeline}/conversation").json() is None
@@ -87,3 +94,31 @@ def test_a_declined_call_is_recorded_and_the_lead_does_not_ring_again(client):
 def test_answering_or_declining_an_unknown_call_is_404(client):
     assert client.post("/conversations/nope/answer").status_code == 404
     assert client.post("/conversations/nope/decline").status_code == 404
+
+
+def test_closing_a_call_returns_its_recap_and_get_keeps_it(client):
+    timeline, ringing = rung(client)
+    url = f"/conversations/{ringing['id']}"
+    client.post(f"{url}/answer")
+    assert client.get(url).json()["recap"] is None
+    agreed = client.post(
+        f"/timelines/{timeline}/actions",
+        json={
+            "type": "accept_room_change",
+            "params": {"reservation": "res-202", "room": "room-501"},
+            "actor": LEAD,
+            "conversation_id": ringing["id"],
+        },
+    )
+    assert agreed.json()["status"] == "accepted"
+
+    closed = client.post(f"{url}/close")
+
+    assert closed.status_code == 200
+    recap = (
+        "Agreed:\n- Reservation 202 moved to Suite 501.\nStill open:\n"
+        "- Reservation 203 is still booked into Room 203 (flooded and out of service).\n"
+        "- Reservation 204 is still booked into Room 204 (flooded and out of service)."
+    )
+    assert closed.json()["recap"] == recap
+    assert client.get(url).json()["recap"] == recap

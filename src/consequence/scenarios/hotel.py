@@ -7,7 +7,9 @@ from pydantic import BaseModel, Field
 
 from consequence.scenario import (
     CLOCK_ADVANCED,
+    PARTICIPANT,
     ActionType,
+    AgreedAction,
     Character,
     EntitySpec,
     EventSpec,
@@ -1038,21 +1040,53 @@ def lead_briefing(world: WorldReader) -> str:
     return "\n".join(lines)
 
 
-def lead_rings(world: WorldReader) -> str | None:
-    """The lead phones once the first Turn has passed if any booked VIP reservation's room is out of service."""
-    if world.sim_time < CLOCK_STEP_MINUTES:
-        return None
+def _party_rooms_out_of_service(world: WorldReader) -> list[tuple[dict, dict]]:
+    """The booked VIP reservations whose reserved room is out of service, each with that room."""
     rooms = world.entities("Room")
-    out = [
-        f"{rooms[room]['name']} ({reservation['name']})"
+    return [
+        (reservation, rooms[room])
         for uid, reservation in world.entities("Reservation").items()
         if reservation["vip"] and reservation["status"] == "booked"
         for room in world.related(uid, "RESERVED")
         if not rooms[room]["in_service"]
     ]
+
+
+def lead_rings(world: WorldReader) -> str | None:
+    """The lead phones once the first Turn has passed if any booked VIP reservation's room is out of service."""
+    if world.sim_time < CLOCK_STEP_MINUTES:
+        return None
+    out = [f"{room['name']} ({reservation['name']})" for reservation, room in _party_rooms_out_of_service(world)]
     if not out:
         return None
     return "The wedding party's reserved rooms are out of service: " + ", ".join(out)
+
+
+def lead_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
+    """After a call with the lead: the room changes it accepted, what the Participant conceded, and which of the
+    party's reservations still point at a room that is out of service. Refused agreements are not listed."""
+    agreed_lines = []
+    for action in agreed:
+        if action.status != "accepted":
+            continue
+        if action.type == "accept_room_change":
+            reservation = world.entity(action.params["reservation"])["name"]
+            room = world.entity(action.params["room"])["name"]
+            agreed_lines.append(f"- {reservation} moved to {room}.")
+        elif action.actor == PARTICIPANT:
+            agreed_lines.append(f"- You agreed: {action.summary or action.type}.")
+    open_lines = [
+        f"- {reservation['name']} is still booked into {room['name']} ({_room_state(room)})."
+        for reservation, room in _party_rooms_out_of_service(world)
+    ]
+    return "\n".join(
+        [
+            "Agreed:" if agreed_lines else "Nothing was agreed.",
+            *agreed_lines,
+            "Still open:" if open_lines else "Nothing is still open.",
+            *open_lines,
+        ]
+    )
 
 
 HOTEL = Scenario(
@@ -1136,7 +1170,6 @@ HOTEL = Scenario(
         Objective("Reputation", REPUTATION_POINTS, reputation),
     ),
     characters=(
-        # The recap comes in a later ticket.
         Character(
             LEAD,
             "Wedding party lead",
@@ -1144,6 +1177,7 @@ HOTEL = Scenario(
             persona=LEAD_PERSONA,
             briefing=lead_briefing,
             opening_trigger=lead_rings,
+            recap=lead_recap,
         ),
     ),
 )
