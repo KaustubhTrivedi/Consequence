@@ -1,8 +1,12 @@
-// Text Conversations with the Scenario's Characters. Talking takes no Turn and changes nothing in the world:
+// Conversations with the Scenario's Characters. Talking takes no Turn and changes nothing in the world:
 // an agreement appears as a Proposal card, and only confirming it submits an Action.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import {
+	ConversationVoiceControls,
+	useConversationVoice,
+} from "#/components/ConversationVoice";
 import {
 	ApiError,
 	answerConversation,
@@ -109,7 +113,9 @@ export type ConfirmProposal = (
 
 /**
  * The ringing or open call, docked beside the graph: Answer and Decline while it rings, then the
- * Transcript, a typed line, Proposal cards and hang up. Renders nothing between calls.
+ * Transcript, a typed line, Proposal cards and hang up. A call the Character ended stays on screen,
+ * closed, until the Participant dismisses it, so its last reply can be read and heard. Renders nothing
+ * between calls.
  */
 export function ConversationPanel({
 	timelineId,
@@ -122,7 +128,13 @@ export function ConversationPanel({
 }) {
 	const current = useCurrentConversation(timelineId);
 	const characters = useCharacters();
-	const conversation = current.data;
+	// The call the Character just ended, kept until dismissed or another call comes in.
+	const [endedCall, setEndedCall] = useState<Conversation | null>(null);
+	const live = current.data;
+	useEffect(() => {
+		if (live && live.id !== endedCall?.id) setEndedCall(null);
+	}, [live, endedCall]);
+	const conversation = live ?? endedCall;
 	if (!conversation) return null;
 	const character = characters.data?.find(
 		(c) => c.uid === conversation.character,
@@ -144,6 +156,8 @@ export function ConversationPanel({
 			character={character}
 			onConfirm={onConfirm}
 			confirming={confirming}
+			onEnded={setEndedCall}
+			onDismiss={() => setEndedCall(null)}
 		/>
 	);
 }
@@ -224,17 +238,24 @@ function OpenCall({
 	character,
 	onConfirm,
 	confirming,
+	onEnded,
+	onDismiss,
 }: {
 	timelineId: string;
 	conversation: Conversation;
 	character: CharacterSummary | undefined;
 	onConfirm: ConfirmProposal;
 	confirming: boolean;
+	/** The Character ended the call (or it ran out of exchanges): keep it on screen, closed. */
+	onEnded: (closed: Conversation) => void;
+	onDismiss: () => void;
 }) {
+	const closed = conversation.status === "closed";
 	const name = character?.name ?? conversation.character;
 	const [text, setText] = useState("");
 	// The latest unconfirmed agreement. Dismissing it, confirming it or saying something new discards it.
 	const [proposal, setProposal] = useState<ConversationProposal | null>(null);
+	const voice = useConversationVoice(conversation.id);
 	const queryClient = useQueryClient();
 	const refetch = () =>
 		queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) });
@@ -243,8 +264,10 @@ function OpenCall({
 		onMutate: () => setProposal(null),
 		onSuccess: async (result, line) => {
 			// Keep a draft typed while the reply was pending.
-			setText((current) => (current.trim() === line ? "" : current));
+			setText((draft) => (draft.trim() === line ? "" : draft));
 			setProposal(result.proposal);
+			void voice.playReply(result.reply);
+			if (result.ended) onEnded(await fetchConversation(conversation.id));
 			await refetch();
 		},
 		// A 409 means the call closed elsewhere.
@@ -264,9 +287,11 @@ function OpenCall({
 		end.current?.scrollIntoView({ block: "end" });
 	}, [lines, say.isPending, proposal]);
 
-	const send = () => {
-		const line = text.trim();
-		if (line && !say.isPending) say.mutate(line);
+	const send = (input: string) => {
+		const line = input.trim();
+		if (!line || say.isPending || hangUp.isPending) return;
+		voice.cancelRecording();
+		say.mutate(line);
 	};
 
 	return (
@@ -275,16 +300,35 @@ function OpenCall({
 			className="flex w-80 flex-col border-l text-sm"
 		>
 			<div className="flex items-center gap-2 border-b px-4 py-3">
-				<span className="inline-block h-2 w-2 rounded-full bg-green-600" />
-				<span className="font-semibold">On a call with {name}</span>
-				<button
-					type="button"
-					disabled={hangUp.isPending}
-					onClick={() => hangUp.mutate()}
-					className="ml-auto rounded bg-red-600 px-3 py-1 text-white hover:bg-red-700 disabled:opacity-50"
-				>
-					Hang up
-				</button>
+				<span
+					className={`inline-block h-2 w-2 rounded-full ${closed ? "bg-gray-400" : "bg-green-600"}`}
+				/>
+				<span className="font-semibold">
+					{closed
+						? `The call with ${name} has ended`
+						: `On a call with ${name}`}
+				</span>
+				{closed ? (
+					<button
+						type="button"
+						onClick={onDismiss}
+						className="ml-auto rounded border px-3 py-1 hover:bg-gray-100"
+					>
+						Close
+					</button>
+				) : (
+					<button
+						type="button"
+						disabled={hangUp.isPending}
+						onClick={() => {
+							voice.cancelRecording();
+							hangUp.mutate();
+						}}
+						className="ml-auto rounded bg-red-600 px-3 py-1 text-white hover:bg-red-700 disabled:opacity-50"
+					>
+						Hang up
+					</button>
+				)}
 			</div>
 			<ol className="flex-1 space-y-3 overflow-y-auto p-4">
 				{lines === 0 && !say.isPending && (
@@ -333,54 +377,62 @@ function OpenCall({
 				)}
 				<li ref={end} />
 			</ol>
-			<form
-				className="flex flex-col gap-2 border-t p-4"
-				onSubmit={(e) => {
-					e.preventDefault();
-					send();
-				}}
-			>
-				{unavailable && (
-					<p className="text-gray-600">
-						{say.error instanceof ApiError && say.error.detail
-							? say.error.detail
-							: "The Character can't reply right now."}
-					</p>
-				)}
-				{say.isError && !unavailable && (
-					<p className="text-red-600">
-						{say.error instanceof ApiError && say.error.detail
-							? say.error.detail
-							: say.error.message}
-					</p>
-				)}
-				{hangUp.isError && (
-					<p className="text-red-600">
-						Could not hang up: {hangUp.error.message}
-					</p>
-				)}
-				<textarea
-					value={text}
-					onChange={(e) => setText(e.target.value)}
-					onKeyDown={(e) => {
-						if (e.key === "Enter" && !e.shiftKey) {
-							e.preventDefault();
-							send();
-						}
+			{!closed && (
+				<form
+					className="flex flex-col gap-2 border-t p-4"
+					onSubmit={(e) => {
+						e.preventDefault();
+						send(text);
 					}}
-					rows={2}
-					maxLength={MAX_LINE_CHARS}
-					placeholder={`Say something to ${name}`}
-					className="rounded border px-2 py-1"
-				/>
-				<button
-					type="submit"
-					disabled={say.isPending || !text.trim()}
-					className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
 				>
-					{say.isPending ? "Sending…" : "Send"}
-				</button>
-			</form>
+					{unavailable && (
+						<p className="text-gray-600">
+							{say.error instanceof ApiError && say.error.detail
+								? say.error.detail
+								: "The Character can't reply right now."}
+						</p>
+					)}
+					{say.isError && !unavailable && (
+						<p className="text-red-600">
+							{say.error instanceof ApiError && say.error.detail
+								? say.error.detail
+								: say.error.message}
+						</p>
+					)}
+					{hangUp.isError && (
+						<p className="text-red-600">
+							Could not hang up: {hangUp.error.message}
+						</p>
+					)}
+					<ConversationVoiceControls
+						voice={voice}
+						busy={say.isPending || hangUp.isPending}
+						onTranscript={send}
+					/>
+
+					<textarea
+						value={text}
+						onChange={(e) => setText(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" && !e.shiftKey) {
+								e.preventDefault();
+								send(text);
+							}
+						}}
+						rows={2}
+						maxLength={MAX_LINE_CHARS}
+						placeholder={`Say something to ${name}`}
+						className="rounded border px-2 py-1"
+					/>
+					<button
+						type="submit"
+						disabled={say.isPending || !text.trim()}
+						className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
+					>
+						{say.isPending ? "Sending…" : "Send"}
+					</button>
+				</form>
+			)}
 		</aside>
 	);
 }

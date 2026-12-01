@@ -57,6 +57,11 @@ class ProviderUnavailable(Exception):
 
 
 class LLMProvider(Protocol):
+    @property
+    def available(self) -> bool:
+        """Whether the provider is configured."""
+        ...
+
     def complete(self, system: str, user_text: str, tools: list[ToolSpec]) -> ToolCall | TextReply:
         """Ask for at most one tool call. A reply without one comes back as text."""
         ...
@@ -77,9 +82,13 @@ class ClaudeProvider:
         self._converse_max_tokens = converse_max_tokens
         self._client: anthropic.Anthropic | None = None
 
+    @property
+    def available(self) -> bool:
+        return self._client is not None or bool(os.environ.get("ANTHROPIC_API_KEY"))
+
     def _get_client(self) -> anthropic.Anthropic:
         if self._client is None:
-            if not os.environ.get("ANTHROPIC_API_KEY"):
+            if not self.available:
                 raise ProviderUnavailable("ANTHROPIC_API_KEY is not set")
             self._client = anthropic.Anthropic()
         return self._client

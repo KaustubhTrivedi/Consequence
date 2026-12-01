@@ -1,34 +1,6 @@
-import { env } from "#/env";
+import { ApiError, mintSpeechToken } from "#/lib/api";
 
 const sampleRate = 16_000;
-
-export async function speechRequest(
-	path: "/token" | "/synthesize",
-	signal: AbortSignal,
-	text?: string,
-) {
-	const response = await fetch(`${env.VITE_API_URL}/speech${path}`, {
-		method: "POST",
-		signal,
-		...(text === undefined
-			? {}
-			: {
-					headers: { "Content-Type": "application/json" },
-					body: JSON.stringify({ text }),
-				}),
-	});
-	if (!response.ok) {
-		if (response.status === 404)
-			throw new Error("Enable the API with CONSEQUENCE_SPEECH_SPIKE=1.");
-		const body = await response.json().catch(() => null);
-		throw new Error(
-			typeof body?.detail === "string"
-				? body.detail
-				: `Speech request failed (HTTP ${response.status}).`,
-		);
-	}
-	return response;
-}
 
 type AudioChunk = { audio: ArrayBuffer; commit: boolean };
 
@@ -41,6 +13,8 @@ export async function openMicrophone(
 
 	const context = new AudioContext({ sampleRate });
 	let stream: MediaStream | undefined;
+	let take = 0;
+	let activeTake: number | undefined;
 	function close() {
 		for (const track of stream?.getTracks() ?? []) track.stop();
 		void context.close();
@@ -54,25 +28,31 @@ export async function openMicrophone(
 		signal.throwIfAborted();
 		const track = stream.getAudioTracks()[0];
 		track.enabled = false;
-		await context.audioWorklet.addModule("/speech-spike-processor.js");
+		await context.audioWorklet.addModule("/speech-processor.js");
 		signal.throwIfAborted();
-		const processor = new AudioWorkletNode(context, "speech-spike", {
+		const processor = new AudioWorkletNode(context, "speech", {
 			channelCount: 1,
 			channelCountMode: "explicit",
 		});
-		processor.port.onmessage = ({ data }: MessageEvent<AudioChunk>) =>
-			onChunk(data);
+		processor.port.onmessage = ({
+			data,
+		}: MessageEvent<AudioChunk & { take: number }>) => {
+			// A cancelled take's queued audio can arrive after the next take starts.
+			if (data.take === activeTake) onChunk(data);
+		};
 		// The processor leaves its output silent.
 		context.createMediaStreamSource(stream).connect(processor);
 		processor.connect(context.destination);
 		return {
 			start() {
+				activeTake = ++take;
+				processor.port.postMessage({ type: "start", take });
 				track.enabled = true;
-				processor.port.postMessage("start");
 			},
-			stop() {
+			stop(commit: boolean) {
 				track.enabled = false;
-				processor.port.postMessage("stop");
+				if (!commit) activeTake = undefined;
+				processor.port.postMessage({ type: commit ? "commit" : "cancel" });
 			},
 			close,
 		};
@@ -98,6 +78,7 @@ export function connectScribe(callbacks: {
 	);
 
 	function close() {
+		if (abort.signal.aborted) return;
 		abort.abort();
 		window.clearTimeout(timeout);
 		pending.length = 0;
@@ -131,8 +112,7 @@ export function connectScribe(callbacks: {
 
 	async function open() {
 		try {
-			const response = await speechRequest("/token", abort.signal);
-			const { token } = await response.json();
+			const { token } = await mintSpeechToken(abort.signal);
 			if (abort.signal.aborted) return;
 			const url = new URL("wss://api.elevenlabs.io/v1/speech-to-text/realtime");
 			url.search = new URLSearchParams({
@@ -165,20 +145,28 @@ export function connectScribe(callbacks: {
 						pending.length = 0;
 						break;
 					case "partial_transcript":
-						callbacks.partial(message.text ?? "");
-						break;
 					case "committed_transcript":
-						if (commitSent) close();
-						callbacks.committed(message.text ?? "", commitSent);
+						if (typeof message.text !== "string") {
+							fail("Scribe sent an invalid transcript.");
+						} else if (message.message_type === "partial_transcript") {
+							callbacks.partial(message.text);
+						} else {
+							if (commitSent) close();
+							callbacks.committed(message.text, commitSent);
+						}
 						break;
 					case "warning":
 						break;
 					default:
-						fail(`Scribe returned ${message.message_type}.`);
+						fail("Scribe could not transcribe this recording.");
 				}
 			};
 		} catch (error) {
-			fail(error instanceof Error ? error.message : "Could not start Scribe.");
+			fail(
+				error instanceof ApiError && error.status === 503
+					? "The server no longer has speech configured."
+					: "Could not start Scribe.",
+			);
 		}
 	}
 
