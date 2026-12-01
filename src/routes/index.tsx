@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { z } from "zod";
 import { ComparePanel } from "#/components/ComparePanel";
 import {
@@ -156,6 +156,17 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		queryFn: () => fetchWorld(compareWith as string),
 		enabled: compareWith !== null && viewingB,
 	});
+	const scoreB = useQuery({
+		queryKey: ["score", compareWith],
+		queryFn: () => fetchScore(compareWith as string),
+		enabled: compareWith !== null,
+	});
+	// The comparison sits at the top of the side panel, but Compare is clicked further down it.
+	// Bring the top into view so the Score difference shows without scrolling.
+	const asideRef = useRef<HTMLElement>(null);
+	useEffect(() => {
+		if (compareWith) asideRef.current?.scrollTo({ top: 0 });
+	}, [compareWith]);
 	// Switching Timelines starts afresh: nothing selected, no comparison, no diverging Event.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset only when the Timeline changes
 	useEffect(() => {
@@ -348,7 +359,10 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 						})
 					}
 				/>
-				<aside className="w-80 space-y-6 overflow-y-auto border-l p-4 text-sm">
+				<aside
+					ref={asideRef}
+					className="w-80 space-y-6 overflow-y-auto border-l p-4 text-sm"
+				>
 					{compareWith && comparison.isPending && (
 						<p className="text-gray-500">Comparing…</p>
 					)}
@@ -380,6 +394,8 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 					{compared && (
 						<ComparePanel
 							comparison={compared}
+							scoreA={score.data}
+							scoreB={scoreB.data}
 							nameOf={timelineName}
 							entityName={entityName}
 							selectedEventId={divergingEvent?.id ?? null}
