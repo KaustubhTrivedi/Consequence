@@ -160,8 +160,10 @@ def test_unconfirmed_proposals_leave_no_trace(tmp_path):
 
 
 def test_confirming_a_proposal_submits_it_linked_to_the_conversation(tmp_path):
-    with TestClient(create_app(tmp_path / "c.rl", provider=ScriptedChat())) as client:
+    reply = ChatReply("Room 303 works.", ToolCall("accept_room_change", {**ROOM_CHANGE, "paraphrase": "Room 303."}))
+    with TestClient(create_app(tmp_path / "c.rl", provider=ScriptedChat(reply))) as client:
         timeline, conversation = call(client)
+        say(client, conversation, "Room 303?")
 
         result = client.post(
             f"/timelines/{timeline}/actions",
@@ -207,7 +209,8 @@ def test_a_rejection_reason_reaches_the_characters_next_prompt(tmp_path):
     assert messages[1].text == "Room 201 then."
     note, line = messages[2].text.split("\n\n")
     assert note.startswith("[System note]") and "Room 201 is flooded" in note
-    assert "Wedding party lead" in note
+    # The Action reads as words, as the panel shows the note too.
+    assert "The simulation refused accept room change by Wedding party lead" in note
     assert line == "Sorry about that."
 
 

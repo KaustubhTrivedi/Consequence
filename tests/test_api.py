@@ -3,6 +3,7 @@
 from fastapi.testclient import TestClient
 
 from consequence.api import create_app
+from consequence.offers import Offer
 
 
 def test_start_a_run_and_fetch_its_world(tmp_path):
@@ -259,7 +260,10 @@ def test_a_character_submits_with_an_actor_and_history_and_explain_name_it(tmp_p
         assert refused["status"] == "rejected"
         assert (refused["actor"], refused["reasons"]) == ("participant", ["the Participant may not accept_room_change"])
 
-        accepted = client.post(url, json={**change, "actor": "guest-vip-lead"})
+        # A Character acts only on a Proposal offered in a call with it.
+        call = client.post(f"/timelines/{timeline_id}/conversations", json={"character": "guest-vip-lead"}).json()
+        client.app.state.offers.offer(call["id"], timeline_id, Offer(change["type"], change["params"], "guest-vip-lead"))
+        accepted = client.post(url, json={**change, "actor": "guest-vip-lead", "conversation_id": call["id"]})
         assert accepted.status_code == 200
         body = accepted.json()
         assert (body["status"], body["actor"], body["turn"]) == ("accepted", "guest-vip-lead", 1)

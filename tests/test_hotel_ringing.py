@@ -107,7 +107,8 @@ def test_the_lead_does_not_ring_once_the_party_was_resolved_first(store, lead_ac
     engine, timeline = started(store, party_of_one)
     call = engine.open_conversation(timeline, LEAD)
     if lead_accepts:
-        accepted = engine.submit(timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"}, actor=LEAD)
+        accepted = engine.submit(timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"}, actor=LEAD,
+                                 conversation_id=call.id)
     else:
         accepted = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
     assert accepted.status == "accepted"

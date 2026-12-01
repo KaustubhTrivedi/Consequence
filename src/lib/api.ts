@@ -189,7 +189,7 @@ export function fetchSuggestions(
 export function submitAction(
 	timelineId: string,
 	action: Pick<SuggestedAction, "type" | "params">,
-	inputText?: string,
+	inputText?: string | null,
 	actor?: string,
 	conversationId?: string,
 ): Promise<ActionResult> {

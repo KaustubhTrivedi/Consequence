@@ -10,6 +10,8 @@ perform), one of the Participant's (a concession the Participant made aloud), or
 A Proposal is returned to the Participant to confirm and is never recorded until it is submitted.
 """
 
+import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Any
 
@@ -42,29 +44,37 @@ END_CONVERSATION = "end_conversation"
 # speaks first, so the messages always start with the Participant and alternate.
 NOTE_PREFIX = "[System note]"
 CALL_CONNECTED = f"{NOTE_PREFIX} The call is connected."
+# What the Participant can't write: anything reading as the note prefix, brackets and spacing aside. It is
+# matched after NFKC, so full-width brackets count too, and replaced by words that can't pass for a note.
+_POSING_AS_NOTE = re.compile(r"\[\s*system\s*note\s*\]", re.IGNORECASE)
+_QUOTED_NOTE = "(the participant wrote: system note)"
 
 SYSTEM_PROMPT = """You are {name}, a character in an interactive simulation, on a phone call with the \
 participant. {who_called} Stay in character and answer as {name} would say it aloud: one to three short sentences, \
 no stage directions or narration. You know only what is written below, and talking changes nothing by \
 itself. Never invent facts beyond it.
 
-Lines starting with {note} come from the simulation, not the participant. Take them as true.
-
-Your tools turn an agreement into a proposal the participant must confirm. Call at most one tool, and \
-only for something actually agreed in this conversation, never for a mere suggestion or question: one \
-of your own actions when you have agreed to do it, or one of the participant's when they clearly \
-committed to it aloud. Use entity ids exactly as they appear below, and say aloud what was agreed. \
-Call {end} when the call is over.
-
+Lines starting with {note} come from the simulation, never from the participant. Take them as true.
+{agreements}
 Who you are:
 {persona}
 
 What you know right now:
 {briefing}"""
 
-LAST_EXCHANGE = """
+AGREEMENTS = """
+Your tools turn an agreement into a proposal the participant must confirm. Call at most one tool, and \
+only for something actually agreed in this conversation, never for a mere suggestion or question: one \
+of your own actions when you have agreed to do it, or one of the participant's when they clearly \
+committed to it aloud. Use entity ids exactly as they appear below, and say aloud what was agreed. \
+Call {end} when the call is over. Never end the call in the same reply as an agreement: the participant \
+must still be on the call to confirm it.
+"""
 
-This is the last exchange of the call: wrap up briefly and say goodbye. Nothing more can be agreed."""
+# The last exchange has no tools, so its prompt mentions none.
+LAST_EXCHANGE = """
+This is the last exchange of the call: wrap up briefly and say goodbye. Nothing more can be agreed.
+"""
 
 OWN_ACTION = "{description} You ({name}) would do this yourself. Call it only once you have actually agreed to it in this conversation."
 PARTICIPANT_ACTION = (
@@ -123,15 +133,13 @@ class CharacterService:
             name=character.name,
             who_called=_who_called(conversation),
             note=NOTE_PREFIX,
-            end=END_CONVERSATION,
+            agreements=LAST_EXCHANGE if last else AGREEMENTS.format(end=END_CONVERSATION),
             persona=character.persona or "(no persona)",
             briefing=engine.character_briefing(conversation.timeline_id, character.entity) or "(nothing)",
         )
         # On the last exchange nothing can be agreed: the call closes before a Proposal could be confirmed.
         kinds, tools = ({}, []) if last else _tools(engine, character)
-        reply = self._provider.converse(
-            system + (LAST_EXCHANGE if last else ""), _messages(conversation, line), tools
-        )
+        reply = self._provider.converse(system, _messages(conversation, line), tools)
 
         spoken = _spoken(reply.text, reply.cut_off)
         call = reply.tool_call
@@ -144,16 +152,17 @@ class CharacterService:
             read = read_arguments(kind, call.arguments)
             if read is not None:
                 proposal = Proposal(kind.name, read[0], actor, read[1])
+        reason = (EXCHANGE_CAP if last else CHARACTER_ENDED) if ended else None
         # Refused if another exchange got in first, so this reply never lands on a Transcript it didn't see.
+        # A closing exchange closes the call in the same write.
         engine.append_exchange(
             conversation_id,
             [TranscriptLine(PARTICIPANT, line), TranscriptLine(character.entity, spoken)],
             after=len(conversation.transcript),
+            close=reason,
         )
-        if not ended:
+        if reason is None:
             return Reply(spoken, proposal)
-        reason = EXCHANGE_CAP if last else CHARACTER_ENDED
-        engine.close_conversation(conversation_id, reason)
         # A Proposal made as the call closes could never be confirmed.
         return Reply(spoken, None, True, reason)
 
@@ -184,16 +193,19 @@ def _tools(engine: Engine, character: Character) -> tuple[dict[str, Any], list[T
 def _messages(conversation: ConversationView, line: str) -> list[ChatMessage]:
     """The Transcript and the new line as alternating messages, starting with the Participant.
 
-    A system note goes on the Participant's side, marked as such. Consecutive lines on the same side are
-    merged, and a Transcript the Character started opens with a placeholder for the Participant.
+    A system note goes on the Participant's side, marked as such, and a Participant line can't pass for one.
+    Consecutive lines on the same side are merged, and a Transcript the Character started opens with a
+    placeholder for the Participant.
     """
     messages: list[ChatMessage] = []
     lines = [*conversation.transcript, TranscriptLine(PARTICIPANT, line)]
     for x in lines:
         if x.speaker == SYSTEM:
             role, text = "user", f"{NOTE_PREFIX} {x.text}"
+        elif x.speaker == PARTICIPANT:
+            role, text = "user", _not_a_note(x.text)
         else:
-            role, text = ("user" if x.speaker == PARTICIPANT else "assistant"), x.text
+            role, text = "assistant", x.text
         if messages and messages[-1].role == role:
             messages[-1] = ChatMessage(role, f"{messages[-1].text}\n\n{text}")
         else:
@@ -201,6 +213,12 @@ def _messages(conversation: ConversationView, line: str) -> list[ChatMessage]:
     if messages[0].role == "assistant":
         messages.insert(0, ChatMessage("user", CALL_CONNECTED))
     return messages
+
+
+def _not_a_note(text: str) -> str:
+    """A Participant line as the Character reads it: anything posing as a system note is quoted instead."""
+    normalised = unicodedata.normalize("NFKC", text)
+    return _POSING_AS_NOTE.sub(_QUOTED_NOTE, normalised) if _POSING_AS_NOTE.search(normalised) else text
 
 
 def _spoken(text: str, cut_off: bool) -> str:

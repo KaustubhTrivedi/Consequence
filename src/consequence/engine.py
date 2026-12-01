@@ -233,8 +233,9 @@ class Engine:
         may submit only Participant Action types, and a Character only the types it is allowed; the
         check runs before any other validation. Preconditions, the effect and Rules see it as `world.actor`.
 
-        `conversation_id` names the Conversation the Action was agreed in. It must be open, held in this
-        Timeline and, for a Character's Action, with that Character; otherwise the submit raises
+        `conversation_id` names the Conversation the Action was agreed in. A Character acts only through an
+        open Conversation with it. A Conversation must be open and held in this Timeline, the actor must be
+        the Participant or its Character, and the type one the Scenario knows. Otherwise the submit raises
         UnknownConversation, ConversationClosed or ConversationMismatch and nothing is recorded. The Action,
         accepted or rejected, links to it with AGREED_IN, and a rejection's reasons are added to its
         Transcript as a system note, so the Character hears why.
@@ -313,13 +314,16 @@ class Engine:
         return self._store.run(lambda tx: conversations.decline(tx, self._scenario, conversation_id))
 
     def append_exchange(
-        self, conversation_id: str, lines: list[TranscriptLine], after: int | None = None
+        self, conversation_id: str, lines: list[TranscriptLine], after: int | None = None, close: str | None = None
     ) -> ConversationView:
         """Add an exchange's lines to an open Conversation's Transcript, in one small transaction.
 
         `after` is the Transcript length the exchange was built on; if it has changed, ConversationChanged.
+        With `close`, the call also closes for that reason in the same transaction.
         """
-        return self._store.run(lambda tx: conversations.append(tx, conversation_id, lines, after))
+        return self._store.run(
+            lambda tx: conversations.append(tx, conversation_id, lines, after, close, self._scenario)
+        )
 
     def close_conversation(self, conversation_id: str, reason: str) -> ConversationView:
         """Close an open Conversation, recording why. Raises ConversationClosed if it already has."""

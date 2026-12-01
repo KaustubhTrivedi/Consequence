@@ -43,7 +43,11 @@ function clearPlayback(player: Playback) {
 // Scribe commits on its own after about 36 s, so a hold is released before then.
 const MAX_HOLD_MS = 30_000;
 
-export function useConversationVoice(conversationId: string) {
+/**
+ * Push-to-talk and reply playback for one call. Once `live` is false (the call has closed) the microphone
+ * closes, but a reply still loading or playing carries on, so a goodbye can be heard or replayed.
+ */
+export function useConversationVoice(conversationId: string, live: boolean) {
 	const queryClient = useQueryClient();
 	const holdTimer = useRef<number | undefined>(undefined);
 	const capabilities = useQuery({
@@ -81,6 +85,17 @@ export function useConversationVoice(conversationId: string) {
 			clearPlayback(player);
 		};
 	}, []);
+
+	// The call closed (the Character ended it, it ran out of exchanges, or the Timeline ended): the
+	// microphone closes. Playback is left alone.
+	useEffect(() => {
+		if (live) return;
+		window.clearTimeout(holdTimer.current);
+		closeMicrophone(capture.current);
+		setPartial("");
+		setNote("");
+		setPhase("off");
+	}, [live]);
 
 	async function enableMicrophone() {
 		const mic = capture.current;
@@ -348,7 +363,25 @@ export function ConversationVoiceControls({
 				<p className="break-words text-gray-600">{voice.partial}</p>
 			)}
 			{voice.note && <output>{voice.note}</output>}
-			{voice.audioNote && <output>{voice.audioNote}</output>}
+		</div>
+	);
+}
+
+/**
+ * The Character's spoken reply, with its Play control and any playback note. Render it outside anything
+ * that unmounts when the call closes, so the last reply (often a goodbye) stays playable, and a reply
+ * whose autoplay was blocked still shows Play.
+ */
+export function ConversationReplyAudio({
+	voice,
+}: {
+	voice: ReturnType<typeof useConversationVoice>;
+}) {
+	return (
+		<>
+			{voice.audioNote && (
+				<output className="px-4 pb-2">{voice.audioNote}</output>
+			)}
 			{/* biome-ignore lint/a11y/useMediaCaption: the reply is shown in the Transcript above. */}
 			<audio
 				ref={voice.audio}
@@ -357,7 +390,7 @@ export function ConversationVoiceControls({
 					voice.phase === "holding" ||
 					voice.phase === "committing"
 				}
-				className="w-full"
+				className="w-full px-4 pb-2"
 				controls
 				aria-label="Character reply"
 				onPlay={() => {
@@ -368,6 +401,6 @@ export function ConversationVoiceControls({
 				onEnded={() => voice.setPlaying(false)}
 				onError={() => voice.setPlaying(false)}
 			/>
-		</div>
+		</>
 	);
 }
