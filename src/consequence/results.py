@@ -390,6 +390,8 @@ class ConversationView:
     # Timeline ended while it rang. None while it rings.
     outcome: str | None
     close_reason: str | None
+    # Plain text on what was agreed and what is still open, fixed when the call closed. None while it is going.
+    recap: str | None
     # The number of Turns the Timeline had taken when the Conversation opened.
     after_turn: int
     transcript: list[TranscriptLine]

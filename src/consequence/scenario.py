@@ -174,6 +174,21 @@ class Objective:
 
 
 @dataclass(frozen=True)
+class AgreedAction:
+    """An Action agreed in a Conversation, as a Character's `recap` sees it: accepted or refused."""
+
+    type: str
+    params: dict[str, Any]
+    # "participant" or a Character's entity uid.
+    actor: str
+    status: Literal["accepted", "rejected"]
+    # Why it was refused. Empty when accepted.
+    reasons: list[str]
+    # What it did: the summary of the first Event it caused. None when refused.
+    summary: str | None = None
+
+
+@dataclass(frozen=True)
 class Character:
     """A persona, played by an LLM, who speaks for one world entity (`entity`, its uid).
 
@@ -191,7 +206,8 @@ class Character:
     # Why the Character rings the Participant now, or None. None: it never rings first.
     opening_trigger: Callable[[WorldReader], str | None] | None = None
     # The plain-text recap shown after a Conversation closes. None: the engine's default.
-    recap: Callable[..., str] | None = None
+    # Receives the world as it stands when the call closes and the call's agreed Actions, in order.
+    recap: Callable[[WorldReader, list[AgreedAction]], str] | None = None
 
 
 def _no_suggestions(world: WorldReader) -> list[SuggestedAction]:

@@ -64,6 +64,7 @@ def test_open_say_close(tmp_path):
             "status": "open",
             "outcome": "answered",
             "close_reason": None,
+            "recap": None,
             "after_turn": 0,
             "transcript": [],
         }

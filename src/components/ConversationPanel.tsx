@@ -113,7 +113,7 @@ export type ConfirmProposal = (
 
 /**
  * The ringing or open call, docked beside the graph: Answer and Decline while it rings, then the
- * Transcript, a typed line, Proposal cards and hang up. A call the Character ended stays on screen,
+ * Transcript, a typed line, Proposal cards and hang up. A call that closed (hung up, Character ended, exchange cap) stays on screen with its recap,
  * closed, until the Participant dismisses it, so its last reply can be read and heard. Renders nothing
  * between calls.
  */
@@ -246,7 +246,7 @@ function OpenCall({
 	character: CharacterSummary | undefined;
 	onConfirm: ConfirmProposal;
 	confirming: boolean;
-	/** The Character ended the call (or it ran out of exchanges): keep it on screen, closed. */
+	/** The call closed (hung up, Character ended, or out of exchanges): keep it on screen with its recap. */
 	onEnded: (closed: Conversation) => void;
 	onDismiss: () => void;
 }) {
@@ -277,6 +277,8 @@ function OpenCall({
 	});
 	const hangUp = useMutation({
 		mutationFn: () => closeConversation(conversation.id),
+		// Keep the closed call on screen with its recap until it is dismissed.
+		onSuccess: onEnded,
 		onSettled: refetch,
 	});
 	const unavailable = say.error instanceof ApiError && say.error.status === 503;
@@ -359,7 +361,7 @@ function OpenCall({
 						<li className="text-gray-500">{name} is replying…</li>
 					</>
 				)}
-				{proposal && !say.isPending && (
+				{proposal && !closed && !say.isPending && (
 					<li>
 						<ProposalCard
 							proposal={proposal}
@@ -377,6 +379,14 @@ function OpenCall({
 				)}
 				<li ref={end} />
 			</ol>
+			{closed && conversation.recap && (
+				<section aria-label="Call recap" className="border-t p-4">
+					<p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
+						Recap
+					</p>
+					<p className="mt-1 whitespace-pre-line">{conversation.recap}</p>
+				</section>
+			)}
 			{!closed && (
 				<form
 					className="flex flex-col gap-2 border-t p-4"

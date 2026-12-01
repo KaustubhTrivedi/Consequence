@@ -449,6 +449,8 @@ export interface Conversation {
 	/** "answered", "declined", or "missed" (the Timeline ended while it rang). Null while ringing. */
 	outcome: string | null;
 	close_reason: string | null;
+	/** Plain text on what was agreed and what is still open, fixed when the call closed. Null while it is going. */
+	recap: string | null;
 	/** Turns the Timeline had taken when the Conversation opened. */
 	after_turn: number;
 	transcript: TranscriptLine[];
