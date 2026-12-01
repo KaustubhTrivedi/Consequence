@@ -156,3 +156,13 @@ def test_set_merges_a_map_parameter_into_a_node(conn):
     assert list(conn.execute("MATCH (c:C) RETURN properties(c) AS p")) == [
         {"p": {"id": "c", "status": "closed", "close_reason": "hung up", "transcript_json": "[]"}}
     ]
+
+
+def test_in_a_list_parameter_filters_on_a_property(conn):
+    # A Timeline's call in progress: status IN ['ringing', 'open'].
+    for i, status in enumerate(("ringing", "open", "closed")):
+        conn.execute("CREATE (:C {id: $id, status: $s})", {"id": f"c{i}", "s": status})
+    rows = list(conn.execute(
+        "MATCH (c:C) WHERE c.status IN $going RETURN c.id AS id ORDER BY id", {"going": ["ringing", "open"]}
+    ))
+    assert rows == [{"id": "c0"}, {"id": "c1"}]

@@ -16,7 +16,7 @@ from consequence.results import (
     UnknownEvent,
 )
 from consequence.scenario import PARTICIPANT
-from consequence.timelines import lineage
+from consequence.timelines import after_turn_windows, lineage
 
 
 def read_history(tx: Transaction, timeline_id: str) -> History:
@@ -26,6 +26,7 @@ def read_history(tx: Transaction, timeline_id: str) -> History:
     """
     turns: list[TurnRecord] = []
     rejected_after_turn: dict[int, list[RejectedRecord]] = {}
+    attempts = {t: (first, last) for t, first, last in after_turn_windows(tx, timeline_id, include_fork_turn=False)}
     for t, lo, hi in lineage(tx, timeline_id):
         last = 10**9 if hi is None else hi
         params = {"t": t, "lo": lo, "hi": last}
@@ -54,12 +55,13 @@ def read_history(tx: Transaction, timeline_id: str) -> History:
             )
         # Attempts made before Turn lo up to those before the segment's last Turn belong to it;
         # later ones happened after the fork, in the parent only.
+        first, last_attempt = attempts[t]
         rejected = tx.execute(
             "MATCH (a:Action {status: 'rejected'})-[r:ATTEMPTED_IN]->(:Timeline {id: $t}) "
-            "WHERE r.after_turn >= $lo - 1 AND r.after_turn < $hi "
+            "WHERE r.after_turn >= $first AND r.after_turn <= $last "
             f"RETURN {ACTION_FIELDS}, a.reasons_json AS reasons, r.after_turn AS after, a.seq AS seq "
             "ORDER BY after, seq",
-            params,
+            {"t": t, "first": first, "last": last_attempt},
         )
         for row in rejected:
             rejected_after_turn.setdefault(row["after"], []).append(rejected_record(row))
