@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
-    from consequence.engine import History
+    from consequence.results import History
 
 
 @dataclass(frozen=True)

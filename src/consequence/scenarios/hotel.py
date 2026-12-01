@@ -25,7 +25,7 @@ from consequence.scenario import (
 )
 
 if TYPE_CHECKING:
-    from consequence.engine import History
+    from consequence.results import History
 
 # A relocated guest loses this much satisfaction, less whatever compensation credit they hold.
 RELOCATION_SATISFACTION_COST = 10

@@ -7,7 +7,6 @@ from typing import Any
 
 from consequence.conversations import link_agreed
 from consequence.graph_store import Transaction
-from consequence.history import highlight
 from consequence.results import (
     Accepted,
     AppliedChange,
@@ -15,6 +14,7 @@ from consequence.results import (
     CascadeLimitExceeded,
     ChanceOutcome,
     Rejected,
+    highlight,
 )
 from consequence.scenario import EventSpec, Link, SetProperty, Unlink
 from consequence.schema import ENGINE_PROPS, check_relationship_type

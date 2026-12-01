@@ -12,9 +12,9 @@ from consequence.graph_store import Transaction
 from consequence.history import read_history
 from consequence.recorder import TurnRecorder
 from consequence.results import Accepted, ChanceOutcome, TimelineEnded, UnknownTimeline
-from consequence.scenario import CHANCE_RESOLVED, CLOCK_ADVANCED, EventSpec, Scenario
+from consequence.scenario import CHANCE_RESOLVED, CLOCK_ADVANCED, EventSpec, Scenario, SuggestedAction
 from consequence.scoring import evaluate, store_score
-from consequence.timelines import turn_count
+from consequence.timelines import timeline_status, turn_count
 from consequence.world import TimelineReader
 
 
@@ -137,3 +137,14 @@ def turn_rng(seed: int, turn_number: int) -> random.Random:
     """
     digest = hashlib.sha256(f"{seed}:{turn_number}".encode()).digest()
     return random.Random(int.from_bytes(digest[:8], "big"))
+
+
+def suggested_actions(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[SuggestedAction]:
+    """The Scenario's one-click Actions for the Timeline's current world; none once it has ended."""
+    status = timeline_status(tx, timeline_id, scenario.clock_step)
+    if status.status == "ended":
+        return []
+    suggestions = scenario.suggested_actions(TimelineReader(tx, timeline_id, status.sim_time))
+    # Suggested Actions are the Participant's one-click Actions; a Character's are never offered.
+    character_only = actors.character_types(scenario)
+    return [s for s in suggestions if s.type not in character_only]

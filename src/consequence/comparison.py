@@ -1,7 +1,6 @@
 """Comparing two Timelines of a Run: the Score difference, then the graph difference that explains it."""
 
 from consequence.graph_store import Transaction
-from consequence.history import highlight, touched
 from consequence.results import (
     Comparison,
     DivergingEvent,
@@ -15,6 +14,8 @@ from consequence.results import (
     ScoreDifference,
     UnknownTimeline,
     WorldView,
+    highlight,
+    touched,
 )
 from consequence.timelines import shared_turn
 
