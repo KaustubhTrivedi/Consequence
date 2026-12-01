@@ -306,3 +306,30 @@ def test_the_leads_room_change_agreed_in_a_call_is_honoured_at_t_plus_60(tmp_pat
         )
         assert resolved["summary"] == "Reservation 202 honoured: Wedding party lead checked in to Room 303"
         assert agreed_in(client, conversation) == [(confirmed["action_id"], "accepted", LEAD)]
+
+
+def test_the_character_is_told_who_placed_the_call(tmp_path):
+    provider = ScriptedChat()
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+        say(client, conversation)
+        client.post(f"/conversations/{conversation}/close")
+
+        # The lead rings after Turn 1 because the party's rooms are flooded.
+        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        client.post(f"/timelines/{timeline}/actions",
+                    json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}})
+        ringing = client.get(f"/timelines/{timeline}/conversation").json()
+        assert ringing["status"] == "ringing"
+        # A ringing call takes no lines and no agreements until it is answered.
+        assert client.post(f"/conversations/{ringing['id']}/say", json={"text": "Hello?"}).status_code == 409
+        body = {"type": "accept_room_change", "params": ROOM_CHANGE, "actor": LEAD, "conversation_id": ringing["id"]}
+        assert client.post(f"/timelines/{timeline}/actions", json=body).status_code == 409
+        client.post(f"/conversations/{ringing['id']}/answer")
+        say(client, ringing["id"])
+
+    participant_opened, scenario_opened = provider.calls[0][0], provider.calls[1][0]
+    assert "The participant called you." in participant_opened
+    assert "You placed this call" not in participant_opened
+    assert f"You placed this call because: {ringing['opening_reason']}" in scenario_opened
+    assert "The participant called you." not in scenario_opened

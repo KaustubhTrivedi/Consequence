@@ -5,10 +5,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
 	ApiError,
+	answerConversation,
 	type CharacterSummary,
 	type Conversation,
 	type ConversationProposal,
 	closeConversation,
+	declineConversation,
 	fetchCharacters,
 	fetchConversation,
 	fetchCurrentConversation,
@@ -39,7 +41,7 @@ export function useCurrentConversation(timelineId: string) {
 	});
 }
 
-/** One "Call" button per Character. Disabled while a call is open or once the Timeline has ended. */
+/** One "Call" button per Character. Disabled while a call is open or ringing, or once the Timeline has ended. */
 export function CallControls({
 	timelineId,
 	ended,
@@ -76,9 +78,11 @@ export function CallControls({
 					title={
 						ended
 							? "This Timeline has ended"
-							: current.data
-								? "A call is already open"
-								: undefined
+							: current.data?.status === "ringing"
+								? "A call is ringing"
+								: current.data
+									? "A call is already open"
+									: undefined
 					}
 					onClick={() => open.mutate(c.uid)}
 					className="rounded border px-2 py-1 hover:bg-gray-100 disabled:opacity-50"
@@ -104,8 +108,8 @@ export type ConfirmProposal = (
 ) => void;
 
 /**
- * The open call, docked beside the graph: Transcript, a typed line, Proposal cards and hang up.
- * Renders nothing between calls.
+ * The ringing or open call, docked beside the graph: Answer and Decline while it rings, then the
+ * Transcript, a typed line, Proposal cards and hang up. Renders nothing between calls.
  */
 export function ConversationPanel({
 	timelineId,
@@ -123,6 +127,15 @@ export function ConversationPanel({
 	const character = characters.data?.find(
 		(c) => c.uid === conversation.character,
 	);
+	if (conversation.status === "ringing")
+		return (
+			<IncomingCall
+				key={conversation.id}
+				timelineId={timelineId}
+				conversation={conversation}
+				character={character}
+			/>
+		);
 	return (
 		<OpenCall
 			key={conversation.id}
@@ -132,6 +145,76 @@ export function ConversationPanel({
 			onConfirm={onConfirm}
 			confirming={confirming}
 		/>
+	);
+}
+
+function IncomingCall({
+	timelineId,
+	conversation,
+	character,
+}: {
+	timelineId: string;
+	conversation: Conversation;
+	character: CharacterSummary | undefined;
+}) {
+	const name = character?.name ?? conversation.character;
+	const queryClient = useQueryClient();
+	const pickUp = useMutation({
+		mutationFn: (answer: boolean) =>
+			answer
+				? answerConversation(conversation.id)
+				: declineConversation(conversation.id),
+		onSuccess: (updated) =>
+			// Answered: the panel becomes the open call. Declined: it closes and the panel goes away.
+			queryClient.setQueryData(
+				conversationKey(timelineId),
+				updated.status === "closed" ? null : updated,
+			),
+		// A 409 means the call stopped ringing elsewhere.
+		onError: () =>
+			queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) }),
+	});
+	return (
+		<aside
+			aria-label={`Incoming call from ${name}`}
+			className="flex w-80 flex-col gap-3 border-l p-4 text-sm"
+		>
+			<div className="flex items-center gap-2">
+				<span className="inline-block h-2 w-2 animate-pulse rounded-full bg-amber-500" />
+				<span className="font-semibold">{name} is calling</span>
+			</div>
+			{conversation.opening_reason && (
+				<p className="text-gray-600">{conversation.opening_reason}</p>
+			)}
+			<div className="flex gap-2">
+				<button
+					type="button"
+					disabled={pickUp.isPending}
+					onClick={() => pickUp.mutate(true)}
+					className="rounded bg-green-600 px-3 py-1 text-white hover:bg-green-700 disabled:opacity-50"
+				>
+					Answer
+				</button>
+				<button
+					type="button"
+					disabled={pickUp.isPending}
+					onClick={() => pickUp.mutate(false)}
+					className="rounded bg-red-600 px-3 py-1 text-white hover:bg-red-700 disabled:opacity-50"
+				>
+					Decline
+				</button>
+			</div>
+			<p className="text-gray-500">
+				Talking takes no game time. A declined call is recorded.
+			</p>
+			{pickUp.isError && (
+				<p className="text-red-600">
+					{pickUp.error instanceof ApiError && pickUp.error.detail
+						? pickUp.error.detail
+						: pickUp.error.message}
+				</p>
+			)}
+		</aside>
 	);
 }
 

@@ -104,6 +104,29 @@ def lineage(tx: Transaction, timeline_id: str) -> list[tuple[str, int, int | Non
     return [*inherited, (timeline_id, at + 1, None)]
 
 
+# No Timeline takes this many Turns: the open end of a Timeline's own window.
+_NO_END = 10**9
+
+
+def after_turn_windows(tx: Transaction, timeline_id: str, *, include_fork_turn: bool) -> list[tuple[str, int, int]]:
+    """Where to find history recorded between Turns, which carries the Turn count it came after on its link
+    to its Timeline (Rejected Actions' ATTEMPTED_IN, Conversations' HELD_IN): each Timeline in this one's
+    lineage, oldest first, with the inclusive range of `after_turn` this Timeline inherits from it.
+
+    What an ancestor recorded after the fork Turn happened in the ancestor only. What it recorded at the
+    fork Turn itself is inherited when `include_fork_turn` is set: Conversations are (ADR-0004), Rejected
+    Actions are not.
+    """
+    windows = []
+    for t, lo, hi in lineage(tx, timeline_id):
+        if hi is None:
+            last = _NO_END
+        else:
+            last = hi if include_fork_turn else hi - 1
+        windows.append((t, lo - 1, last))
+    return windows
+
+
 def shared_turn(tx: Transaction, a: str, b: str) -> int:
     """The last Turn both Timelines have in common: Turns owned by a Timeline in both lineages."""
 

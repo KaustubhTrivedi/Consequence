@@ -21,7 +21,7 @@ from consequence import (
     turn,
     world,
 )
-from consequence.conversations import CHARACTER_ENDED, EXCHANGE_CAP, HUNG_UP, SYSTEM
+from consequence.conversations import CHARACTER_ENDED, DECLINED, EXCHANGE_CAP, HUNG_UP, SYSTEM, TIMELINE_ENDED
 from consequence.graph_store import GraphStore, Transaction
 from consequence.history import explain_event, read_history
 from consequence.results import (
@@ -36,6 +36,7 @@ from consequence.results import (
     ConversationChanged,
     ConversationClosed,
     ConversationMismatch,
+    ConversationNotRinging,
     ConversationOpen,
     ConversationView,
     DivergingEvent,
@@ -73,10 +74,12 @@ from consequence.schema import ensure_schema
 
 __all__ = [
     "CHARACTER_ENDED",
+    "DECLINED",
     "DEFAULT_CASCADE_LIMIT",
     "EXCHANGE_CAP",
     "HUNG_UP",
     "SYSTEM",
+    "TIMELINE_ENDED",
     "Accepted",
     "ActionRecord",
     "AppliedChange",
@@ -88,6 +91,7 @@ __all__ = [
     "ConversationChanged",
     "ConversationClosed",
     "ConversationMismatch",
+    "ConversationNotRinging",
     "ConversationOpen",
     "ConversationView",
     "DivergingEvent",
@@ -147,7 +151,9 @@ class Engine:
             world.create_world(tx, timeline_id, initial.entities, initial.relationships)
             return RunStarted(run_id, timeline_id)
 
-        return self._store.run(create)
+        started = self._store.run(create)
+        self._update_calls(started.timeline_id)
+        return started
 
     def world_view(self, timeline_id: str) -> WorldView:
         return self._store.run(lambda tx: world.read_world(tx, timeline_id))
@@ -164,9 +170,12 @@ class Engine:
         """Branch `timeline_id` as it stood after Turn `at_turn` (0 is the initial world).
 
         The Branch gets a copy of the world at that point (ADR-0003) and shares the history up to it.
-        The parent is untouched.
+        The parent is untouched. The Branch inherits the parent's Conversations up to the fork Turn as
+        history; then, as at any Turn 0, a Character's opening trigger may ring in the Branch.
         """
-        return self._store.run(lambda tx: branching.fork(tx, timeline_id, at_turn))
+        branch = self._store.run(lambda tx: branching.fork(tx, timeline_id, at_turn))
+        self._update_calls(branch.timeline_id)
+        return branch
 
     def suggested_actions(self, timeline_id: str) -> list[SuggestedAction]:
         def read(tx: Transaction) -> list[SuggestedAction]:
@@ -248,9 +257,12 @@ class Engine:
         Each accepted Turn advances the clock: the engine appends a clock Event to the Cascade,
         which time-based Rules react to. Afterwards the End Condition and the turn cap are checked,
         and a Timeline that has ended raises TimelineEnded for every later submit.
+
+        Once an accepted Turn has committed, the Timeline's calls follow it in their own small
+        transaction: an ended Timeline closes its call, otherwise a Character's opening trigger may ring.
         """
         try:
-            return self._store.run(
+            accepted = self._store.run(
                 lambda tx: turn.run_turn(
                     tx, self._scenario, self._cascade_limit, timeline_id, action_type, params, input_text, actor,
                     conversation_id,
@@ -259,25 +271,32 @@ class Engine:
         except turn.Refused as refused:
             # The attempt has rolled back; recording it is a separate write.
             recorded_params, reasons = refused.params or params, refused.reasons
-        character = actors.character_entity(self._scenario, actor)
+            character = actors.character_entity(self._scenario, actor)
 
-        def record(tx: Transaction) -> Rejected:
-            rejected = recorder.record_rejection(
-                tx, timeline_id, action_type, recorded_params, input_text, reasons, actor, character, conversation_id
-            )
-            if conversation_id is not None:
-                conversations.note_refusal(tx, self._scenario, conversation_id, action_type, actor, reasons)
-            return rejected
+            def record(tx: Transaction) -> Rejected:
+                rejected = recorder.record_rejection(
+                    tx, timeline_id, action_type, recorded_params, input_text, reasons, actor, character,
+                    conversation_id,
+                )
+                if conversation_id is not None:
+                    conversations.note_refusal(tx, self._scenario, conversation_id, action_type, actor, reasons)
+                return rejected
 
-        return self._store.run(record)
+            return self._store.run(record)
+        self._update_calls(timeline_id)
+        return accepted
 
     # Conversations (ADR-0004). Each operation is its own small transaction outside any Turn: talking
     # takes no Turn and never changes world state.
 
+    def _update_calls(self, timeline_id: str) -> None:
+        self._store.run(lambda tx: conversations.update_calls(tx, self._scenario, timeline_id))
+
     def open_conversation(self, timeline_id: str, character: str) -> ConversationView:
         """The Participant opens a Conversation with the Character speaking for entity `character`.
 
-        Raises UnknownCharacter, TimelineEnded, or ConversationOpen if the Timeline already has one open.
+        Raises UnknownCharacter, TimelineEnded, or ConversationOpen if the Timeline already has one
+        open or ringing.
         """
         return self._store.run(lambda tx: conversations.open_conversation(tx, self._scenario, timeline_id, character))
 
@@ -285,8 +304,20 @@ class Engine:
         return self._store.run(lambda tx: conversations.read(tx, conversation_id))
 
     def current_conversation(self, timeline_id: str) -> ConversationView | None:
-        """The Timeline's open Conversation, or None."""
+        """The Timeline's own open or ringing Conversation, or None. A Branch's inherited calls are never current."""
         return self._store.run(lambda tx: conversations.current(tx, timeline_id))
+
+    def conversations(self, timeline_id: str) -> list[ConversationView]:
+        """The Timeline's Conversations, oldest first, including those a Branch inherits up to its fork Turn."""
+        return self._store.run(lambda tx: conversations.in_lineage(tx, timeline_id))
+
+    def answer_conversation(self, conversation_id: str) -> ConversationView:
+        """Pick up a ringing call: it opens, answered. Raises ConversationNotRinging otherwise."""
+        return self._store.run(lambda tx: conversations.answer(tx, conversation_id))
+
+    def decline_conversation(self, conversation_id: str) -> ConversationView:
+        """Refuse a ringing call: it closes, declined, and stays recorded. Raises ConversationNotRinging otherwise."""
+        return self._store.run(lambda tx: conversations.decline(tx, conversation_id))
 
     def append_exchange(
         self, conversation_id: str, lines: list[TranscriptLine], after: int | None = None

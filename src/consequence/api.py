@@ -23,6 +23,7 @@ from consequence.engine import (
     ConversationChanged,
     ConversationClosed,
     ConversationMismatch,
+    ConversationNotRinging,
     ConversationOpen,
     ConversationView,
     Engine,
@@ -273,7 +274,7 @@ def create_app(
 
     @app.get("/timelines/{timeline_id}/conversation")
     def current_conversation(timeline_id: str, request: Request) -> ConversationView | None:
-        """The Timeline's open Conversation, or null."""
+        """The Timeline's open or ringing Conversation, or null. Refetch it after every Turn: a Character may ring."""
         try:
             return engine(request).current_conversation(timeline_id)
         except UnknownTimeline as err:
@@ -285,6 +286,26 @@ def create_app(
             return engine(request).conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+
+    @app.post("/conversations/{conversation_id}/answer")
+    def answer_conversation(conversation_id: str, request: Request) -> ConversationView:
+        """The Participant picks up a ringing call."""
+        try:
+            return engine(request).answer_conversation(conversation_id)
+        except UnknownConversation as err:
+            raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+        except ConversationNotRinging as err:
+            raise HTTPException(409, str(err)) from err
+
+    @app.post("/conversations/{conversation_id}/decline")
+    def decline_conversation(conversation_id: str, request: Request) -> ConversationView:
+        """The Participant refuses a ringing call. The declined call stays recorded."""
+        try:
+            return engine(request).decline_conversation(conversation_id)
+        except UnknownConversation as err:
+            raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+        except ConversationNotRinging as err:
+            raise HTTPException(409, str(err)) from err
 
     @app.post("/conversations/{conversation_id}/say")
     def say(conversation_id: str, body: SayRequest, request: Request) -> SayResult:

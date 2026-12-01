@@ -408,9 +408,13 @@ export interface Conversation {
 	timeline_id: string;
 	/** The Character's entity uid. */
 	character: string;
+	/** "participant", or "scenario" when a Character rang. */
 	opened_by: string;
+	/** Why the Character rang. Null for a call the Participant placed. */
 	opening_reason: string | null;
-	status: "open" | "closed";
+	/** A call the Scenario rings stays "ringing" until it is answered (open) or declined (closed). */
+	status: "ringing" | "open" | "closed";
+	/** "answered", "declined", or "missed" (the Timeline ended while it rang). Null while ringing. */
 	outcome: string | null;
 	close_reason: string | null;
 	/** Turns the Timeline had taken when the Conversation opened. */
@@ -447,7 +451,7 @@ export function fetchConversation(
 	return request(`/conversations/${encodeURIComponent(conversationId)}`);
 }
 
-/** The Timeline's open Conversation, or null. */
+/** The Timeline's open or ringing Conversation, or null. Refetch after every Turn: a Character may ring. */
 export function fetchCurrentConversation(
 	timelineId: string,
 ): Promise<Conversation | null> {
@@ -473,6 +477,28 @@ export function sayToCharacter(
 		method: "POST",
 		body: JSON.stringify({ text }),
 	});
+}
+
+/** Pick up a ringing call. */
+export function answerConversation(
+	conversationId: string,
+): Promise<Conversation> {
+	return request(
+		`/conversations/${encodeURIComponent(conversationId)}/answer`,
+		{
+			method: "POST",
+		},
+	);
+}
+
+/** Refuse a ringing call. The declined call stays recorded. */
+export function declineConversation(
+	conversationId: string,
+): Promise<Conversation> {
+	return request(
+		`/conversations/${encodeURIComponent(conversationId)}/decline`,
+		{ method: "POST" },
+	);
 }
 
 /** Hang up. */

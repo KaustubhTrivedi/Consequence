@@ -31,6 +31,10 @@ from consequence.translator import action_tool, read_arguments
 MAX_LINE_CHARS = 1000
 # Exchanges per Conversation. The last one asks the Character to wrap up, and the call then closes.
 MAX_EXCHANGES = 20
+# Who placed the call, as the Character is told it.
+PARTICIPANT_CALLED = "The participant called you."
+CHARACTER_CALLED = "You placed this call."
+CHARACTER_CALLED_BECAUSE = "You placed this call because: {reason}"
 # What the transcript records when the model says nothing aloud, and what ends a reply cut short.
 SILENCE = "…"
 END_CONVERSATION = "end_conversation"
@@ -40,7 +44,7 @@ NOTE_PREFIX = "[System note]"
 CALL_CONNECTED = f"{NOTE_PREFIX} The call is connected."
 
 SYSTEM_PROMPT = """You are {name}, a character in an interactive simulation, on a phone call with the \
-participant. Stay in character and answer as {name} would say it aloud: one to three short sentences, \
+participant. {who_called} Stay in character and answer as {name} would say it aloud: one to three short sentences, \
 no stage directions or narration. You know only what is written below, and talking changes nothing by \
 itself. Never invent facts beyond it.
 
@@ -117,6 +121,7 @@ class CharacterService:
         character = conversations.character(engine.scenario, conversation.character)
         system = SYSTEM_PROMPT.format(
             name=character.name,
+            who_called=_who_called(conversation),
             note=NOTE_PREFIX,
             end=END_CONVERSATION,
             persona=character.persona or "(no persona)",
@@ -151,6 +156,13 @@ class CharacterService:
         engine.close_conversation(conversation_id, reason)
         # A Proposal made as the call closes could never be confirmed.
         return Reply(spoken, None, True, reason)
+
+
+def _who_called(conversation: ConversationView) -> str:
+    if conversation.opened_by == PARTICIPANT:
+        return PARTICIPANT_CALLED
+    reason = (conversation.opening_reason or "").strip()
+    return CHARACTER_CALLED_BECAUSE.format(reason=reason) if reason else CHARACTER_CALLED
 
 
 def _tools(engine: Engine, character: Character) -> tuple[dict[str, Any], list[ToolSpec]]:

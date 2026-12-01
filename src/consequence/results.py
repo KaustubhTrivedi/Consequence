@@ -41,15 +41,19 @@ class UnknownConversation(LookupError):
 
 
 class ConversationOpen(RuntimeError):
-    """The Timeline already has an open Conversation; at most one is open at a time."""
+    """The Timeline already has an open or ringing Conversation; at most one is open or ringing at a time."""
 
     def __init__(self, timeline_id: str, conversation_id: str) -> None:
-        super().__init__(f"timeline {timeline_id} already has open conversation {conversation_id}")
+        super().__init__(f"timeline {timeline_id} already has conversation {conversation_id} open or ringing")
         self.conversation_id = conversation_id
 
 
 class ConversationClosed(RuntimeError):
-    """The Conversation has closed, so it takes no more lines and cannot close again."""
+    """The Conversation isn't open: it has closed, or it is still ringing. It takes no lines and cannot close."""
+
+
+class ConversationNotRinging(RuntimeError):
+    """Only a ringing Conversation can be answered or declined."""
 
 
 class ConversationChanged(RuntimeError):
@@ -376,11 +380,14 @@ class ConversationView:
     timeline_id: str
     # The Character's entity uid.
     character: str
-    # Who opened it: "participant", or the Scenario through a trigger (later).
+    # Who opened it: "participant", or "scenario" through a Character's opening trigger.
     opened_by: str
+    # Why the Scenario rang. None for a call the Participant placed.
     opening_reason: str | None
-    status: Literal["open", "closed"]
-    # "answered" once the call connects.
+    # A Scenario-opened call rings until it is answered (open) or declined (closed).
+    status: Literal["ringing", "open", "closed"]
+    # "answered" once the call connects, "declined" if the Participant refused it, "missed" if the
+    # Timeline ended while it rang. None while it rings.
     outcome: str | None
     close_reason: str | None
     # The number of Turns the Timeline had taken when the Conversation opened.

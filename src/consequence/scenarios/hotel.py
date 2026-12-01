@@ -992,7 +992,7 @@ def suggest(world: WorldReader) -> list[SuggestedAction]:
 LEAD = "guest-vip-lead"
 LEAD_PERSONA = (
     "You lead a wedding party of three VIP guests due to check in at The Linden Hotel within the hour, "
-    "and the hotel has you on the phone about a problem with your rooms. You are stressed but reasonable. "
+    "and you are on the phone with The Linden Hotel about a problem with your rooms. You are stressed but reasonable. "
     "Keeping the party together matters most to you. You will accept rooms on floor 3 or the suite. "
     "You are furious at any hint of the party being bumped to another hotel or split up."
 )
@@ -1036,6 +1036,23 @@ def lead_briefing(world: WorldReader) -> str:
         f"- {rooms[r]['name']} on floor {rooms[r]['floor']}{', a suite' if rooms[r]['suite'] else ''}" for r in free
     ] or ["- none"]
     return "\n".join(lines)
+
+
+def lead_rings(world: WorldReader) -> str | None:
+    """The lead phones once the first Turn has passed if any booked VIP reservation's room is out of service."""
+    if world.sim_time < CLOCK_STEP_MINUTES:
+        return None
+    rooms = world.entities("Room")
+    out = [
+        f"{rooms[room]['name']} ({reservation['name']})"
+        for uid, reservation in world.entities("Reservation").items()
+        if reservation["vip"] and reservation["status"] == "booked"
+        for room in world.related(uid, "RESERVED")
+        if not rooms[room]["in_service"]
+    ]
+    if not out:
+        return None
+    return "The wedding party's reserved rooms are out of service: " + ", ".join(out)
 
 
 HOTEL = Scenario(
@@ -1119,13 +1136,14 @@ HOTEL = Scenario(
         Objective("Reputation", REPUTATION_POINTS, reputation),
     ),
     characters=(
-        # The opening trigger and recap come in later tickets.
+        # The recap comes in a later ticket.
         Character(
             LEAD,
             "Wedding party lead",
             ("accept_room_change",),
             persona=LEAD_PERSONA,
             briefing=lead_briefing,
+            opening_trigger=lead_rings,
         ),
     ),
 )

@@ -158,6 +158,16 @@ def test_set_merges_a_map_parameter_into_a_node(conn):
     ]
 
 
+def test_in_a_list_parameter_filters_on_a_property(conn):
+    # A Timeline's call in progress: status IN ['ringing', 'open'].
+    for i, status in enumerate(("ringing", "open", "closed")):
+        conn.execute("CREATE (:C {id: $id, status: $s})", {"id": f"c{i}", "s": status})
+    rows = list(conn.execute(
+        "MATCH (c:C) WHERE c.status IN $going RETURN c.id AS id ORDER BY id", {"going": ["ringing", "open"]}
+    ))
+    assert rows == [{"id": "c0"}, {"id": "c1"}]
+
+
 def test_actions_linked_to_a_node_in_a_later_transaction_are_found_by_a_list_of_ids(conn):
     # AGREED_IN: an Action links to its Conversation, and history() looks the links up for many Actions at once.
     conn.execute("CREATE (:C {id: 'c'}), (:A {id: 'a1'}), (:A {id: 'a2'}), (:A {id: 'a3'})")
