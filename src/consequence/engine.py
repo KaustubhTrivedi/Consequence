@@ -178,19 +178,7 @@ class Engine:
         return branch
 
     def suggested_actions(self, timeline_id: str) -> list[SuggestedAction]:
-        def read(tx: Transaction) -> list[SuggestedAction]:
-            rows = tx.execute("MATCH (t:Timeline {id: $t}) RETURN t.status AS status", {"t": timeline_id})
-            if not rows:
-                raise UnknownTimeline(timeline_id)
-            if rows[0]["status"] == "ended":
-                return []
-            now = timelines.turn_count(tx, timeline_id) * self._scenario.clock_step
-            suggestions = self._scenario.suggested_actions(world.TimelineReader(tx, timeline_id, now))
-            # Suggested Actions are the Participant's one-click Actions; a Character's are never offered.
-            character_only = actors.character_types(self._scenario)
-            return [s for s in suggestions if s.type not in character_only]
-
-        return self._store.run(read)
+        return self._store.run(lambda tx: turn.suggested_actions(tx, self._scenario, timeline_id))
 
     def history(self, timeline_id: str) -> History:
         """Every Turn in order with its Action and Cascade, and the Rejected Actions between them.

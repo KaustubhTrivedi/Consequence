@@ -15,6 +15,7 @@ from consequence.results import (
     RejectedRecord,
     TurnRecord,
     UnknownEvent,
+    highlight,
 )
 from consequence.scenario import PARTICIPANT
 from consequence.timelines import after_turn_windows, lineage
@@ -181,27 +182,3 @@ def changes_by_event(tx: Transaction, event_ids: list[str]) -> dict[str, list[Ap
 
 def chance_from_json(raw: str | None) -> list[ChanceOutcome]:
     return [ChanceOutcome(**c) for c in json.loads(raw)] if raw else []
-
-
-def highlight(events: list[CascadeEvent]) -> list[str]:
-    """Entity uids and relationship ids touched by `events`, in causal order, without repeats."""
-    ids_seen: list[str] = []
-    for event in events:
-        for c in event.changes:
-            if c.kind == "set":
-                ids = [c.entity]
-            elif c.kind == "link":
-                ids = [c.entity, c.relationship_id, c.after]
-            else:
-                ids = [c.entity, c.before]
-            ids_seen.extend(i for i in ids if i is not None and i not in ids_seen)
-    return ids_seen
-
-
-def touched(event: CascadeEvent) -> list[str]:
-    """Entity uids an Event's changes affected, in order of first appearance."""
-    uids: list[str] = []
-    for c in event.changes:
-        ends = [c.entity] if c.kind == "set" else [c.entity, c.after if c.kind == "link" else c.before]
-        uids.extend(u for u in ends if u not in uids)
-    return uids

@@ -1,8 +1,8 @@
 """Scoring a Timeline against the Scenario's Objectives, and storing the Score once the Timeline ends."""
 
 from consequence.graph_store import Transaction
-from consequence.history import highlight, read_history
-from consequence.results import CascadeEvent, History, Score, ScoreLine, UnknownTimeline
+from consequence.history import read_history
+from consequence.results import CascadeEvent, History, Score, ScoreLine, UnknownTimeline, highlight
 from consequence.scenario import Scenario
 from consequence.timelines import turn_count
 from consequence.world import TimelineReader
