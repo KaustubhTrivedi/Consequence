@@ -28,7 +28,7 @@ def read_history(tx: Transaction, timeline_id: str) -> History:
     """
     turns: list[TurnRecord] = []
     rejected_after_turn: dict[int, list[RejectedRecord]] = {}
-    attempts = {t: (first, last) for t, first, last in after_turn_windows(tx, timeline_id, include_fork_turn=False)}
+    attempts = {t: (first, last) for t, first, last in after_turn_windows(tx, timeline_id)}
     for t, lo, hi in lineage(tx, timeline_id):
         last = 10**9 if hi is None else hi
         params = {"t": t, "lo": lo, "hi": last}

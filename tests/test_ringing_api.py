@@ -91,6 +91,21 @@ def test_a_declined_call_is_recorded_and_the_lead_does_not_ring_again(client):
     assert client.get(f"/timelines/{timeline}/conversation").json() is None
 
 
+def test_a_call_left_ringing_on_an_ended_timeline_cannot_be_answered_or_declined(client):
+    timeline, ringing = rung(client)
+    # An ended Timeline that kept a ringing call, as a store from before calls closed inside the ending Turn could.
+    client.app.state.engine._store.run(
+        lambda tx: tx.execute("MATCH (t:Timeline {id: $t}) SET t.status = 'ended'", {"t": timeline})
+    )
+    url = f"/conversations/{ringing['id']}"
+
+    for verb in ("answer", "decline"):
+        refused = client.post(f"{url}/{verb}")
+        assert refused.status_code == 409
+        assert "has ended" in refused.json()["detail"]
+    assert client.get(url).json()["status"] == "ringing"
+
+
 def test_answering_or_declining_an_unknown_call_is_404(client):
     assert client.post("/conversations/nope/answer").status_code == 404
     assert client.post("/conversations/nope/decline").status_code == 404
