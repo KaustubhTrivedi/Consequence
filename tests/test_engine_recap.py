@@ -109,9 +109,9 @@ def test_the_fallback_recap_lists_accepted_and_refused_actions_in_the_order_they
     closed = engine.close_conversation(call.id, "hung up")
 
     assert closed.recap == (
-        "Accepted: poke by Keeper\n"
+        "Accepted: poke by Keeper (poked a)\n"
         "Refused: poke by Keeper: keeper does not look after b\n"
-        "Accepted: bump by the Participant"
+        "Accepted: bump by the Participant (bumped b)"
     )
 
 
@@ -122,7 +122,7 @@ def test_actions_outside_the_call_are_not_in_its_recap(game):
     engine.submit(timeline, "bump", {"counter": "b"})
     engine.submit(timeline, "poke", {"counter": "a"}, actor="keeper", conversation_id=call.id)
 
-    assert engine.close_conversation(call.id, "hung up").recap == "Accepted: poke by Keeper"
+    assert engine.close_conversation(call.id, "hung up").recap == "Accepted: poke by Keeper (poked a)"
 
 
 def test_a_scenario_recap_is_used_and_reads_the_agreed_actions_and_the_world(store):
@@ -200,4 +200,20 @@ def test_a_call_closed_by_the_end_of_the_timeline_gets_a_recap(store):
 
     ended = engine.conversation(call.id)
     assert ended.close_reason == "Timeline ended"
-    assert ended.recap == "Accepted: bump by the Participant"
+    assert ended.recap == "Accepted: bump by the Participant (bumped a)"
+
+
+def test_a_scenario_recap_that_raises_falls_back_to_the_default_so_closing_never_fails(store):
+    def broken(world, agreed):
+        raise RuntimeError("recap bug")
+
+    scenario = replace(KEEPERS, characters=(Character("keeper", "Keeper", ("poke",), recap=broken),))
+    engine = Engine(store, scenario)
+    timeline = engine.start_run(seed=1).timeline_id
+    call = engine.open_conversation(timeline, "keeper")
+    engine.submit(timeline, "poke", {"counter": "a"}, actor="keeper", conversation_id=call.id)
+
+    closed = engine.close_conversation(call.id, "hung up")
+
+    assert (closed.status, closed.recap) == ("closed", "Accepted: poke by Keeper (poked a)")
+    assert engine.conversation(call.id).recap == closed.recap

@@ -10,16 +10,17 @@ and at Turn 0 (Run start and Branch creation), each Character's opening trigger 
 A ringing call is answered (open) or declined (closed). At most one call is open or ringing per Timeline,
 and a trigger rings at most once per Character per Timeline, counting the calls a Branch inherits.
 
-A Branch forked at Turn N inherits its ancestors' Conversations as they stood at the fork, which comes right
-after Turn N's Action and Cascade and before anything between Turns: the calls that opened before Turn N
-(`after_turn < N`, the window Rejected Actions use), each clipped to its status, outcome and Transcript at the
-fork. Every change to a call carries the Turn count it came after, like HELD_IN: each Transcript line in its
-JSON object, and the answer and close as `answered_after_turn` and `closed_after_turn`. A call closed as
-part of a Turn (the Timeline ending) counts as that Turn's, so it carries the count before it. Calls and
-lines recorded before these stamps existed read as stamped at open. The Actions agreed in an inherited call
-that the Branch sees are those in its own history, and a call still going at the fork has no recap there. Inherited calls are the parent's history, never the
-Branch's current call, even one that was ringing or open at the fork. The Branch may place its own, and a
-call that rang after Turn N is not inherited, so the Branch's triggers can ring it again at creation.
+A Branch forked at Turn N inherits its ancestors' Conversations as they stood at the fork, which comes
+right after Turn N's Action and Cascade and before anything between Turns: the calls that opened before
+Turn N (`after_turn < N`, the window Rejected Actions use), each clipped to its status, outcome and
+Transcript at the fork. Every change to a call carries the Turn count it came after, like HELD_IN: each
+Transcript line in its JSON object, and the answer and close as `answered_after_turn` and
+`closed_after_turn`. A call closed as part of a Turn (the Timeline ending) counts as that Turn's, so it
+carries the count before it. Calls and lines recorded before these stamps existed read as stamped at open.
+The Actions agreed in an inherited call that the Branch sees are those in its own history, and a call
+still going at the fork has no recap there. Inherited calls are the parent's history, never the Branch's
+current call, even one that was ringing or open at the fork. The Branch may place its own, and a call
+that rang after Turn N is not inherited, so the Branch's triggers can ring it again at creation.
 """
 
 import json
@@ -325,8 +326,7 @@ def close(tx: Transaction, scenario: Scenario, conversation_id: str, reason: str
 
 def _close(tx: Transaction, scenario: Scenario, conversation: ConversationView, props: dict[str, Any]) -> None:
     """Close a call by any route, fixing its recap as the call ends: what was agreed, and what is still open then."""
-    _set(tx, conversation.id, props)
-    _set(tx, conversation.id, {"recap": _recap(tx, scenario, conversation)})
+    _set(tx, conversation.id, {**props, "recap": _recap(tx, scenario, conversation)})
 
 
 def _recap(tx: Transaction, scenario: Scenario, conversation: ConversationView) -> str:
@@ -336,7 +336,10 @@ def _recap(tx: Transaction, scenario: Scenario, conversation: ConversationView) 
     if spec.recap is None:
         return default_recap(spec, agreed)
     world = TimelineReader(tx, conversation.timeline_id, turn_count(tx, conversation.timeline_id) * scenario.clock_step)
-    return spec.recap(world, agreed)
+    try:
+        return spec.recap(world, agreed)
+    except Exception:  # a Scenario's recap bug must never stop a call closing
+        return default_recap(spec, agreed)
 
 
 def agreed_actions(tx: Transaction, conversation: ConversationView) -> list[AgreedAction]:
@@ -357,14 +360,18 @@ def agreed_actions(tx: Transaction, conversation: ConversationView) -> list[Agre
 
 
 def default_recap(spec: Character, agreed: list[AgreedAction]) -> str:
-    """The engine's recap for a Character whose Scenario writes none: each agreed Action's outcome, no domain words."""
+    """The engine's recap for a Character whose Scenario writes none.
+
+    Each agreed Action's outcome, with the Action's own summary when it has one. No domain words.
+    """
     if not agreed:
         return "Nothing was agreed."
     lines = []
     for action in agreed:
         who = "the Participant" if action.actor == PARTICIPANT else spec.name if action.actor == spec.entity else action.actor
         if action.status == "accepted":
-            lines.append(f"Accepted: {action.type} by {who}")
+            outcome = f" ({action.summary})" if action.summary else ""
+            lines.append(f"Accepted: {action.type} by {who}{outcome}")
         else:
             lines.append(f"Refused: {action.type} by {who}: {'; '.join(action.reasons)}")
     return "\n".join(lines)
