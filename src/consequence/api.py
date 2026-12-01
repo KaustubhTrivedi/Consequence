@@ -36,7 +36,7 @@ from consequence.engine import (
 )
 from consequence.graph_store import GraphStore
 from consequence.llm import ClaudeProvider, LLMProvider, ProviderUnavailable
-from consequence.scenario import SuggestedAction
+from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
 from consequence.translator import Proposal, Translator
 
@@ -58,6 +58,8 @@ class SubmitAction(BaseModel):
     type: str
     params: dict[str, Any] = Field(default_factory=dict)
     input_text: str | None = None
+    # Who performs it: the Participant, or a Character's entity uid. The engine checks it first.
+    actor: str = PARTICIPANT
 
 
 class TranslateRequest(BaseModel):
@@ -160,7 +162,7 @@ def create_app(
     @app.post("/timelines/{timeline_id}/actions")
     def submit(timeline_id: str, body: SubmitAction, request: Request) -> Accepted | Rejected:
         try:
-            return engine(request).submit(timeline_id, body.type, body.params, body.input_text)
+            return engine(request).submit(timeline_id, body.type, body.params, body.input_text, body.actor)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except TimelineEnded as err:

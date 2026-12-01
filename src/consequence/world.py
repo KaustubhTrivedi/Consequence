@@ -8,7 +8,7 @@ import relate
 
 from consequence.graph_store import Transaction
 from consequence.results import ChanceOutcome, EntityView, RelationshipView, UnknownTimeline, WorldView
-from consequence.scenario import EntitySpec, EventSpec, RelationshipSpec
+from consequence.scenario import PARTICIPANT, EntitySpec, EventSpec, RelationshipSpec
 from consequence.schema import check_entity_label, check_identifier, check_relationship_type, public_props
 
 
@@ -72,11 +72,18 @@ class TimelineReader:
     """WorldReader over one Timeline, inside the current transaction."""
 
     def __init__(
-        self, tx: Transaction, timeline_id: str, sim_time: int = 0, rng: random.Random | None = None
+        self,
+        tx: Transaction,
+        timeline_id: str,
+        sim_time: int = 0,
+        rng: random.Random | None = None,
+        actor: str = PARTICIPANT,
     ) -> None:
         self._tx = tx
         self._t = timeline_id
         self.sim_time = sim_time
+        # The Turn's actor; the Participant outside a Turn.
+        self.actor = actor
         self._rng = rng
         self._chances: list[ChanceOutcome] = []
         self._drawing = False

@@ -22,6 +22,7 @@ import {
 	fetchWorld,
 	forkTimeline,
 	type History,
+	PARTICIPANT,
 	type Rejected,
 	type RejectedRecord,
 	type RunView,
@@ -37,11 +38,13 @@ import {
 	type WorldView,
 } from "#/lib/api";
 import {
+	actorName,
 	describeAction,
 	describeChance,
 	describeChange,
 	HOTEL_BANDS,
 	HOTEL_LEGEND,
+	performedBy,
 	toGraph,
 } from "#/showcase/hotel";
 
@@ -206,10 +209,6 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		compareWith && comparison.data?.b === compareWith ? comparison.data : null;
 	// The graph shows the other side of the comparison while B is toggled on.
 	const shownWorld = compared && viewingB ? worldB.data : world.data;
-	const graph = useMemo(
-		() => (shownWorld ? toGraph(shownWorld) : null),
-		[shownWorld],
-	);
 	const selected = shownWorld?.entities.find((e) => e.id === selectedId);
 	// Selecting a node adds to the Cascade highlight instead of replacing it.
 	// A selected Event's causal chain takes over from the latest Cascade.
@@ -221,6 +220,31 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 	const scoreLine = score.data?.lines.find(
 		(l) => l.objective === selectedObjective,
 	);
+	// The Action behind the highlighted causal chain or latest Cascade. A Character's Action is
+	// drawn with its PERFORMED_BY edge to the Character.
+	const shownAction =
+		scoreLine || divergingEvent || compared
+			? null
+			: (chosen?.action ??
+				(cascade
+					? history.data?.turns.find((t) => t.action.id === cascade.action_id)
+							?.action
+					: null) ??
+				null);
+	const performer = useMemo(
+		() => (shownWorld ? performedBy(shownAction, shownWorld) : null),
+		[shownAction, shownWorld],
+	);
+	const graph = useMemo(() => {
+		if (!shownWorld) return null;
+		const base = toGraph(shownWorld);
+		return performer
+			? {
+					nodes: [...base.nodes, performer.node],
+					edges: [...base.edges, performer.edge],
+				}
+			: base;
+	}, [shownWorld, performer]);
 	const highlighted = useMemo(() => {
 		// A diverging Event may come from the other Timeline, so keep only ids this graph has.
 		const known = new Set([
@@ -234,8 +258,14 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 			(viewingB ? compared?.highlight_b : compared?.highlight_a) ??
 			cascade?.highlight ??
 			[];
-		return selectedId && !ids.includes(selectedId) ? [...ids, selectedId] : ids;
+		const withPerformer = performer
+			? [performer.node.id, performer.edge.id, ...ids]
+			: ids;
+		return selectedId && !withPerformer.includes(selectedId)
+			? [...withPerformer, selectedId]
+			: withPerformer;
 	}, [
+		performer,
 		scoreLine,
 		chosen,
 		divergingEvent,
@@ -653,7 +683,11 @@ function RejectedAttempts({
 		<>
 			{attempts.map((r) => (
 				<li key={r.id} className="border-l-2 border-red-300 pl-3 text-red-800">
-					<p>Rejected: {describeAction(r, world)}</p>
+					<p>
+						Rejected
+						{r.actor !== PARTICIPANT && ` (${actorName(r.actor, world)})`}:{" "}
+						{describeAction(r, world)}
+					</p>
 					<p className="text-xs">{r.reasons.join("; ")}</p>
 				</li>
 			))}
@@ -696,7 +730,10 @@ function HistoryPanel({
 						<RejectedAttempts attempts={turn.rejected_before} world={world} />
 						<li className="border-l-2 border-gray-300 pl-3">
 							<p className="font-medium">
-								Turn {turn.number}: {describeAction(turn.action, world)}
+								Turn {turn.number}
+								{turn.action.actor !== PARTICIPANT &&
+									` (${actorName(turn.action.actor, world)})`}
+								: {describeAction(turn.action, world)}
 							</p>
 							<ul className="mt-1 space-y-1">
 								{turn.cascade.map((event) => (
@@ -811,7 +848,13 @@ function ExplanationPanel({
 			<ol className="space-y-3">
 				<li className="border-l-2 border-gray-900 pl-3">
 					<p className="font-medium">
-						You: {describeAction(explanation.action, world)}
+						{actorName(explanation.action.actor, world)}:{" "}
+						{describeAction(explanation.action, world)}
+					</p>
+					<p className="text-xs text-gray-500">
+						{explanation.action.actor === PARTICIPANT
+							? "Your action"
+							: `Performed by ${actorName(explanation.action.actor, world)}`}
 					</p>
 					{explanation.action.input_text && (
 						<p className="text-xs text-gray-500">
@@ -883,7 +926,9 @@ function CascadePanel({
 							<ChanceNote event={event} />
 							<p className="text-xs text-gray-500">
 								{causeStep < 0
-									? "caused by your action"
+									? cascade.actor === PARTICIPANT
+										? "caused by your action"
+										: `caused by ${actorName(cascade.actor, world)}'s action`
 									: `because of step ${causeStep + 1}`}
 							</p>
 							<ul className="text-gray-600">

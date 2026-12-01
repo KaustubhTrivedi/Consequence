@@ -1,4 +1,9 @@
-import type { Comparison, DivergingEvent, TimelineNode } from "#/lib/api";
+import {
+	type Comparison,
+	type DivergingEvent,
+	PARTICIPANT,
+	type TimelineNode,
+} from "#/lib/api";
 
 const signed = (n: number) => (n > 0 ? `+${n}` : String(n));
 const tone = (n: number) =>
@@ -124,7 +129,10 @@ export function ComparePanel({
 										className={`w-full rounded px-2 py-1 text-left hover:bg-amber-50 ${event.id === selectedEventId ? "bg-amber-100" : ""}`}
 									>
 										<span className="text-xs text-gray-500">
-											Turn {event.turn}:{" "}
+											Turn {event.turn}
+											{event.actor !== PARTICIPANT &&
+												` (${entityName(event.actor)})`}
+											:{" "}
 										</span>
 										{event.summary}
 									</button>

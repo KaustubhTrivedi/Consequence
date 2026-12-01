@@ -56,7 +56,9 @@ def test_a_tool_call_becomes_a_proposal_with_validated_params(game):
     system, user_text, tools = provider.calls[0]
     assert user_text == "move the Lees"
     assert "guest-lee" in system and "room-303" in system
-    assert {t.name for t in tools} == {a.name for a in HOTEL.action_types}
+    # The Participant's own Action types only: a Character's are never offered.
+    assert {t.name for t in tools} == {a.name for a in HOTEL.action_types if a.performer == "participant"}
+    assert "accept_room_change" not in {t.name for t in tools}
     relocate = next(t for t in tools if t.name == "relocate_guest")
     assert relocate.description == "Move a guest into a different room."
     assert set(relocate.input_schema["properties"]) == {"guest", "room", "paraphrase"}
@@ -74,6 +76,11 @@ def test_schema_invalid_arguments_are_caught(game):
     assert isinstance(translate(game, bad)[0], CannotMap)
     missing = ToolCall("relocate_guest", {"guest": "guest-lee", "paraphrase": "x"})
     assert isinstance(translate(game, missing)[0], CannotMap)
+
+
+def test_a_character_action_type_is_never_proposed_to_the_participant(game):
+    reply = ToolCall("accept_room_change", {"reservation": "res-202", "room": "room-303", "paraphrase": "x"})
+    assert isinstance(translate(game, reply)[0], CannotMap)
 
 
 def test_unknown_tool_name_is_caught(game):

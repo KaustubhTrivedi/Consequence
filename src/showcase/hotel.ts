@@ -3,13 +3,14 @@
 
 import type { BandSpec } from "#/components/graph/layout";
 import type { WorldEdge, WorldNode } from "#/components/graph/WorldGraph";
-import type {
-	ActionRecord,
-	AppliedChange,
-	ChanceOutcome,
-	EntityView,
-	PropValue,
-	WorldView,
+import {
+	type ActionRecord,
+	type AppliedChange,
+	type ChanceOutcome,
+	type EntityView,
+	PARTICIPANT,
+	type PropValue,
+	type WorldView,
 } from "#/lib/api";
 
 export const HOTEL_BANDS: BandSpec[] = [
@@ -21,11 +22,14 @@ export const HOTEL_BANDS: BandSpec[] = [
 	{ band: "floor-2", row: 5 },
 	{ band: "Guest", row: 6 },
 	{ band: "Reservation", row: 7 },
+	// A Character's Action, drawn only while its Cascade or causal chain is highlighted.
+	{ band: "Action", row: 8 },
 ];
 
 const COLORS = {
 	flooded: "#3b82f6",
 	vip: "#f59e0b",
+	characterAction: "#10b981",
 };
 
 function bandOf(entity: EntityView): string {
@@ -59,9 +63,44 @@ export function toGraph(world: WorldView): {
 	};
 }
 
+/**
+ * The Action node and PERFORMED_BY edge to draw for a Character's Action, mirroring the graph's
+ * `(:Action)-[:PERFORMED_BY]->(character)`. The world view holds only entities, so this is added
+ * while the Action's Cascade or causal chain is shown. Null for the Participant's Actions, which
+ * have no PERFORMED_BY, or when the Character's entity is not in this graph.
+ */
+export function performedBy(
+	action: Pick<ActionRecord, "id" | "type" | "params" | "actor"> | null,
+	world: WorldView,
+): { node: WorldNode; edge: WorldEdge } | null {
+	if (!action || action.actor === PARTICIPANT) return null;
+	if (!world.entities.some((e) => e.id === action.actor)) return null;
+	return {
+		node: {
+			id: action.id,
+			band: "Action",
+			label: describeAction(action, world),
+			fill: COLORS.characterAction,
+		},
+		edge: {
+			id: `${action.id}:PERFORMED_BY`,
+			source: action.id,
+			target: action.actor,
+			label: "PERFORMED_BY",
+		},
+	};
+}
+
+/** "You" for the Participant, otherwise the Character's entity name. */
+export function actorName(actor: string, world: WorldView): string {
+	if (actor === PARTICIPANT) return "You";
+	return entityName(actor, world) ?? actor;
+}
+
 export const HOTEL_LEGEND = [
 	{ label: "Flooded room", color: COLORS.flooded },
 	{ label: "VIP wedding party", color: COLORS.vip },
+	{ label: "Character's action", color: COLORS.characterAction },
 ];
 
 /** The name of the entity with this id, or undefined when the value is not an entity id. */
@@ -98,6 +137,9 @@ export function describeAction(
 ): string {
 	if (action.type === "relocate_guest") {
 		return `Move ${entityName(action.params.guest, world) ?? action.params.guest} to ${entityName(action.params.room, world) ?? action.params.room}`;
+	}
+	if (action.type === "accept_room_change") {
+		return `Accept ${entityName(action.params.room, world) ?? action.params.room} for ${entityName(action.params.reservation, world) ?? action.params.reservation}`;
 	}
 	// Parameters that name an entity show its name; the rest (a kind, an amount) show as they are.
 	const entities: string[] = [];
