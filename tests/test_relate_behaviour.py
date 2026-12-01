@@ -58,6 +58,14 @@ def test_list_of_primitives_property(conn):
     assert list(conn.execute("MATCH (a:A) RETURN a.tags AS t")) == [{"t": ["x", "y"]}]
 
 
+def test_a_missing_property_reads_as_null_also_after_remove(conn):
+    # Actions recorded before they had an actor read back with actor null.
+    conn.execute("CREATE (:A {id: 1, actor: 'x'}), (:A {id: 2})")
+    conn.execute("MATCH (a:A {id: 1}) REMOVE a.actor")
+    rows = list(conn.execute("MATCH (a:A) RETURN a.id AS id, a.actor AS actor, properties(a) AS p ORDER BY id"))
+    assert rows == [{"id": 1, "actor": None, "p": {"id": 1}}, {"id": 2, "actor": None, "p": {"id": 2}}]
+
+
 def test_nested_map_property_is_rejected(conn):
     with pytest.raises(relate.DataError):
         conn.execute("CREATE (:A {m: $m})", {"m": {"k": 1}})

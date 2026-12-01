@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import BaseModel
 
@@ -91,6 +91,9 @@ class WorldReader(Protocol):
     # Simulated time, in minutes since the Timeline began: the time before the Turn's clock
     # advances, and the new time once the engine has advanced it.
     sim_time: int
+    # Who performs the Turn's Action: PARTICIPANT or a Character's entity uid. Rules see the actor
+    # of the Action that started the Turn. Outside a Turn (suggestions, Objectives) it is PARTICIPANT.
+    actor: str
 
     def entity(self, uid: str) -> dict[str, Any] | None: ...
 
@@ -116,6 +119,12 @@ def _no_preconditions(world: WorldReader, params: Any) -> list[str]:
     return []
 
 
+# The actor of every Action the Participant submits. Characters act under their entity uid.
+PARTICIPANT = "participant"
+
+Performer = Literal["participant", "character"]
+
+
 @dataclass(frozen=True)
 class ActionType:
     """A kind of Action. `params` doubles as the schema the LLM sees as a tool."""
@@ -126,6 +135,8 @@ class ActionType:
     effect: Callable[[WorldReader, Any], list[EventSpec]]
     # Returns the reasons the world forbids this Action; empty means it may proceed.
     preconditions: Callable[[WorldReader, Any], list[str]] = _no_preconditions
+    # Who may submit it: the Participant, or only the Characters that list it in `action_types`.
+    performer: Performer = "participant"
 
 
 @dataclass(frozen=True)
@@ -162,6 +173,27 @@ class Objective:
     evaluate: Callable[[WorldReader, "History"], ObjectiveResult]
 
 
+@dataclass(frozen=True)
+class Character:
+    """A persona, played by an LLM, who speaks for one world entity (`entity`, its uid).
+
+    A Character may submit only the Action types in `action_types`, each with performer "character",
+    and its Actions record its uid as their actor. The remaining fields are for Conversations and
+    are not used by the engine yet.
+    """
+
+    entity: str
+    name: str
+    action_types: tuple[str, ...] = ()
+    persona: str = ""
+    # What the Character knows, written by the Scenario. None: it knows nothing beyond its persona.
+    briefing: Callable[[WorldReader], str] | None = None
+    # Why the Character rings the Participant now, or None. None: it never rings first.
+    opening_trigger: Callable[[WorldReader], str | None] | None = None
+    # The plain-text recap shown after a Conversation closes. None: the engine's default.
+    recap: Callable[..., str] | None = None
+
+
 def _no_suggestions(world: WorldReader) -> list[SuggestedAction]:
     return []
 
@@ -185,3 +217,5 @@ class Scenario:
     end_condition: Callable[[WorldReader], str | None] = _never_ends
     # What the Timeline is scored on. The Score's maximum is the sum of the Objectives' maxima.
     objectives: tuple[Objective, ...] = ()
+    # The personas the Participant can deal with, each speaking for one world entity.
+    characters: tuple[Character, ...] = ()

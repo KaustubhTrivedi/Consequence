@@ -1,20 +1,20 @@
-"""Running one Turn: validation, effect and Cascade in one transaction, and recording a Rejected Action."""
+"""Running one Turn: the actor check, validation, effect and Cascade in one transaction."""
 
 import hashlib
-import json
 import random
 from collections import deque
 from typing import Any
 
 from pydantic import ValidationError
 
+from consequence import actors
 from consequence.graph_store import Transaction
 from consequence.history import read_history
 from consequence.recorder import TurnRecorder
-from consequence.results import Accepted, ChanceOutcome, Rejected, TimelineEnded, UnknownTimeline
+from consequence.results import Accepted, ChanceOutcome, TimelineEnded, UnknownTimeline
 from consequence.scenario import CHANCE_RESOLVED, CLOCK_ADVANCED, EventSpec, Scenario
 from consequence.scoring import evaluate, store_score
-from consequence.timelines import require_timeline, turn_count
+from consequence.timelines import turn_count
 from consequence.world import TimelineReader
 
 
@@ -36,8 +36,9 @@ def run_turn(
     action_type: str,
     params: dict[str, Any],
     input_text: str | None,
+    actor: str,
 ) -> Accepted:
-    """One Turn inside its transaction. Raises Refused for a schema or precondition failure."""
+    """One Turn inside its transaction. Raises Refused for an actor, schema or precondition failure."""
     # Everything is decided inside the Turn's transaction, so an ended Timeline is
     # refused before anything else, and the turn cap is the one stored on the Timeline.
     rows = tx.execute(
@@ -50,6 +51,9 @@ def run_turn(
     if rows[0]["status"] == "ended":
         raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
     turn_cap = rows[0]["cap"]
+    # Who may act comes before what the Action says: an actor refusal reports nothing else.
+    if refused := actors.refusal(scenario, actor, action_type):
+        raise Refused([refused], params)
     kind = next((a for a in scenario.action_types if a.name == action_type), None)
     if kind is None:
         raise Refused([f"unknown action type {action_type!r}"], params)
@@ -62,11 +66,14 @@ def run_turn(
     step = scenario.clock_step
     taken = turn_count(tx, timeline_id)
     start = taken * step
-    reader = TimelineReader(tx, timeline_id, start, turn_rng(rows[0]["seed"], taken + 1))
+    reader = TimelineReader(tx, timeline_id, start, turn_rng(rows[0]["seed"], taken + 1), actor)
     if reasons := kind.preconditions(reader, validated):
         raise Refused(reasons, validated.model_dump(mode="json"))
     recorder = TurnRecorder(tx, timeline_id, cascade_limit)
-    recorder.start(action_type, validated.model_dump(mode="json"), input_text, start, start + step)
+    recorder.start(
+        action_type, validated.model_dump(mode="json"), input_text, start, start + step,
+        actor, actors.character_entity(scenario, actor),
+    )
 
     queue: deque[tuple[EventSpec, str]] = deque()
 
@@ -113,41 +120,6 @@ def run_turn(
         events = {e.id: e for t in history.turns for e in t.cascade}
         store_score(tx, timeline_id, evaluate(tx, scenario, timeline_id, history, events))
     return recorder.result(now, reason)
-
-
-def record_rejection(
-    tx: Transaction,
-    timeline_id: str,
-    action_type: str,
-    params: dict[str, Any],
-    input_text: str | None,
-    reasons: list[str],
-) -> Rejected:
-    """Record a Rejected Action with its reasons, after the Turn it was attempted in has rolled back."""
-    require_timeline(tx, timeline_id)
-    [row] = tx.execute(
-        "MATCH (a:Action {status: 'rejected'})-[:ATTEMPTED_IN]->(:Timeline {id: $t}) RETURN count(a) AS n",
-        {"t": timeline_id},
-    )
-    turns = {"n": turn_count(tx, timeline_id)}
-    action_id = f"{timeline_id}-rej-{row['n'] + 1}"
-    action = {
-        "id": action_id,
-        "type": action_type,
-        "params_json": json.dumps(params, sort_keys=True, default=str),
-        "status": "rejected",
-        "seq": row["n"] + 1,
-        "reason": "; ".join(reasons),
-        "reasons_json": json.dumps(reasons),
-    }
-    if input_text is not None:
-        action["input_text"] = input_text
-    tx.execute(
-        "MATCH (tl:Timeline {id: $t}) "
-        "CREATE (a:Action $action)-[:ATTEMPTED_IN {after_turn: $after}]->(tl)",
-        {"t": timeline_id, "action": action, "after": turns["n"]},
-    )
-    return Rejected(action_id, reasons)
 
 
 def turn_rng(seed: int, turn_number: int) -> random.Random:

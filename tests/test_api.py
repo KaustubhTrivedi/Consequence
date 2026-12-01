@@ -67,6 +67,7 @@ def test_a_rejected_action_is_a_normal_result_and_changes_nothing(tmp_path):
             "status": "rejected",
             "action_id": f"{timeline_id}-rej-1",
             "reasons": ["Room 201 is out of service"],
+            "actor": "participant",
         }
         unknown = client.post(url, json={"type": "nope"})
         assert (unknown.status_code, unknown.json()["status"]) == (200, "rejected")
@@ -246,3 +247,31 @@ def test_compare_two_branches_score_first_then_the_graph(tmp_path):
         assert client.get("/compare", params={"a": main, "b": other}).status_code == 422
         assert client.get("/compare", params={"a": main, "b": "run-404-t1"}).status_code == 404
         assert client.get("/compare", params={"a": main}).status_code == 422
+
+
+def test_a_character_submits_with_an_actor_and_history_and_explain_name_it(tmp_path):
+    with TestClient(create_app(tmp_path / "api-actor.rl")) as client:
+        timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        url = f"/timelines/{timeline_id}/actions"
+        change = {"type": "accept_room_change", "params": {"reservation": "res-202", "room": "room-303"}}
+
+        refused = client.post(url, json=change).json()
+        assert refused["status"] == "rejected"
+        assert (refused["actor"], refused["reasons"]) == ("participant", ["the Participant may not accept_room_change"])
+
+        accepted = client.post(url, json={**change, "actor": "guest-vip-lead"})
+        assert accepted.status_code == 200
+        body = accepted.json()
+        assert (body["status"], body["actor"], body["turn"]) == ("accepted", "guest-vip-lead", 1)
+        assert body["cascade"][0]["type"] == "room_change_accepted"
+        assert {"res-202", "room-303"} <= set(body["highlight"])
+
+        history = client.get(f"/timelines/{timeline_id}/history").json()
+        [turn] = history["turns"]
+        assert turn["action"]["actor"] == "guest-vip-lead"
+        assert [r["actor"] for r in turn["rejected_before"]] == ["participant"]
+
+        explained = client.get(f"/events/{body['cascade'][0]['id']}/explain").json()
+        assert explained["action"]["actor"] == "guest-vip-lead"
+
+        assert all(s["type"] != "accept_room_change" for s in client.get(f"/timelines/{timeline_id}/suggestions").json())

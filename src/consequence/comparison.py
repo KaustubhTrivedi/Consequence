@@ -87,7 +87,11 @@ def compare(
             for event in turn.cascade:
                 hit = [u for u in touched(event) if u in differing]
                 if hit:
-                    out.append(DivergingEvent(event.id, turn.number, event.type, event.summary, hit, highlight([event])))
+                    out.append(
+                        DivergingEvent(
+                            event.id, turn.number, event.type, event.summary, hit, highlight([event]), turn.action.actor
+                        )
+                    )
         return out
 
     events_a, events_b = diverging(history_a), diverging(history_b)

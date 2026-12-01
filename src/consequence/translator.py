@@ -42,9 +42,10 @@ class Translator:
         self._provider = provider
 
     def translate(self, engine: Engine, timeline_id: str, text: str) -> Proposal | CannotMap:
-        scenario = engine.scenario
-        kinds = {a.name: a for a in scenario.action_types}
-        tools = [_tool(a.name, a.description, a.params.model_json_schema()) for a in scenario.action_types]
+        # The Participant's own Action types: a Character's are only ever proposed in a Conversation.
+        offered = [a for a in engine.scenario.action_types if a.performer == "participant"]
+        kinds = {a.name: a for a in offered}
+        tools = [_tool(a.name, a.description, a.params.model_json_schema()) for a in offered]
         system = SYSTEM_PROMPT.format(world=_world_summary(engine, timeline_id))
 
         reply = self._provider.complete(system, text, tools)

@@ -24,7 +24,10 @@ def without(labels=(), vip_guests=False, uids=()):
 def scored(tmp_path, world):
     store = GraphStore(tmp_path / "empty.rl")
     try:
-        engine = Engine(store, replace(HOTEL, build_world=lambda: world, turn_cap=1))
+        # A Character needs its entity, so the lead goes with the VIPs.
+        present = {e.uid for e in world.entities}
+        characters = tuple(c for c in HOTEL.characters if c.entity in present)
+        engine = Engine(store, replace(HOTEL, build_world=lambda: world, turn_cap=1, characters=characters))
         timeline = engine.start_run(seed=1).timeline_id
         # Staff-less worlds cannot assign staff, so spend the only Turn on a contractor.
         assert engine.submit(timeline, "call_contractor", {"urgency": "standard"}).status == "accepted"

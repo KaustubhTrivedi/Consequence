@@ -35,6 +35,9 @@ export interface TimelineStatus {
 	run_id: string;
 }
 
+/** The actor of every Action the Participant performs. A Character acts under its entity uid. */
+export const PARTICIPANT = "participant";
+
 export interface RunStarted {
 	run_id: string;
 	timeline_id: string;
@@ -127,6 +130,8 @@ export interface Accepted {
 	sim_time: number;
 	ended: boolean;
 	end_reason: string | null;
+	/** Who performed the Action: PARTICIPANT or a Character's entity uid. */
+	actor: string;
 }
 
 /** An Action the world refused: the world is unchanged and the attempt is on record. */
@@ -134,6 +139,7 @@ export interface Rejected {
 	status: "rejected";
 	action_id: string;
 	reasons: string[];
+	actor: string;
 }
 
 export type ActionResult = Accepted | Rejected;
@@ -144,14 +150,16 @@ export function fetchSuggestions(
 	return request(`/timelines/${encodeURIComponent(timelineId)}/suggestions`);
 }
 
+/** Submit an Action. `actor` defaults to the Participant; a Character's entity uid submits as that Character. */
 export function submitAction(
 	timelineId: string,
 	action: Pick<SuggestedAction, "type" | "params">,
 	inputText?: string,
+	actor?: string,
 ): Promise<ActionResult> {
 	return request(`/timelines/${encodeURIComponent(timelineId)}/actions`, {
 		method: "POST",
-		body: JSON.stringify({ ...action, input_text: inputText }),
+		body: JSON.stringify({ ...action, input_text: inputText, actor }),
 	});
 }
 
@@ -160,6 +168,8 @@ export interface ActionRecord {
 	type: string;
 	params: Record<string, PropValue>;
 	input_text: string | null;
+	/** Who performed it: PARTICIPANT or a Character's entity uid. */
+	actor: string;
 }
 
 export interface RejectedRecord extends ActionRecord {
@@ -340,6 +350,8 @@ export interface DivergingEvent {
 	/** The differing entities this Event touched. */
 	entities: string[];
 	highlight: string[];
+	/** Who performed the Action that started this Event's Turn. */
+	actor: string;
 }
 
 /** Timeline B against Timeline A: the Score difference first, then the graph difference. */

@@ -2,13 +2,23 @@
 
 `Engine` runs each operation in its own store transaction and delegates the work to a module per
 responsibility: `world` (the entity subgraph and its reader), `timelines` (Runs, status, lineage), `branching`
-(forks), `turn` and `recorder` (submitting and recording Turns), `history` (reading it back),
+(forks), `actors` (who may perform which Action), `turn` and `recorder` (submitting and recording
+Turns and Rejected Actions), `history` (reading it back),
 `scoring` and `comparison`. The results and errors live in `results` and are re-exported here.
 """
 
 from typing import Any
 
-from consequence import branching, comparison, scoring, timelines, turn, world
+from consequence import (
+    actors,
+    branching,
+    comparison,
+    recorder,
+    scoring,
+    timelines,
+    turn,
+    world,
+)
 from consequence.graph_store import GraphStore, Transaction
 from consequence.history import explain_event, read_history
 from consequence.results import (
@@ -47,7 +57,7 @@ from consequence.results import (
     UnknownTimeline,
     WorldView,
 )
-from consequence.scenario import Scenario, SuggestedAction
+from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction
 from consequence.schema import ensure_schema
 
 __all__ = [
@@ -96,6 +106,7 @@ class Engine:
     def __init__(
         self, store: GraphStore, scenario: Scenario, cascade_limit: int = DEFAULT_CASCADE_LIMIT
     ) -> None:
+        actors.check_registration(scenario)
         self._store = store
         self._scenario = scenario
         self._cascade_limit = cascade_limit
@@ -142,7 +153,10 @@ class Engine:
             if rows[0]["status"] == "ended":
                 return []
             now = timelines.turn_count(tx, timeline_id) * self._scenario.clock_step
-            return self._scenario.suggested_actions(world.TimelineReader(tx, timeline_id, now))
+            suggestions = self._scenario.suggested_actions(world.TimelineReader(tx, timeline_id, now))
+            # Suggested Actions are the Participant's one-click Actions; a Character's are never offered.
+            character_only = actors.character_types(self._scenario)
+            return [s for s in suggestions if s.type not in character_only]
 
         return self._store.run(read)
 
@@ -183,11 +197,21 @@ class Engine:
         return self._store.run(lambda tx: explain_event(tx, event_id))
 
     def submit(
-        self, timeline_id: str, action_type: str, params: dict[str, Any], input_text: str | None = None
+        self,
+        timeline_id: str,
+        action_type: str,
+        params: dict[str, Any],
+        input_text: str | None = None,
+        actor: str = PARTICIPANT,
     ) -> Accepted | Rejected:
-        """Run one Turn: schema check, preconditions, effect, then Rules breadth-first until the Cascade is done.
+        """Run one Turn: actor check, schema check, preconditions, effect, then Rules breadth-first until
+        the Cascade is done.
 
-        The Turn runs in one transaction, so a failure persists nothing. A schema or precondition
+        `actor` is who performs the Action: the Participant, or a Character's entity uid. The Participant
+        may submit only Participant Action types, and a Character only the types it is allowed; the
+        check runs before any other validation. Preconditions, the effect and Rules see it as `world.actor`.
+
+        The Turn runs in one transaction, so a failure persists nothing. An actor, schema or precondition
         failure is a Rejected Action, recorded in a separate write. Anything else that raises
         (an effect, a Rule, the Cascade limit) is an engine fault and propagates unrecorded.
 
@@ -198,12 +222,15 @@ class Engine:
         try:
             return self._store.run(
                 lambda tx: turn.run_turn(
-                    tx, self._scenario, self._cascade_limit, timeline_id, action_type, params, input_text
+                    tx, self._scenario, self._cascade_limit, timeline_id, action_type, params, input_text, actor
                 )
             )
         except turn.Refused as refused:
             # The attempt has rolled back; recording it is a separate write.
             recorded_params, reasons = refused.params or params, refused.reasons
+        character = actors.character_entity(self._scenario, actor)
         return self._store.run(
-            lambda tx: turn.record_rejection(tx, timeline_id, action_type, recorded_params, input_text, reasons)
+            lambda tx: recorder.record_rejection(
+                tx, timeline_id, action_type, recorded_params, input_text, reasons, actor, character
+            )
         )

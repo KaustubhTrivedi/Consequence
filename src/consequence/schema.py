@@ -11,7 +11,7 @@ ENGINE_PROPS = ("uid", "timeline_id")
 ENGINE_LABELS = {"Entity", "Run", "Timeline", "Turn", "Action", "Event", "ScoreLine"}
 ENGINE_RELATIONSHIPS = {
     "HAS_TIMELINE", "FORKED_FROM", "IN_TIMELINE", "NEXT", "STARTED_BY", "ATTEMPTED_IN",
-    "IN_TURN", "CAUSED_BY", "AFFECTED", "SCORED", "EVIDENCED_BY",
+    "IN_TURN", "CAUSED_BY", "AFFECTED", "SCORED", "EVIDENCED_BY", "PERFORMED_BY",
 }
 # Scenario labels and relationship types are interpolated into Cypher (it cannot
 # parameterize them), so they must be plain identifiers.

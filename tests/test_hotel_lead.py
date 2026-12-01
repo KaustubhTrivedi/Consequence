@@ -1,0 +1,145 @@
+"""Hotel Scenario, through the Engine seam: the Wedding party lead is a Character who can accept a room change."""
+
+from dataclasses import replace
+
+import pytest
+
+from consequence.engine import Engine
+from consequence.graph_store import GraphStore
+from consequence.scenario import EntitySpec, World
+from consequence.scenarios.hotel import HOTEL, build_world
+
+LEAD = "guest-vip-lead"
+
+
+@pytest.fixture
+def store(tmp_path):
+    s = GraphStore(tmp_path / "hotel-lead.rl")
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def game(store):
+    engine = Engine(store, HOTEL)
+    return engine, engine.start_run(seed=1).timeline_id
+
+
+def reserved(engine, timeline, reservation):
+    return [r.target for r in engine.world_view(timeline).relationships if r.type == "RESERVED" and r.source == reservation]
+
+
+def test_the_wedding_party_lead_is_a_character_who_may_only_accept_a_room_change():
+    [lead] = HOTEL.characters
+    assert (lead.entity, lead.name, lead.action_types) == (LEAD, "Wedding party lead", ("accept_room_change",))
+    performers = {a.name: a.performer for a in HOTEL.action_types}
+    assert performers.pop("accept_room_change") == "character"
+    assert set(performers.values()) == {"participant"}
+
+
+def test_the_lead_moves_a_reservation_to_a_free_room_and_it_is_honoured_at_t_plus_60(game):
+    engine, timeline = game
+
+    result = engine.submit(timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"}, actor=LEAD)
+
+    assert result.status == "accepted"
+    assert result.actor == LEAD
+    moved = result.cascade[0]
+    assert moved.type == "room_change_accepted"
+    assert moved.summary == "Wedding party lead accepted Room 303 for Reservation 202 instead of Room 202"
+    assert [(c.kind, c.entity, c.property, c.before, c.after) for c in moved.changes] == [
+        ("unlink", "res-202", "RESERVED", "room-202", None),
+        ("link", "res-202", "RESERVED", None, "room-303"),
+    ]
+    assert reserved(engine, timeline, "res-202") == ["room-303"]
+
+    # Five more Turns, preparing the room the party now expects; the party arrives at T+60.
+    for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk"):
+        last = engine.submit(timeline, "assign_staff", {"staff": staff, "task": "prepare_room", "target": "room-303"})
+        assert last.status == "accepted"
+    assert last.ended
+
+    resolved = next(
+        e for e in last.cascade if e.type == "vip_reservation_resolved" and e.changes[0].entity == "res-202"
+    )
+    assert resolved.summary == "Reservation 202 honoured: Wedding party lead checked in to Room 303"
+    lead_room = [r.target for r in engine.world_view(timeline).relationships if r.type == "STAYS_IN" and r.source == LEAD]
+    assert lead_room == ["room-303"]
+
+
+@pytest.mark.parametrize(
+    ("params", "reasons"),
+    [
+        ({"reservation": "res-202", "room": "room-201"}, ["Room 201 is flooded"]),
+        ({"reservation": "res-202", "room": "room-301"}, ["Room 301 is occupied"]),
+        ({"reservation": "res-202", "room": "room-203"}, ["Room 203 is flooded", "Room 203 is occupied",
+                                                          "Room 203 is reserved by another reservation"]),
+        ({"reservation": "res-202", "room": "room-202"}, ["Reservation 202 already has Room 202"]),
+        ({"reservation": "res-999", "room": "room-303"}, ["there is no reservation res-999"]),
+        ({"reservation": "res-202", "room": "room-999"}, ["there is no room room-999"]),
+        ({"reservation": "guest-lee", "room": "hotel"}, ["there is no reservation guest-lee", "there is no room hotel"]),
+    ],
+)
+def test_the_lead_cannot_accept_a_room_that_is_not_free_and_in_service(game, params, reasons):
+    engine, timeline = game
+    result = engine.submit(timeline, "accept_room_change", params, actor=LEAD)
+    assert result.status == "rejected"
+    assert result.reasons == reasons
+    assert reserved(engine, timeline, "res-202") == ["room-202"]
+
+
+def test_a_room_that_is_dry_but_out_of_service_is_refused(store):
+    def world():
+        base = build_world()
+        entities = [
+            replace(e, props={**e.props, "in_service": False}) if e.uid == "room-303" else e for e in base.entities
+        ]
+        return World(entities, base.relationships)
+
+    engine = Engine(store, replace(HOTEL, build_world=world))
+    timeline = engine.start_run(seed=1).timeline_id
+    result = engine.submit(timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"}, actor=LEAD)
+    assert result.reasons == ["Room 303 is out of service"]
+
+
+def test_the_lead_speaks_only_for_booked_vip_reservations(store):
+    def world():
+        base = build_world()
+        extra = [
+            EntitySpec("res-ordinary", "Reservation", {"name": "Reservation 9", "vip": False, "status": "booked"}),
+            EntitySpec("res-done", "Reservation", {"name": "Reservation 8", "vip": True, "status": "honoured"}),
+        ]
+        return World([*base.entities, *extra], base.relationships)
+
+    engine = Engine(store, replace(HOTEL, build_world=world))
+    timeline = engine.start_run(seed=1).timeline_id
+
+    ordinary = engine.submit(timeline, "accept_room_change", {"reservation": "res-ordinary", "room": "room-303"}, actor=LEAD)
+    done = engine.submit(timeline, "accept_room_change", {"reservation": "res-done", "room": "room-303"}, actor=LEAD)
+
+    assert ordinary.reasons == ["Reservation 9 is not a VIP reservation"]
+    assert done.reasons == ["Reservation 8 is already honoured"]
+
+
+def test_the_participant_cannot_accept_a_room_change_for_the_party(game):
+    engine, timeline = game
+    result = engine.submit(timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"})
+    assert result.status == "rejected"
+    assert result.reasons == ["the Participant may not accept_room_change"]
+
+
+def test_the_lead_cannot_call_a_contractor(game):
+    engine, timeline = game
+    result = engine.submit(timeline, "call_contractor", {"urgency": "emergency"}, actor=LEAD)
+    assert result.reasons == ["Wedding party lead may not call_contractor"]
+
+
+def test_suggestions_never_offer_the_leads_action(game):
+    engine, timeline = game
+    character_types = {a.name for a in HOTEL.action_types if a.performer == "character"}
+    seen = {s.type for s in engine.suggested_actions(timeline)}
+    engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
+    engine.submit(timeline, "call_contractor", {"urgency": "emergency"})
+    seen |= {s.type for s in engine.suggested_actions(timeline)}
+    assert seen
+    assert not seen & character_types

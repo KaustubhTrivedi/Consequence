@@ -15,6 +15,7 @@ from consequence.results import (
     TurnRecord,
     UnknownEvent,
 )
+from consequence.scenario import PARTICIPANT
 from consequence.timelines import lineage
 
 
@@ -31,8 +32,8 @@ def read_history(tx: Transaction, timeline_id: str) -> History:
         turn_rows = tx.execute(
             "MATCH (turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), (turn)-[:STARTED_BY]->(a:Action) "
             "WHERE turn.number >= $lo AND turn.number <= $hi "
-            "RETURN turn.number AS number, turn.sim_time AS sim_time, turn.id AS turn_id, a.id AS id, a.type AS type, "
-            "a.params_json AS params, a.input_text AS input_text ORDER BY number",
+            f"RETURN turn.number AS number, turn.sim_time AS sim_time, turn.id AS turn_id, {ACTION_FIELDS} "
+            "ORDER BY number",
             params,
         )
         event_rows = tx.execute(
@@ -56,19 +57,17 @@ def read_history(tx: Transaction, timeline_id: str) -> History:
         rejected = tx.execute(
             "MATCH (a:Action {status: 'rejected'})-[r:ATTEMPTED_IN]->(:Timeline {id: $t}) "
             "WHERE r.after_turn >= $lo - 1 AND r.after_turn < $hi "
-            "RETURN a.id AS id, a.type AS type, a.params_json AS params, a.input_text AS input_text, "
-            "a.reasons_json AS reasons, r.after_turn AS after, a.seq AS seq ORDER BY after, seq",
+            f"RETURN {ACTION_FIELDS}, a.reasons_json AS reasons, r.after_turn AS after, a.seq AS seq "
+            "ORDER BY after, seq",
             params,
         )
         for row in rejected:
-            rejected_after_turn.setdefault(row["after"], []).append(
-                RejectedRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"], json.loads(row["reasons"]))
-            )
+            rejected_after_turn.setdefault(row["after"], []).append(rejected_record(row))
         turns.extend(
             TurnRecord(
                 row["number"],
                 row["sim_time"],
-                ActionRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"]),
+                action_record(row),
                 cascades.get(row["turn_id"], []),
                 [],
             )
@@ -108,13 +107,27 @@ def explain_event(tx: Transaction, event_id: str) -> Explanation:
         )
         for r in chain_rows
     ]
-    [a] = tx.execute(
-        "MATCH (a:Action {id: $id}) RETURN a.id AS id, a.type AS type, "
-        "a.params_json AS params, a.input_text AS input_text",
-        {"id": chain[0].cause},
+    [a] = tx.execute(f"MATCH (a:Action {{id: $id}}) RETURN {ACTION_FIELDS}", {"id": chain[0].cause})
+    return Explanation(event_id, action_record(a), chain, highlight(chain))
+
+
+# What every read of an Action node `a` returns, for action_record() and rejected_record().
+ACTION_FIELDS = "a.id AS id, a.type AS type, a.params_json AS params, a.input_text AS input_text, a.actor AS actor"
+
+
+def action_record(row: dict[str, Any]) -> ActionRecord:
+    return ActionRecord(row["id"], row["type"], json.loads(row["params"]), row["input_text"], _actor(row))
+
+
+def rejected_record(row: dict[str, Any]) -> RejectedRecord:
+    return RejectedRecord(
+        row["id"], row["type"], json.loads(row["params"]), row["input_text"], _actor(row), json.loads(row["reasons"])
     )
-    action = ActionRecord(a["id"], a["type"], json.loads(a["params"]), a["input_text"])
-    return Explanation(event_id, action, chain, highlight(chain))
+
+
+def _actor(row: dict[str, Any]) -> str:
+    # Actions recorded before Actions had actors carry none; they were all the Participant's.
+    return row["actor"] or PARTICIPANT
 
 
 def changes_by_event(tx: Transaction, event_ids: list[str]) -> dict[str, list[AppliedChange]]:

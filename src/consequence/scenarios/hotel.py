@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from consequence.scenario import (
     CLOCK_ADVANCED,
     ActionType,
+    Character,
     EntitySpec,
     EventSpec,
     Link,
@@ -193,6 +194,11 @@ class OverridePolicy(BaseModel):
     policy: str
 
 
+class AcceptRoomChange(BaseModel):
+    reservation: str
+    room: str = Field(description="The free, in-service room the party will take instead.")
+
+
 def _name(world: WorldReader, uid: str) -> str:
     return str(world.entity(uid)["name"])  # type: ignore[index]
 
@@ -231,6 +237,50 @@ def relocate_guest(world: WorldReader, params: RelocateGuest) -> list[EventSpec]
             summary,
             [Unlink("STAYS_IN", params.guest, current), Link("STAYS_IN", params.guest, params.room)],
             {"guest": params.guest, "from_room": current, "to_room": params.room},
+        )
+    ]
+
+
+def accept_room_change_preconditions(world: WorldReader, params: AcceptRoomChange) -> list[str]:
+    """The lead speaks for the whole party, so any VIP reservation still booked; the room must be free right now."""
+    reservations, rooms = world.entities("Reservation"), world.entities("Room")
+    if params.reservation not in reservations or params.room not in rooms:
+        return [
+            *([] if params.reservation in reservations else [f"there is no reservation {params.reservation}"]),
+            *([] if params.room in rooms else [f"there is no room {params.room}"]),
+        ]
+    reservation, room = reservations[params.reservation], rooms[params.room]
+    reasons = []
+    if not reservation["vip"]:
+        reasons.append(f"{reservation['name']} is not a VIP reservation")
+    if reservation["status"] != "booked":
+        reasons.append(f"{reservation['name']} is already {reservation['status']}")
+    if params.room in world.related(params.reservation, "RESERVED"):
+        return [*reasons, f"{reservation['name']} already has {room['name']}"]
+    if room["flooded"]:
+        reasons.append(f"{room['name']} is flooded")
+    elif not room["in_service"]:
+        reasons.append(f"{room['name']} is out of service")
+    if world.related(params.room, "STAYS_IN", incoming=True):
+        reasons.append(f"{room['name']} is occupied")
+    if world.related(params.room, "RESERVED", incoming=True):
+        reasons.append(f"{room['name']} is reserved by another reservation")
+    return reasons
+
+
+def accept_room_change(world: WorldReader, params: AcceptRoomChange) -> list[EventSpec]:
+    """The reservation now points at the new room; the arrival Rule honours it like any other."""
+    [current] = world.related(params.reservation, "RESERVED")
+    summary = (
+        f"{_name(world, world.actor)} accepted {_name(world, params.room)} for "
+        f"{_name(world, params.reservation)} instead of {_name(world, current)}"
+    )
+    return [
+        EventSpec(
+            "room_change_accepted",
+            summary,
+            [Unlink("RESERVED", params.reservation, current), Link("RESERVED", params.reservation, params.room)],
+            {"reservation": params.reservation, "from_room": current, "to_room": params.room},
         )
     ]
 
@@ -963,6 +1013,14 @@ HOTEL = Scenario(
             override_policy,
             override_policy_preconditions,
         ),
+        ActionType(
+            "accept_room_change",
+            "Accept a different free room for one of the wedding party's reservations.",
+            AcceptRoomChange,
+            accept_room_change,
+            accept_room_change_preconditions,
+            performer="character",
+        ),
     ),
     rules=(
         Rule("guest_relocated", unhappy_after_relocation),
@@ -995,5 +1053,9 @@ HOTEL = Scenario(
         Objective("Budget discipline", BUDGET_DISCIPLINE_POINTS, budget_discipline),
         Objective("Staff wellbeing", STAFF_WELLBEING_POINTS, staff_wellbeing),
         Objective("Reputation", REPUTATION_POINTS, reputation),
+    ),
+    characters=(
+        # Persona, briefing, opening trigger and recap come with Conversations.
+        Character("guest-vip-lead", "Wedding party lead", ("accept_room_change",)),
     ),
 )

@@ -105,6 +105,8 @@ class Accepted:
     sim_time: int
     ended: bool
     end_reason: str | None
+    # Who performed the Action: "participant" or a Character's entity uid.
+    actor: str
     status: Literal["accepted"] = "accepted"
 
 
@@ -114,17 +116,20 @@ class Rejected:
 
     action_id: str
     reasons: list[str]
+    actor: str
     status: Literal["rejected"] = "rejected"
 
 
 @dataclass(frozen=True)
 class ActionRecord:
-    """An accepted Action as recorded: its validated type and parameters, plus the input it came from."""
+    """An accepted Action as recorded: its validated type and parameters, who performed it (`actor`:
+    "participant" or a Character's entity uid), plus the input it came from."""
 
     id: str
     type: str
     params: dict[str, Any]
     input_text: str | None
+    actor: str
 
 
 @dataclass(frozen=True)
@@ -133,6 +138,7 @@ class RejectedRecord:
     type: str
     params: dict[str, Any]
     input_text: str | None
+    actor: str
     reasons: list[str]
 
 
@@ -280,7 +286,8 @@ class EntityDifference:
 
 @dataclass(frozen=True)
 class DivergingEvent:
-    """An Event after the shared Turn that touched an entity ending up different. `entities` are those entities."""
+    """An Event after the shared Turn that touched an entity ending up different. `entities` are those entities;
+    `actor` performed the Action that started its Turn."""
 
     id: str
     turn: int
@@ -288,6 +295,7 @@ class DivergingEvent:
     summary: str
     entities: list[str]
     highlight: list[str]
+    actor: str
 
 
 @dataclass(frozen=True)
