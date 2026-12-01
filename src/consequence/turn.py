@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from consequence import actors
+from consequence import actors, conversations
 from consequence.graph_store import Transaction
 from consequence.history import read_history
 from consequence.recorder import TurnRecorder
@@ -37,8 +37,13 @@ def run_turn(
     params: dict[str, Any],
     input_text: str | None,
     actor: str,
+    conversation_id: str | None = None,
 ) -> Accepted:
-    """One Turn inside its transaction. Raises Refused for an actor, schema or precondition failure."""
+    """One Turn inside its transaction. Raises Refused for an actor, schema or precondition failure.
+
+    With a `conversation_id`, the Conversation must fit (open, in this Timeline, with this Character) before
+    anything else is checked; if it doesn't, the submit is refused outright and nothing is recorded.
+    """
     # Everything is decided inside the Turn's transaction, so an ended Timeline is
     # refused before anything else, and the turn cap is the one stored on the Timeline.
     rows = tx.execute(
@@ -51,6 +56,8 @@ def run_turn(
     if rows[0]["status"] == "ended":
         raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
     turn_cap = rows[0]["cap"]
+    if conversation_id is not None:
+        conversations.check_agreement(tx, conversation_id, timeline_id, actor, scenario)
     # Who may act comes before what the Action says: an actor refusal reports nothing else.
     if refused := actors.refusal(scenario, actor, action_type):
         raise Refused([refused], params)
@@ -74,6 +81,7 @@ def run_turn(
         action_type, validated.model_dump(mode="json"), input_text, start, start + step,
         actor, actors.character_entity(scenario, actor),
     )
+    conversations.link_agreed(tx, recorder.action_id, conversation_id)
 
     queue: deque[tuple[EventSpec, str]] = deque()
 

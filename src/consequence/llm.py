@@ -12,6 +12,8 @@ from typing import Any, Literal, Protocol
 import anthropic
 
 CLAUDE_MODEL = "claude-sonnet-5-5"
+# A Character speaks one to three short sentences, plus at most one tool call: far less than a Translator call.
+CONVERSE_MAX_TOKENS = 400
 
 
 @dataclass(frozen=True)
@@ -42,10 +44,12 @@ class ChatMessage:
 
 @dataclass(frozen=True)
 class ChatReply:
-    """A multi-turn reply: text, and at most one tool call."""
+    """A multi-turn reply: text, and at most one tool call. `cut_off`: the reply hit the length limit mid-way,
+    so its text may end mid-word and it carries no tool call."""
 
     text: str
     tool_call: ToolCall | None = None
+    cut_off: bool = False
 
 
 class ProviderUnavailable(Exception):
@@ -65,9 +69,12 @@ class LLMProvider(Protocol):
 class ClaudeProvider:
     """Claude via the official Anthropic SDK. The key comes from ANTHROPIC_API_KEY and is never logged."""
 
-    def __init__(self, model: str = CLAUDE_MODEL, max_tokens: int = 1024) -> None:
+    def __init__(
+        self, model: str = CLAUDE_MODEL, max_tokens: int = 1024, converse_max_tokens: int = CONVERSE_MAX_TOKENS
+    ) -> None:
         self._model = model
         self._max_tokens = max_tokens
+        self._converse_max_tokens = converse_max_tokens
         self._client: anthropic.Anthropic | None = None
 
     def _get_client(self) -> anthropic.Anthropic:
@@ -78,13 +85,17 @@ class ClaudeProvider:
         return self._client
 
     def complete(self, system: str, user_text: str, tools: list[ToolSpec]) -> ToolCall | TextReply:
-        reply = self._create(system, [{"role": "user", "content": user_text}], tools)
+        reply = self._create(system, [{"role": "user", "content": user_text}], tools, self._max_tokens)
         return reply.tool_call or TextReply(reply.text)
 
     def converse(self, system: str, messages: list[ChatMessage], tools: list[ToolSpec]) -> ChatReply:
-        return self._create(system, [{"role": m.role, "content": m.text} for m in messages], tools)
+        return self._create(
+            system, [{"role": m.role, "content": m.text} for m in messages], tools, self._converse_max_tokens
+        )
 
-    def _create(self, system: str, messages: list[dict[str, Any]], tools: list[ToolSpec]) -> ChatReply:
+    def _create(
+        self, system: str, messages: list[dict[str, Any]], tools: list[ToolSpec], max_tokens: int
+    ) -> ChatReply:
         client = self._get_client()
         options: dict[str, Any] = {}
         if tools:
@@ -95,7 +106,7 @@ class ClaudeProvider:
             options["tool_choice"] = {"type": "auto", "disable_parallel_tool_use": True}
         try:
             response = client.messages.create(
-                model=self._model, max_tokens=self._max_tokens, system=system, messages=messages, **options
+                model=self._model, max_tokens=max_tokens, system=system, messages=messages, **options
             )
         except anthropic.APIError as err:
             # Report the failure kind only, never request details.
@@ -108,4 +119,8 @@ class ClaudeProvider:
             ),
             None,
         )
-        return ChatReply("".join(b.text for b in response.content if b.type == "text"), call)
+        text = "".join(b.text for b in response.content if b.type == "text")
+        if getattr(response, "stop_reason", None) == "max_tokens":
+            # Cut off mid-reply: the text may end mid-word, and a tool call's arguments may be incomplete.
+            return ChatReply(text, None, cut_off=True)
+        return ChatReply(text, call)

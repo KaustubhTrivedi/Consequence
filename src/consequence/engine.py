@@ -21,7 +21,7 @@ from consequence import (
     turn,
     world,
 )
-from consequence.conversations import HUNG_UP
+from consequence.conversations import CHARACTER_ENDED, EXCHANGE_CAP, HUNG_UP, SYSTEM
 from consequence.graph_store import GraphStore, Transaction
 from consequence.history import explain_event, read_history
 from consequence.results import (
@@ -33,7 +33,9 @@ from consequence.results import (
     CascadeLimitExceeded,
     ChanceOutcome,
     Comparison,
+    ConversationChanged,
     ConversationClosed,
+    ConversationMismatch,
     ConversationOpen,
     ConversationView,
     DivergingEvent,
@@ -70,8 +72,11 @@ from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction
 from consequence.schema import ensure_schema
 
 __all__ = [
+    "CHARACTER_ENDED",
     "DEFAULT_CASCADE_LIMIT",
+    "EXCHANGE_CAP",
     "HUNG_UP",
+    "SYSTEM",
     "Accepted",
     "ActionRecord",
     "AppliedChange",
@@ -80,7 +85,9 @@ __all__ = [
     "CascadeLimitExceeded",
     "ChanceOutcome",
     "Comparison",
+    "ConversationChanged",
     "ConversationClosed",
+    "ConversationMismatch",
     "ConversationOpen",
     "ConversationView",
     "DivergingEvent",
@@ -219,6 +226,7 @@ class Engine:
         params: dict[str, Any],
         input_text: str | None = None,
         actor: str = PARTICIPANT,
+        conversation_id: str | None = None,
     ) -> Accepted | Rejected:
         """Run one Turn: actor check, schema check, preconditions, effect, then Rules breadth-first until
         the Cascade is done.
@@ -226,6 +234,12 @@ class Engine:
         `actor` is who performs the Action: the Participant, or a Character's entity uid. The Participant
         may submit only Participant Action types, and a Character only the types it is allowed; the
         check runs before any other validation. Preconditions, the effect and Rules see it as `world.actor`.
+
+        `conversation_id` names the Conversation the Action was agreed in. It must be open, held in this
+        Timeline and, for a Character's Action, with that Character; otherwise the submit raises
+        UnknownConversation, ConversationClosed or ConversationMismatch and nothing is recorded. The Action,
+        accepted or rejected, links to it with AGREED_IN, and a rejection's reasons are added to its
+        Transcript as a system note, so the Character hears why.
 
         The Turn runs in one transaction, so a failure persists nothing. An actor, schema or precondition
         failure is a Rejected Action, recorded in a separate write. Anything else that raises
@@ -238,18 +252,24 @@ class Engine:
         try:
             return self._store.run(
                 lambda tx: turn.run_turn(
-                    tx, self._scenario, self._cascade_limit, timeline_id, action_type, params, input_text, actor
+                    tx, self._scenario, self._cascade_limit, timeline_id, action_type, params, input_text, actor,
+                    conversation_id,
                 )
             )
         except turn.Refused as refused:
             # The attempt has rolled back; recording it is a separate write.
             recorded_params, reasons = refused.params or params, refused.reasons
         character = actors.character_entity(self._scenario, actor)
-        return self._store.run(
-            lambda tx: recorder.record_rejection(
-                tx, timeline_id, action_type, recorded_params, input_text, reasons, actor, character
+
+        def record(tx: Transaction) -> Rejected:
+            rejected = recorder.record_rejection(
+                tx, timeline_id, action_type, recorded_params, input_text, reasons, actor, character, conversation_id
             )
-        )
+            if conversation_id is not None:
+                conversations.note_refusal(tx, self._scenario, conversation_id, action_type, actor, reasons)
+            return rejected
+
+        return self._store.run(record)
 
     # Conversations (ADR-0004). Each operation is its own small transaction outside any Turn: talking
     # takes no Turn and never changes world state.
@@ -268,9 +288,14 @@ class Engine:
         """The Timeline's open Conversation, or None."""
         return self._store.run(lambda tx: conversations.current(tx, timeline_id))
 
-    def append_exchange(self, conversation_id: str, lines: list[TranscriptLine]) -> ConversationView:
-        """Add an exchange's lines to an open Conversation's Transcript, in one small transaction."""
-        return self._store.run(lambda tx: conversations.append(tx, conversation_id, lines))
+    def append_exchange(
+        self, conversation_id: str, lines: list[TranscriptLine], after: int | None = None
+    ) -> ConversationView:
+        """Add an exchange's lines to an open Conversation's Transcript, in one small transaction.
+
+        `after` is the Transcript length the exchange was built on; if it has changed, ConversationChanged.
+        """
+        return self._store.run(lambda tx: conversations.append(tx, conversation_id, lines, after))
 
     def close_conversation(self, conversation_id: str, reason: str) -> ConversationView:
         """Close an open Conversation, recording why. Raises ConversationClosed if it already has."""

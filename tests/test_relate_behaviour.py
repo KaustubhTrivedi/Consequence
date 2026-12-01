@@ -156,3 +156,24 @@ def test_set_merges_a_map_parameter_into_a_node(conn):
     assert list(conn.execute("MATCH (c:C) RETURN properties(c) AS p")) == [
         {"p": {"id": "c", "status": "closed", "close_reason": "hung up", "transcript_json": "[]"}}
     ]
+
+
+def test_actions_linked_to_a_node_in_a_later_transaction_are_found_by_a_list_of_ids(conn):
+    # AGREED_IN: an Action links to its Conversation, and history() looks the links up for many Actions at once.
+    conn.execute("CREATE (:C {id: 'c'}), (:A {id: 'a1'}), (:A {id: 'a2'}), (:A {id: 'a3'})")
+    conn.commit()
+    for a in ("a1", "a3"):
+        rows = list(conn.execute(
+            "MATCH (a:A {id: $a}), (c:C {id: 'c'}) CREATE (a)-[:AGREED_IN]->(c) RETURN 1 AS ok", {"a": a}
+        ))
+        assert rows == [{"ok": 1}]
+    conn.commit()
+    # A MATCH ... CREATE that finds nothing creates nothing and returns no rows.
+    assert list(conn.execute(
+        "MATCH (a:A {id: 'a2'}), (c:C {id: 'nope'}) CREATE (a)-[:AGREED_IN]->(c) RETURN 1 AS ok"
+    )) == []
+    rows = list(conn.execute(
+        "MATCH (a:A)-[:AGREED_IN]->(c:C) WHERE a.id IN $ids RETURN a.id AS action, c.id AS c ORDER BY action",
+        {"ids": ["a1", "a2", "a3", "missing"]},
+    ))
+    assert rows == [{"action": "a1", "c": "c"}, {"action": "a3", "c": "c"}]

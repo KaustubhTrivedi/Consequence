@@ -4,6 +4,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 import { ComparePanel } from "#/components/ComparePanel";
 import {
+	AgreedInCall,
 	CallControls,
 	ConversationPanel,
 	conversationKey,
@@ -177,14 +178,23 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		mutationFn: ({
 			action,
 			inputText,
+			actor,
+			conversationId,
 		}: {
 			action: Pick<SuggestedAction, "type" | "params">;
 			inputText?: string;
-		}) => submitAction(timelineId, action, inputText),
+			// A Proposal confirmed from a call: who performs it, and the Conversation it was agreed in.
+			actor?: string;
+			conversationId?: string;
+		}) => submitAction(timelineId, action, inputText, actor, conversationId),
 		onSuccess: async (result) => {
 			// Rejected attempts are on record too, so history changes either way.
 			await queryClient.invalidateQueries({
 				queryKey: ["history", timelineId],
+			});
+			// A refusal of an agreement adds a note to the call's Transcript.
+			await queryClient.invalidateQueries({
+				queryKey: conversationKey(timelineId),
 			});
 			if (result.status === "accepted") {
 				// Refetch first so the highlighted ids exist in the graph when they are applied.
@@ -201,9 +211,6 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 					queryKey: ["score", timelineId],
 				});
 				await queryClient.invalidateQueries({ queryKey: ["run"] });
-				await queryClient.invalidateQueries({
-					queryKey: conversationKey(timelineId),
-				});
 			}
 			setSelectedEventId(null);
 			setOutcome(result);
@@ -329,7 +336,18 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 						/>
 					)}
 				</div>
-				<ConversationPanel timelineId={timelineId} />
+				<ConversationPanel
+					timelineId={timelineId}
+					confirming={submit.isPending}
+					onConfirm={(proposal, conversationId) =>
+						submit.mutate({
+							action: { type: proposal.type, params: proposal.params },
+							inputText: proposal.paraphrase,
+							actor: proposal.actor,
+							conversationId,
+						})
+					}
+				/>
 				<aside className="w-80 space-y-6 overflow-y-auto border-l p-4 text-sm">
 					{compareWith && comparison.isPending && (
 						<p className="text-gray-500">Comparing…</p>
@@ -865,6 +883,9 @@ function ExplanationPanel({
 							? "Your action"
 							: `Performed by ${actorName(explanation.action.actor, world)}`}
 					</p>
+					{explanation.action.conversation_id && (
+						<AgreedInCall conversationId={explanation.action.conversation_id} />
+					)}
 					{explanation.action.input_text && (
 						<p className="text-xs text-gray-500">
 							“{explanation.action.input_text}”

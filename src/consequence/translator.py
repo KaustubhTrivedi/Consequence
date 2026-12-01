@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from consequence.engine import Engine
 from consequence.llm import LLMProvider, TextReply, ToolSpec
+from consequence.scenario import ActionType
 
 PARAPHRASE = "paraphrase"
 # Longest free-text decision the Translator will read.
@@ -47,7 +48,7 @@ class Translator:
         # The Participant's own Action types: a Character's are only ever proposed in a Conversation.
         offered = [a for a in engine.scenario.action_types if a.performer == "participant"]
         kinds = {a.name: a for a in offered}
-        tools = [_tool(a.name, a.description, a.params.model_json_schema()) for a in offered]
+        tools = [action_tool(a) for a in offered]
         system = SYSTEM_PROMPT.format(world=_world_summary(engine, timeline_id))
 
         reply = self._provider.complete(system, text, tools)
@@ -55,25 +56,31 @@ class Translator:
         if isinstance(reply, TextReply):
             return CannotMap(reply.text.strip() or REPHRASE)
         kind = kinds.get(reply.name)
-        if kind is None:
+        read = read_arguments(kind, reply.arguments) if kind is not None else None
+        if read is None:
             return CannotMap(REPHRASE)
-        arguments = dict(reply.arguments)
-        paraphrase = str(arguments.pop(PARAPHRASE, "") or "").strip() or kind.description
-        try:
-            params = kind.params.model_validate(arguments).model_dump(mode="json")
-        except ValidationError:
-            return CannotMap(REPHRASE)
-        return Proposal(kind.name, params, paraphrase)
+        return Proposal(kind.name, *read)
 
 
-def _tool(name: str, description: str, schema: dict[str, Any]) -> ToolSpec:
-    schema = dict(schema)
+def read_arguments(kind: ActionType, arguments: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
+    """A tool call's validated parameters and paraphrase for Action type `kind`, or None if they're invalid."""
+    arguments = dict(arguments)
+    paraphrase = str(arguments.pop(PARAPHRASE, "") or "").strip() or kind.description
+    try:
+        return kind.params.model_validate(arguments).model_dump(mode="json"), paraphrase
+    except ValidationError:
+        return None
+
+
+def action_tool(kind: ActionType, description: str | None = None) -> ToolSpec:
+    """The tool an LLM calls to propose Action type `kind`: its params' schema plus a paraphrase."""
+    schema = kind.params.model_json_schema()
     schema["properties"] = {
         **schema.get("properties", {}),
         PARAPHRASE: {"type": "string", "description": "One sentence restating the decision."},
     }
     schema["required"] = [*schema.get("required", []), PARAPHRASE]
-    return ToolSpec(name, description, schema)
+    return ToolSpec(kind.name, description or kind.description, schema)
 
 
 def _world_summary(engine: Engine, timeline_id: str) -> str:

@@ -20,7 +20,9 @@ from consequence.engine import (
     Accepted,
     BranchCreated,
     Comparison,
+    ConversationChanged,
     ConversationClosed,
+    ConversationMismatch,
     ConversationOpen,
     ConversationView,
     Engine,
@@ -65,6 +67,8 @@ class SubmitAction(BaseModel):
     input_text: str | None = None
     # Who performs it: the Participant, or a Character's entity uid. The engine checks it first.
     actor: str = Field(default=PARTICIPANT, min_length=1, max_length=100)
+    # The Conversation it was agreed in: it must be open, in this Timeline, and with the acting Character.
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 class TranslateRequest(BaseModel):
@@ -80,9 +84,20 @@ class SayRequest(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_LINE_CHARS)]
 
 
+class ConversationProposal(BaseModel):
+    """An agreement from a Conversation, for the Participant to confirm. `actor` would perform it."""
+
+    type: str
+    params: dict[str, Any]
+    actor: str
+    paraphrase: str
+
+
 class SayResult(BaseModel):
     reply: str
+    proposal: ConversationProposal | None
     ended: bool
+    close_reason: str | None
 
 
 class CharacterSummary(BaseModel):
@@ -188,10 +203,16 @@ def create_app(
     @app.post("/timelines/{timeline_id}/actions")
     def submit(timeline_id: str, body: SubmitAction, request: Request) -> Accepted | Rejected:
         try:
-            return engine(request).submit(timeline_id, body.type, body.params, body.input_text, body.actor)
+            return engine(request).submit(
+                timeline_id, body.type, body.params, body.input_text, body.actor, body.conversation_id
+            )
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
-        except TimelineEnded as err:
+        except UnknownConversation as err:
+            raise HTTPException(422, f"unknown conversation {body.conversation_id}") from err
+        except ConversationMismatch as err:
+            raise HTTPException(422, str(err)) from err
+        except (TimelineEnded, ConversationClosed) as err:
             raise HTTPException(409, str(err)) from err
 
     @app.post("/timelines/{timeline_id}/translate")
@@ -267,18 +288,32 @@ def create_app(
 
     @app.post("/conversations/{conversation_id}/say")
     def say(conversation_id: str, body: SayRequest, request: Request) -> SayResult:
-        """Say one line to the Character and get its reply. Both join the Transcript; the world is untouched."""
+        """Say one line to the Character and get its reply. Both join the Transcript; the world is untouched.
+
+        `proposal` is an agreement for the Participant to confirm by submitting it with this
+        `conversation_id`; it is not recorded until then. `ended` and `close_reason` say whether the
+        Character ended the call or it reached its exchange cap. A 409 means the call has closed, or
+        another exchange got in first.
+        """
         try:
             reply = characters.say(engine(request), conversation_id, body.text)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
-        except ConversationClosed as err:
+        except (ConversationClosed, ConversationChanged, UnknownCharacter) as err:
             raise HTTPException(409, str(err)) from err
         except ProviderUnavailable as err:
             raise HTTPException(
                 503, f"Conversations are unavailable: {err}. Suggested actions still work."
             ) from err
-        return SayResult(reply=reply.text, ended=reply.ended)
+        proposal = reply.proposal
+        return SayResult(
+            reply=reply.text,
+            proposal=ConversationProposal(
+                type=proposal.type, params=proposal.params, actor=proposal.actor, paraphrase=proposal.paraphrase
+            ) if proposal else None,
+            ended=reply.ended,
+            close_reason=reply.close_reason,
+        )
 
     @app.post("/conversations/{conversation_id}/close")
     def close_conversation(conversation_id: str, request: Request) -> ConversationView:

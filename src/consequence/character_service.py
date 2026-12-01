@@ -4,24 +4,53 @@ For every exchange it rebuilds the prompt server-side from the Character's perso
 briefing of the Timeline's current world, and the Transcript so far, so the browser sends only the new
 line. A Character sees nothing of the world beyond its briefing. The engine appends the exchange to the
 Transcript, an annotation only, once the reply is in.
+
+The Character may call at most one tool per exchange: one of its own Action types (a Proposal it would
+perform), one of the Participant's (a concession the Participant made aloud), or `end_conversation`.
+A Proposal is returned to the Participant to confirm and is never recorded until it is submitted.
 """
 
 from dataclasses import dataclass
+from typing import Any
 
-from consequence.engine import ConversationClosed, Engine, TranscriptLine
-from consequence.llm import ChatMessage, LLMProvider
-from consequence.scenario import PARTICIPANT
-from consequence.translator import MAX_INPUT_CHARS
+from consequence import conversations
+from consequence.engine import (
+    CHARACTER_ENDED,
+    EXCHANGE_CAP,
+    SYSTEM,
+    ConversationClosed,
+    ConversationView,
+    Engine,
+    TranscriptLine,
+)
+from consequence.llm import ChatMessage, LLMProvider, ToolSpec
+from consequence.scenario import PARTICIPANT, Character
+from consequence.translator import action_tool, read_arguments
 
-# Longest line the Participant may say in one exchange.
-MAX_LINE_CHARS = MAX_INPUT_CHARS
-# What the transcript records when the model says nothing aloud.
+# Longest line the Participant may say, or the Character may reply with, in one exchange.
+MAX_LINE_CHARS = 1000
+# Exchanges per Conversation. The last one asks the Character to wrap up, and the call then closes.
+MAX_EXCHANGES = 20
+# What the transcript records when the model says nothing aloud, and what ends a reply cut short.
 SILENCE = "…"
+END_CONVERSATION = "end_conversation"
+# How a system note reads to the Character, and what stands in for the Participant when the Character
+# speaks first, so the messages always start with the Participant and alternate.
+NOTE_PREFIX = "[System note]"
+CALL_CONNECTED = f"{NOTE_PREFIX} The call is connected."
 
 SYSTEM_PROMPT = """You are {name}, a character in an interactive simulation, on a phone call with the \
 participant. Stay in character and answer as {name} would say it aloud: one to three short sentences, \
 no stage directions or narration. You know only what is written below, and talking changes nothing by \
 itself. Never invent facts beyond it.
+
+Lines starting with {note} come from the simulation, not the participant. Take them as true.
+
+Your tools turn an agreement into a proposal the participant must confirm. Call at most one tool, and \
+only for something actually agreed in this conversation, never for a mere suggestion or question: one \
+of your own actions when you have agreed to do it, or one of the participant's when they clearly \
+committed to it aloud. Use entity ids exactly as they appear below, and say aloud what was agreed. \
+Call {end} when the call is over.
 
 Who you are:
 {persona}
@@ -29,12 +58,39 @@ Who you are:
 What you know right now:
 {briefing}"""
 
+LAST_EXCHANGE = """
+
+This is the last exchange of the call: wrap up briefly and say goodbye. Nothing more can be agreed."""
+
+OWN_ACTION = "{description} You ({name}) would do this yourself. Call it only once you have actually agreed to it in this conversation."
+PARTICIPANT_ACTION = (
+    "{description} The participant would do this. Call it only once the participant has clearly committed "
+    "to it aloud in this conversation."
+)
+END_TOOL = ToolSpec(
+    END_CONVERSATION,
+    "End the phone call, once it has reached a natural end. Say goodbye in your reply.",
+    {"type": "object", "properties": {}},
+)
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """An Action the Character proposes, to be confirmed by the Participant. `actor` would perform it."""
+
+    type: str
+    params: dict[str, Any]
+    actor: str
+    paraphrase: str
+
 
 @dataclass(frozen=True)
 class Reply:
     text: str
-    # Whether the Conversation ended with this exchange. Always False until Characters can end a call.
+    proposal: Proposal | None = None
+    # Whether the Conversation closed with this exchange, and why.
     ended: bool = False
+    close_reason: str | None = None
 
 
 class CharacterService:
@@ -44,8 +100,9 @@ class CharacterService:
     def say(self, engine: Engine, conversation_id: str, text: str) -> Reply:
         """The Participant says `text`; the Character replies, and both lines join the Transcript.
 
-        Raises ConversationClosed for a closed Conversation and ProviderUnavailable if the LLM is,
-        in which case nothing is recorded.
+        Raises ConversationClosed for a closed Conversation, ConversationChanged if another exchange or
+        note was saved while this one was in progress, and ProviderUnavailable if the LLM is, in which
+        case nothing is recorded.
         """
         line = text.strip()
         if not line or len(line) > MAX_LINE_CHARS:
@@ -53,19 +110,92 @@ class CharacterService:
         conversation = engine.conversation(conversation_id)
         if conversation.status != "open":
             raise ConversationClosed(f"conversation {conversation_id} is {conversation.status}")
-        character = next(c for c in engine.scenario.characters if c.entity == conversation.character)
+        exchange = conversations.exchanges(conversation) + 1
+        if exchange > MAX_EXCHANGES:
+            raise ConversationClosed(f"conversation {conversation_id} has had its {MAX_EXCHANGES} exchanges")
+        last = exchange == MAX_EXCHANGES
+        character = conversations.character(engine.scenario, conversation.character)
         system = SYSTEM_PROMPT.format(
             name=character.name,
+            note=NOTE_PREFIX,
+            end=END_CONVERSATION,
             persona=character.persona or "(no persona)",
             briefing=engine.character_briefing(conversation.timeline_id, character.entity) or "(nothing)",
         )
-        messages = [
-            ChatMessage("user" if x.speaker == PARTICIPANT else "assistant", x.text) for x in conversation.transcript
-        ]
-        # No tools in this slice: a Character only talks.
-        reply = self._provider.converse(system, [*messages, ChatMessage("user", line)], [])
-        spoken = reply.text.strip() or SILENCE
-        engine.append_exchange(
-            conversation_id, [TranscriptLine(PARTICIPANT, line), TranscriptLine(character.entity, spoken)]
+        # On the last exchange nothing can be agreed: the call closes before a Proposal could be confirmed.
+        kinds, tools = ({}, []) if last else _tools(engine, character)
+        reply = self._provider.converse(
+            system + (LAST_EXCHANGE if last else ""), _messages(conversation, line), tools
         )
-        return Reply(spoken)
+
+        spoken = _spoken(reply.text, reply.cut_off)
+        call = reply.tool_call
+        proposal = None
+        ended = last
+        if call is not None and call.name == END_CONVERSATION:
+            ended = True
+        elif call is not None and call.name in kinds:
+            actor, kind = kinds[call.name]
+            read = read_arguments(kind, call.arguments)
+            if read is not None:
+                proposal = Proposal(kind.name, read[0], actor, read[1])
+        # Refused if another exchange got in first, so this reply never lands on a Transcript it didn't see.
+        engine.append_exchange(
+            conversation_id,
+            [TranscriptLine(PARTICIPANT, line), TranscriptLine(character.entity, spoken)],
+            after=len(conversation.transcript),
+        )
+        if not ended:
+            return Reply(spoken, proposal)
+        reason = EXCHANGE_CAP if last else CHARACTER_ENDED
+        engine.close_conversation(conversation_id, reason)
+        # A Proposal made as the call closes could never be confirmed.
+        return Reply(spoken, None, True, reason)
+
+
+def _tools(engine: Engine, character: Character) -> tuple[dict[str, Any], list[ToolSpec]]:
+    """The Character's tools, and for each Action tool the actor and Action type a Proposal from it has."""
+    kinds: dict[str, Any] = {}
+    tools: list[ToolSpec] = []
+    by_name = {a.name: a for a in engine.scenario.action_types}
+    for name in character.action_types:
+        kind = by_name[name]
+        kinds[name] = (character.entity, kind)
+        tools.append(action_tool(kind, OWN_ACTION.format(description=kind.description, name=character.name)))
+    for kind in engine.scenario.action_types:
+        if kind.performer == "participant":
+            kinds[kind.name] = (PARTICIPANT, kind)
+            tools.append(action_tool(kind, PARTICIPANT_ACTION.format(description=kind.description)))
+    return kinds, [*tools, END_TOOL]
+
+
+def _messages(conversation: ConversationView, line: str) -> list[ChatMessage]:
+    """The Transcript and the new line as alternating messages, starting with the Participant.
+
+    A system note goes on the Participant's side, marked as such. Consecutive lines on the same side are
+    merged, and a Transcript the Character started opens with a placeholder for the Participant.
+    """
+    messages: list[ChatMessage] = []
+    lines = [*conversation.transcript, TranscriptLine(PARTICIPANT, line)]
+    for x in lines:
+        if x.speaker == SYSTEM:
+            role, text = "user", f"{NOTE_PREFIX} {x.text}"
+        else:
+            role, text = ("user" if x.speaker == PARTICIPANT else "assistant"), x.text
+        if messages and messages[-1].role == role:
+            messages[-1] = ChatMessage(role, f"{messages[-1].text}\n\n{text}")
+        else:
+            messages.append(ChatMessage(role, text))
+    if messages[0].role == "assistant":
+        messages.insert(0, ChatMessage("user", CALL_CONNECTED))
+    return messages
+
+
+def _spoken(text: str, cut_off: bool) -> str:
+    """The reply as it joins the Transcript: within the line limit, and never ending mid-word."""
+    spoken = text.strip()
+    if cut_off or len(spoken) > MAX_LINE_CHARS:
+        spoken = spoken[: MAX_LINE_CHARS - len(SILENCE)]
+        cut = spoken.rfind(" ")
+        spoken = (spoken[:cut] if cut > 0 else spoken).rstrip() + SILENCE
+    return spoken if spoken.strip(SILENCE) else SILENCE
