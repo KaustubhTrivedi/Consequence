@@ -123,6 +123,8 @@ def run_turn(
             "MATCH (t:Timeline {id: $t}) SET t.status = 'ended', t.end_reason = $reason",
             {"t": timeline_id, "reason": reason},
         )
+        # The call closes with the Timeline, in this Turn's transaction, so an ended Timeline has no live call.
+        conversations.close_on_end(tx, timeline_id, recorder.number - 1)
         # The Score is stored in the ending Turn's transaction, so an ended Timeline always has one.
         history = read_history(tx, timeline_id)
         events = {e.id: e for t in history.turns for e in t.cascade}

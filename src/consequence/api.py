@@ -331,22 +331,22 @@ def create_app(
 
     @app.post("/conversations/{conversation_id}/answer")
     def answer_conversation(conversation_id: str, request: Request) -> ConversationView:
-        """The Participant picks up a ringing call."""
+        """The Participant picks up a ringing call. 409 if it isn't ringing or its Timeline has ended."""
         try:
             return engine(request).answer_conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
-        except ConversationNotRinging as err:
+        except (ConversationNotRinging, TimelineEnded) as err:
             raise HTTPException(409, str(err)) from err
 
     @app.post("/conversations/{conversation_id}/decline")
     def decline_conversation(conversation_id: str, request: Request) -> ConversationView:
-        """The Participant refuses a ringing call. The declined call stays recorded."""
+        """The Participant refuses a ringing call. The declined call stays recorded. 409 as for answering."""
         try:
             return engine(request).decline_conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
-        except ConversationNotRinging as err:
+        except (ConversationNotRinging, TimelineEnded) as err:
             raise HTTPException(409, str(err)) from err
 
     @app.post("/conversations/{conversation_id}/say")

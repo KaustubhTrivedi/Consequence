@@ -1040,7 +1040,8 @@ def lead_briefing(world: WorldReader) -> str:
 
 def lead_rings(world: WorldReader) -> str | None:
     """The lead phones once the first Turn has passed if any booked VIP reservation's room is out of service."""
-    if world.sim_time < CLOCK_STEP_MINUTES:
+    # Simulated time is the Turn count times the Scenario's clock step, so one step in, Turn 1 has passed.
+    if world.sim_time < HOTEL.clock_step:
         return None
     rooms = world.entities("Room")
     out = [

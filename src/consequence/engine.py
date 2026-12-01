@@ -170,8 +170,9 @@ class Engine:
         """Branch `timeline_id` as it stood after Turn `at_turn` (0 is the initial world).
 
         The Branch gets a copy of the world at that point (ADR-0003) and shares the history up to it.
-        The parent is untouched. The Branch inherits the parent's Conversations up to the fork Turn as
-        history; then, as at any Turn 0, a Character's opening trigger may ring in the Branch.
+        The parent is untouched. The Branch inherits, as history, the parent's Conversations that opened
+        before the fork Turn, clipped to how they stood at the fork; then, as at any Turn 0, a Character's
+        opening trigger may ring in the Branch, including a call the parent rang after the fork Turn.
         """
         branch = self._store.run(lambda tx: branching.fork(tx, timeline_id, at_turn))
         self._update_calls(branch.timeline_id)
@@ -256,10 +257,11 @@ class Engine:
 
         Each accepted Turn advances the clock: the engine appends a clock Event to the Cascade,
         which time-based Rules react to. Afterwards the End Condition and the turn cap are checked,
-        and a Timeline that has ended raises TimelineEnded for every later submit.
+        and a Timeline that has ended raises TimelineEnded for every later submit. The ending Turn closes
+        the Timeline's open or ringing call in its own transaction.
 
         Once an accepted Turn has committed, the Timeline's calls follow it in their own small
-        transaction: an ended Timeline closes its call, otherwise a Character's opening trigger may ring.
+        transaction: a Character's opening trigger may ring.
         """
         try:
             accepted = self._store.run(
@@ -308,15 +310,18 @@ class Engine:
         return self._store.run(lambda tx: conversations.current(tx, timeline_id))
 
     def conversations(self, timeline_id: str) -> list[ConversationView]:
-        """The Timeline's Conversations, oldest first, including those a Branch inherits up to its fork Turn."""
+        """The Timeline's Conversations, oldest first, including those a Branch inherits: calls opened before
+        its fork Turn, each as it stood at the fork."""
         return self._store.run(lambda tx: conversations.in_lineage(tx, timeline_id))
 
     def answer_conversation(self, conversation_id: str) -> ConversationView:
-        """Pick up a ringing call: it opens, answered. Raises ConversationNotRinging otherwise."""
+        """Pick up a ringing call: it opens, answered. Raises ConversationNotRinging otherwise, and
+        TimelineEnded if its Timeline has ended."""
         return self._store.run(lambda tx: conversations.answer(tx, conversation_id))
 
     def decline_conversation(self, conversation_id: str) -> ConversationView:
-        """Refuse a ringing call: it closes, declined, and stays recorded. Raises ConversationNotRinging otherwise."""
+        """Refuse a ringing call: it closes, declined, and stays recorded. Raises ConversationNotRinging
+        otherwise, and TimelineEnded if its Timeline has ended."""
         return self._store.run(lambda tx: conversations.decline(tx, conversation_id))
 
     def append_exchange(
