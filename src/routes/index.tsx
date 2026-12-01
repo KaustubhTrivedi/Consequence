@@ -3,6 +3,11 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { z } from "zod";
 import { ComparePanel } from "#/components/ComparePanel";
+import {
+	CallControls,
+	ConversationPanel,
+	conversationKey,
+} from "#/components/ConversationPanel";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
 import {
 	type Accepted,
@@ -196,6 +201,9 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 					queryKey: ["score", timelineId],
 				});
 				await queryClient.invalidateQueries({ queryKey: ["run"] });
+				await queryClient.invalidateQueries({
+					queryKey: conversationKey(timelineId),
+				});
 			}
 			setSelectedEventId(null);
 			setOutcome(result);
@@ -288,6 +296,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				<span className="font-semibold">Hotel Crisis</span>
 				<span className="text-gray-500">Timeline {timelineId}</span>
 				{status.data && <ClockStatus status={status.data} />}
+				<CallControls timelineId={timelineId} ended={ended} />
 				<span className="ml-auto flex gap-3">
 					{HOTEL_LEGEND.map((item) => (
 						<span key={item.label} className="flex items-center gap-1">
@@ -320,6 +329,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 						/>
 					)}
 				</div>
+				<ConversationPanel timelineId={timelineId} />
 				<aside className="w-80 space-y-6 overflow-y-auto border-l p-4 text-sm">
 					{compareWith && comparison.isPending && (
 						<p className="text-gray-500">Comparing…</p>

@@ -32,6 +32,26 @@ class CascadeLimitExceeded(RuntimeError):
     """A Cascade ran past the limit. An engine fault, not a Rejected Action: nothing is persisted."""
 
 
+class UnknownCharacter(LookupError):
+    """No Character of the Scenario speaks for the given entity uid."""
+
+
+class UnknownConversation(LookupError):
+    """No Conversation has the given id."""
+
+
+class ConversationOpen(RuntimeError):
+    """The Timeline already has an open Conversation; at most one is open at a time."""
+
+    def __init__(self, timeline_id: str, conversation_id: str) -> None:
+        super().__init__(f"timeline {timeline_id} already has open conversation {conversation_id}")
+        self.conversation_id = conversation_id
+
+
+class ConversationClosed(RuntimeError):
+    """The Conversation has closed, so it takes no more lines and cannot close again."""
+
+
 @dataclass(frozen=True)
 class RunStarted:
     run_id: str
@@ -325,3 +345,31 @@ class Explanation:
     chain: list[CascadeEvent]
     highlight: list[str]
 
+
+
+@dataclass(frozen=True)
+class TranscriptLine:
+    """One line of a Conversation. `speaker` is "participant" or the Character's entity uid."""
+
+    speaker: str
+    text: str
+
+
+@dataclass(frozen=True)
+class ConversationView:
+    """A Conversation between the Participant and one Character, with its Transcript (an annotation only)."""
+
+    id: str
+    timeline_id: str
+    # The Character's entity uid.
+    character: str
+    # Who opened it: "participant", or the Scenario through a trigger (later).
+    opened_by: str
+    opening_reason: str | None
+    status: Literal["open", "closed"]
+    # "answered" once the call connects.
+    outcome: str | None
+    close_reason: str | None
+    # The number of Turns the Timeline had taken when the Conversation opened.
+    after_turn: int
+    transcript: list[TranscriptLine]

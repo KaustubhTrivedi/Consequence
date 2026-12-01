@@ -8,10 +8,11 @@ from consequence.graph_store import Transaction
 # Properties every entity node carries for the engine, never shown as world state.
 ENGINE_PROPS = ("uid", "timeline_id")
 # Labels and relationship types the engine owns; a Scenario may not use them.
-ENGINE_LABELS = {"Entity", "Run", "Timeline", "Turn", "Action", "Event", "ScoreLine"}
+ENGINE_LABELS = {"Entity", "Run", "Timeline", "Turn", "Action", "Event", "ScoreLine", "Conversation"}
 ENGINE_RELATIONSHIPS = {
     "HAS_TIMELINE", "FORKED_FROM", "IN_TIMELINE", "NEXT", "STARTED_BY", "ATTEMPTED_IN",
     "IN_TURN", "CAUSED_BY", "AFFECTED", "SCORED", "EVIDENCED_BY", "PERFORMED_BY",
+    "HELD_IN", "WITH",
 }
 # Scenario labels and relationship types are interpolated into Cypher (it cannot
 # parameterize them), so they must be plain identifiers.
@@ -52,5 +53,5 @@ def ensure_schema(tx: Transaction) -> None:
     )
     tx.execute("CREATE CONSTRAINT run_id IF NOT EXISTS FOR (r:Run) REQUIRE r.id IS UNIQUE")
     tx.execute("CREATE CONSTRAINT timeline_id IF NOT EXISTS FOR (t:Timeline) REQUIRE t.id IS UNIQUE")
-    for label in ("Turn", "Action", "Event", "ScoreLine"):
+    for label in ("Turn", "Action", "Event", "ScoreLine", "Conversation"):
         tx.execute(f"CREATE CONSTRAINT {label.lower()}_id IF NOT EXISTS FOR (n:{label}) REQUIRE n.id IS UNIQUE")

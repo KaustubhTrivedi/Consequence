@@ -974,6 +974,55 @@ def suggest(world: WorldReader) -> list[SuggestedAction]:
     return suggestions
 
 
+LEAD = "guest-vip-lead"
+LEAD_PERSONA = (
+    "You lead a wedding party of three VIP guests due to check in at The Linden Hotel within the hour, "
+    "and the hotel has you on the phone about a problem with your rooms. You are stressed but reasonable. "
+    "Keeping the party together matters most to you. You will accept rooms on floor 3 or the suite. "
+    "You are furious at any hint of the party being bumped to another hotel or split up."
+)
+
+
+def _room_state(room: dict) -> str:
+    if room["flooded"]:
+        return "flooded and out of service"
+    return "ready" if room["in_service"] else "out of service"
+
+
+def lead_briefing(world: WorldReader) -> str:
+    """What the wedding party lead knows: the party's reservations and the state of their rooms, the rooms
+    free right now, and the time left before the party arrives. Never other guests, the budget or staff."""
+    rooms = world.entities("Room")
+    minutes_left = VIP_ARRIVAL_MINUTES - world.sim_time
+    lines = [
+        f"Your party arrives in {minutes_left} minutes." if minutes_left > 0 else "Your party has arrived.",
+        "Your party's reservations:",
+    ]
+    for uid, reservation in world.entities("Reservation").items():
+        if not reservation["vip"]:
+            continue
+        holders = ", ".join(
+            "you" if g == LEAD else _name(world, g) for g in world.related(uid, "HOLDS", incoming=True)
+        )
+        reserved = "; ".join(
+            f"{rooms[r]['name']} on floor {rooms[r]['floor']}, {_room_state(rooms[r])}"
+            for r in world.related(uid, "RESERVED")
+        )
+        lines.append(f"- {reservation['name']} ({reservation['status']}) for {holders}: {reserved}")
+    free = [
+        uid
+        for uid, room in rooms.items()
+        if room["in_service"]
+        and not world.related(uid, "STAYS_IN", incoming=True)
+        and not world.related(uid, "RESERVED", incoming=True)
+    ]
+    lines.append("Rooms free right now:")
+    lines += [
+        f"- {rooms[r]['name']} on floor {rooms[r]['floor']}{', a suite' if rooms[r]['suite'] else ''}" for r in free
+    ] or ["- none"]
+    return "\n".join(lines)
+
+
 HOTEL = Scenario(
     name="hotel-crisis",
     build_world=build_world,
@@ -1055,7 +1104,13 @@ HOTEL = Scenario(
         Objective("Reputation", REPUTATION_POINTS, reputation),
     ),
     characters=(
-        # Persona, briefing, opening trigger and recap come with Conversations.
-        Character("guest-vip-lead", "Wedding party lead", ("accept_room_change",)),
+        # The opening trigger and recap come in later tickets.
+        Character(
+            LEAD,
+            "Wedding party lead",
+            ("accept_room_change",),
+            persona=LEAD_PERSONA,
+            briefing=lead_briefing,
+        ),
     ),
 )

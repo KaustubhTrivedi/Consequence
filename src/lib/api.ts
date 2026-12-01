@@ -375,3 +375,80 @@ export function fetchComparison(a: string, b: string): Promise<Comparison> {
 		`/compare?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}`,
 	);
 }
+
+/** A Character the Participant can call: the entity it speaks for, and its name. */
+export interface CharacterSummary {
+	uid: string;
+	name: string;
+}
+
+/** One line of a Conversation. `speaker` is PARTICIPANT or the Character's entity uid. */
+export interface TranscriptLine {
+	speaker: string;
+	text: string;
+}
+
+/** A Conversation between the Participant and one Character. Talking takes no Turn and changes nothing. */
+export interface Conversation {
+	id: string;
+	timeline_id: string;
+	/** The Character's entity uid. */
+	character: string;
+	opened_by: string;
+	opening_reason: string | null;
+	status: "open" | "closed";
+	outcome: string | null;
+	close_reason: string | null;
+	/** Turns the Timeline had taken when the Conversation opened. */
+	after_turn: number;
+	transcript: TranscriptLine[];
+}
+
+export interface SayResult {
+	reply: string;
+	ended: boolean;
+}
+
+/** Longest line the Participant may say in one exchange. */
+export const MAX_LINE_CHARS = 1000;
+
+export function fetchCharacters(): Promise<CharacterSummary[]> {
+	return request("/characters");
+}
+
+/** The Timeline's open Conversation, or null. */
+export function fetchCurrentConversation(
+	timelineId: string,
+): Promise<Conversation | null> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}/conversation`);
+}
+
+export function openConversation(
+	timelineId: string,
+	character: string,
+): Promise<Conversation> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}/conversations`, {
+		method: "POST",
+		body: JSON.stringify({ character }),
+	});
+}
+
+/** Say one line to the Character. A 503 means the Character's LLM is unavailable. */
+export function sayToCharacter(
+	conversationId: string,
+	text: string,
+): Promise<SayResult> {
+	return request(`/conversations/${encodeURIComponent(conversationId)}/say`, {
+		method: "POST",
+		body: JSON.stringify({ text }),
+	});
+}
+
+/** Hang up. */
+export function closeConversation(
+	conversationId: string,
+): Promise<Conversation> {
+	return request(`/conversations/${encodeURIComponent(conversationId)}/close`, {
+		method: "POST",
+	});
+}
