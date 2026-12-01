@@ -15,6 +15,8 @@ LEAD = "guest-vip-lead"
 class FakeChat:
     """Replies with numbered lines and records every exchange it is asked for."""
 
+    available = True
+
     def __init__(self):
         self.calls = []
 
@@ -27,6 +29,8 @@ class FakeChat:
 
 
 class UnavailableChat:
+    available = False
+
     def converse(self, system, messages, tools):
         raise ProviderUnavailable("no key")
 

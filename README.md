@@ -58,6 +58,18 @@ Other settings: `CONSEQUENCE_FRONTEND_ORIGIN` (CORS, default `http://localhost:3
 
 Tests and checks: `uv run pytest`, `npx tsc --noEmit -p .`, `npm run check`.
 
+## Voice Conversations
+
+Set these variables in the FastAPI environment before starting the API:
+
+- `ANTHROPIC_API_KEY` enables live Character replies and free-text decisions.
+- `ELEVENLABS_API_KEY` enables microphone transcription and spoken replies.
+- `ELEVENLABS_VOICE_GUEST_VIP_LEAD` optionally sets the Wedding party lead's voice. For any Character, uppercase its uid, replace non-alphanumeric characters with underscores, and append it to `ELEVENLABS_VOICE_`. Characters without an override use `ELEVENLABS_VOICE_ID` or the built-in default.
+
+In an open call, enable the microphone, hold **Hold to talk** while speaking, and release to send. You can type throughout the call. If speech or microphone access is unavailable, the panel uses text. If your browser blocks autoplay, use the reply's Play control.
+
+With `ELEVENLABS_API_KEY` set, `uv run scripts/speech_spike_check.py` checks Flash synthesis and Scribe in the terminal without a microphone.
+
 ## Regenerate the demo store
 
 ```bash

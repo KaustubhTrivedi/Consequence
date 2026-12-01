@@ -1,17 +1,17 @@
-// Collect 100 ms of little-endian PCM16 at a time for the Scribe WebSocket.
-class SpeechSpikeProcessor extends AudioWorkletProcessor {
+// Collect 100 ms of mono little-endian PCM16 at a time for Scribe.
+class SpeechProcessor extends AudioWorkletProcessor {
 	constructor() {
 		super();
-		this.recording = false;
+		this.take = null;
 		this.reset();
 		this.port.onmessage = ({ data }) => {
-			if (data === "start") {
+			if (data.type === "start") {
 				this.reset();
-				this.recording = true;
-			} else if (data === "stop" && this.recording) {
-				this.recording = false;
-				// Final chunk is zero-padded if the button was released between chunks.
-				this.send(true);
+				this.take = data.take;
+			} else if (this.take !== null) {
+				// The final chunk is zero-padded if released between chunks.
+				if (data.type === "commit") this.send(true);
+				this.take = null;
 			}
 		};
 	}
@@ -23,13 +23,16 @@ class SpeechSpikeProcessor extends AudioWorkletProcessor {
 	}
 
 	send(commit) {
-		this.port.postMessage({ audio: this.buffer, commit }, [this.buffer]);
+		this.port.postMessage(
+			{ audio: this.buffer, commit, take: this.take },
+			[this.buffer],
+		);
 		this.reset();
 	}
 
 	process(inputs) {
 		const channel = inputs[0]?.[0];
-		if (!this.recording || !channel) return true;
+		if (this.take === null || !channel) return true;
 		for (const sample of channel) {
 			const clamped = Math.max(-1, Math.min(1, sample));
 			this.samples.setInt16(
@@ -44,4 +47,4 @@ class SpeechSpikeProcessor extends AudioWorkletProcessor {
 	}
 }
 
-registerProcessor("speech-spike", SpeechSpikeProcessor);
+registerProcessor("speech", SpeechProcessor);

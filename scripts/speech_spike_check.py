@@ -1,7 +1,6 @@
 """Verify ElevenLabs TTS and token-only Scribe without a microphone."""
 
 import base64
-import os
 import re
 import sys
 from time import perf_counter
@@ -9,13 +8,7 @@ from time import perf_counter
 import httpx2
 from httpx2.websockets import HTTPXWSException, WebSocketSession, WebSocketUpgradeError
 
-from consequence.speech_spike import (
-    SCRIBE_URL,
-    SpeechError,
-    elevenlabs_client,
-    mint_scribe_token,
-    stream_speech,
-)
+from consequence.speech import SCRIBE_URL, ElevenLabsSpeechProvider, SpeechError, elevenlabs_client
 
 SENTENCE = "The quick brown fox jumps over the lazy dog and runs back home."
 SAMPLE_RATE = 16_000
@@ -24,9 +17,9 @@ CHUNK_BYTES = int(SAMPLE_RATE * CHUNK_SECONDS) * 2
 SCRIBE_TIMEOUT = 15
 
 
-def synthesize_pcm(client: httpx2.Client, key: str) -> tuple[bytes, float]:
+def synthesize_pcm(provider: ElevenLabsSpeechProvider) -> tuple[bytes, float]:
     started = perf_counter()
-    with stream_speech(client, key, SENTENCE, "pcm_16000") as response:
+    with provider.stream_speech(SENTENCE, output_format="pcm_16000") as response:
         chunks = response.iter_bytes()
         first = next(chunks, b"")
         first_byte_ms = (perf_counter() - started) * 1000
@@ -101,18 +94,18 @@ def transcribe(
 
 
 def main() -> int:
-    key = os.environ.get("ELEVENLABS_API_KEY")
-    if not key:
+    provider = ElevenLabsSpeechProvider()
+    if not provider.available:
         print("Set ELEVENLABS_API_KEY in the server-side environment.", file=sys.stderr)
         return 1
 
     try:
         with elevenlabs_client() as client:
-            pcm, first_byte_ms = synthesize_pcm(client, key)
+            pcm, first_byte_ms = synthesize_pcm(provider)
             print(f"TTS time to first byte: {first_byte_ms:.0f} ms", flush=True)
 
             started = perf_counter()
-            token = mint_scribe_token(client, key)
+            token = provider.mint_token()
             print(f"Token mint: {(perf_counter() - started) * 1000:.0f} ms", flush=True)
 
             transcript, first_partial_ms, committed_ms = transcribe(client, token, pcm)

@@ -12,6 +12,8 @@ from consequence.translator import CannotMap, Proposal, Translator
 
 
 class FakeProvider:
+    available = True
+
     def __init__(self, reply):
         self.reply = reply
         self.calls = []
@@ -22,6 +24,8 @@ class FakeProvider:
 
 
 class UnavailableProvider:
+    available = False
+
     def complete(self, system, user_text, tools):
         raise ProviderUnavailable("no key")
 

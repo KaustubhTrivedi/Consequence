@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 from os import PathLike
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, StringConstraints
 
@@ -46,6 +46,7 @@ from consequence.graph_store import GraphStore
 from consequence.llm import ClaudeProvider, LLMProvider, ProviderUnavailable
 from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
+from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider
 from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
 
 DEFAULT_STORE = "data/working.rl"
@@ -86,6 +87,16 @@ class SayResult(BaseModel):
     ended: bool
 
 
+class Capabilities(BaseModel):
+    voice: bool
+    character_llm: bool
+
+
+class SynthesisRequest(BaseModel):
+    conversation_id: str = Field(min_length=1)
+    text: str = Field(min_length=1)
+
+
 class CharacterSummary(BaseModel):
     uid: str
     name: str
@@ -107,10 +118,12 @@ def create_app(
     store_path: str | PathLike[str],
     frontend_origin: str = DEFAULT_FRONTEND_ORIGIN,
     provider: LLMProvider | None = None,
+    speech: SpeechProvider | None = None,
 ) -> FastAPI:
     llm = provider or ClaudeProvider()
     translator = Translator(llm)
     characters = CharacterService(llm)
+    speech_provider = speech if speech is not None else ElevenLabsSpeechProvider()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -128,13 +141,42 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    if os.environ.get("CONSEQUENCE_SPEECH_SPIKE") == "1":
-        from consequence.speech_spike import router as speech_router
-
-        app.include_router(speech_router)
 
     def engine(request: Request) -> Engine:
         return request.app.state.engine
+
+    @app.get("/capabilities")
+    def capabilities() -> Capabilities:
+        return Capabilities(voice=speech_provider.available, character_llm=llm.available)
+
+    def require_speech() -> None:
+        if not speech_provider.available:
+            raise HTTPException(503, "Speech is unavailable.")
+
+    @app.post("/speech/token")
+    def speech_token(response: Response) -> dict[str, str]:
+        require_speech()
+        try:
+            token = speech_provider.mint_token()
+        except SpeechError as err:
+            raise HTTPException(502, str(err)) from None
+        response.headers["Cache-Control"] = "no-store"
+        return {"token": token}
+
+    @app.post("/speech/synthesize", response_class=Response)
+    def synthesize(body: SynthesisRequest, request: Request) -> Response:
+        require_speech()
+        try:
+            call = engine(request).conversation(body.conversation_id)
+        except UnknownConversation:
+            raise HTTPException(403, "The Character did not say this line in the Conversation.") from None
+        if not any(line.speaker == call.character and line.text == body.text for line in call.transcript):
+            raise HTTPException(403, "The Character did not say this line in the Conversation.")
+        try:
+            audio = speech_provider.synthesize(call.character, body.text)
+        except SpeechError as err:
+            raise HTTPException(502, str(err)) from None
+        return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/runs", status_code=201)
     def start_run(body: StartRun, request: Request) -> RunStarted:
