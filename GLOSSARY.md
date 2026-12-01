@@ -35,8 +35,24 @@ A domain-specific definition of a world: its entities, its **Action** types and 
 _Avoid_: Game, module, level
 
 **Participant**:
-Whoever submits **Actions** in a **Run**: a person or, later, an AI actor. Showcase copy may call the human Participant a "trainee"; the engine never does.
+The person who plays a **Run** and confirms every **Action** before it is submitted. Showcase copy may call the Participant a "trainee"; the engine never does.
 _Avoid_: Player, user, trainee (outside showcase copy)
+
+**Character**:
+A **Scenario**-defined persona, played by an LLM, who speaks for one world entity. A Character acts only inside a **Conversation**, and only through the **Action** types the Scenario allows it.
+_Avoid_: NPC, agent, bot
+
+**Actor**:
+Who performs an **Action**: the **Participant** or a **Character**. Every Action records its actor.
+_Avoid_: Author, owner, source
+
+**Conversation**:
+An exchange between the **Participant** and one **Character**. Talking changes nothing. Each agreement it produces is a **Proposal**, and a confirmed one becomes its own **Turn**.
+_Avoid_: Call, chat, dialogue (as engine terms)
+
+**Transcript**:
+The text record of a **Conversation**, kept as an annotation on it. It is never world state, and nothing in the simulation reads it.
+_Avoid_: Log, recording
 
 ## Time
 
@@ -67,7 +83,7 @@ The part of Consequence that reads a **Participant**'s natural-language input an
 _Avoid_: Agent, assistant, parser
 
 **Proposal**:
-An **Action** the **Translator** suggests from natural-language input. The **Participant** must confirm it before it is submitted.
+An **Action** suggested by the **Translator** from natural-language input, or by a **Character** during a **Conversation**. The **Participant** must confirm it before it is submitted.
 _Avoid_: Suggestion (that is a ready-made **Action** the **Scenario** offers), intent
 
 **Chance Outcome**:
