@@ -292,6 +292,11 @@ class Engine:
         return self._store.run(lambda tx: conversations.open_conversation(tx, self._scenario, timeline_id, character))
 
     def conversation(self, conversation_id: str) -> ConversationView:
+        """One Conversation by id, as it stands in its own Timeline, unclipped.
+
+        A call a Branch inherits must be read through `conversations(branch_id)`, which clips it to the
+        fork. Reading it here by id shows the parent's full call.
+        """
         return self._store.run(lambda tx: conversations.read(tx, conversation_id))
 
     def current_conversation(self, timeline_id: str) -> ConversationView | None:

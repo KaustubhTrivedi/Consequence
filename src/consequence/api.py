@@ -362,6 +362,11 @@ def create_app(
 
     @app.get("/conversations/{conversation_id}")
     def conversation(conversation_id: str, request: Request) -> ConversationView:
+        """One Conversation by id, as it stands in its own Timeline, unclipped.
+
+        A call a Branch inherits must be read through the Branch's lineage (its Timeline's Conversations),
+        which clips it to the fork. By id it shows the parent's full call.
+        """
         try:
             return engine(request).conversation(conversation_id)
         except UnknownConversation as err:
