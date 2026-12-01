@@ -179,19 +179,7 @@ class Engine:
         return branch
 
     def suggested_actions(self, timeline_id: str) -> list[SuggestedAction]:
-        def read(tx: Transaction) -> list[SuggestedAction]:
-            rows = tx.execute("MATCH (t:Timeline {id: $t}) RETURN t.status AS status", {"t": timeline_id})
-            if not rows:
-                raise UnknownTimeline(timeline_id)
-            if rows[0]["status"] == "ended":
-                return []
-            now = timelines.turn_count(tx, timeline_id) * self._scenario.clock_step
-            suggestions = self._scenario.suggested_actions(world.TimelineReader(tx, timeline_id, now))
-            # Suggested Actions are the Participant's one-click Actions; a Character's are never offered.
-            character_only = actors.character_types(self._scenario)
-            return [s for s in suggestions if s.type not in character_only]
-
-        return self._store.run(read)
+        return self._store.run(lambda tx: turn.suggested_actions(tx, self._scenario, timeline_id))
 
     def history(self, timeline_id: str) -> History:
         """Every Turn in order with its Action and Cascade, and the Rejected Actions between them.
@@ -322,7 +310,7 @@ class Engine:
     def decline_conversation(self, conversation_id: str) -> ConversationView:
         """Refuse a ringing call: it closes, declined, and stays recorded. Raises ConversationNotRinging
         otherwise, and TimelineEnded if its Timeline has ended."""
-        return self._store.run(lambda tx: conversations.decline(tx, conversation_id))
+        return self._store.run(lambda tx: conversations.decline(tx, self._scenario, conversation_id))
 
     def append_exchange(
         self, conversation_id: str, lines: list[TranscriptLine], after: int | None = None
@@ -335,7 +323,7 @@ class Engine:
 
     def close_conversation(self, conversation_id: str, reason: str) -> ConversationView:
         """Close an open Conversation, recording why. Raises ConversationClosed if it already has."""
-        return self._store.run(lambda tx: conversations.close(tx, conversation_id, reason))
+        return self._store.run(lambda tx: conversations.close(tx, self._scenario, conversation_id, reason))
 
     def character_briefing(self, timeline_id: str, character: str) -> str:
         """What the Character knows of the Timeline's world right now, as the Scenario writes it.

@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { fetchCapabilities, MAX_LINE_CHARS, synthesizeSpeech } from "#/lib/api";
 import { connectScribe, openMicrophone } from "#/lib/speech";
@@ -40,7 +40,12 @@ function clearPlayback(player: Playback) {
 	player.url = undefined;
 }
 
+// Scribe commits on its own after about 36 s, so a hold is released before then.
+const MAX_HOLD_MS = 30_000;
+
 export function useConversationVoice(conversationId: string) {
+	const queryClient = useQueryClient();
+	const holdTimer = useRef<number | undefined>(undefined);
 	const capabilities = useQuery({
 		queryKey: ["capabilities"],
 		queryFn: ({ signal }) => fetchCapabilities(signal),
@@ -101,7 +106,9 @@ export function useConversationVoice(conversationId: string) {
 					? "Microphone permission was denied."
 					: error instanceof DOMException && error.name === "NotFoundError"
 						? "No microphone was found."
-						: "The microphone could not be opened.";
+						: error instanceof Error && !(error instanceof DOMException)
+							? error.message
+							: "The microphone could not be opened.";
 			setNote(`${detail} You can still type.`);
 			setPhase("off");
 		} finally {
@@ -160,18 +167,29 @@ export function useConversationVoice(conversationId: string) {
 					setNote("That transcript was too long. Try a shorter message.");
 				else onTranscript(line);
 			},
-			failed(message) {
+			failed(message, retry) {
+				window.clearTimeout(holdTimer.current);
+				if (retry) {
+					cancelRecording();
+					setNote(`${message} Try again, or type.`);
+					return;
+				}
 				disableMicrophone();
 				setNote(`${message} You can still type.`);
+				// Speech may have been switched off on the server since capabilities were read.
+				void queryClient.invalidateQueries({ queryKey: ["capabilities"] });
 			},
 		});
 		mic.mic.start();
+		window.clearTimeout(holdTimer.current);
+		holdTimer.current = window.setTimeout(() => release(press), MAX_HOLD_MS);
 		return true;
 	}
 
 	function release(press: number | string) {
 		const mic = capture.current;
 		if (mic.press !== press) return;
+		window.clearTimeout(holdTimer.current);
 		mic.press = undefined;
 		mic.mic?.stop(true);
 		setPhase("committing");
@@ -180,7 +198,16 @@ export function useConversationVoice(conversationId: string) {
 	async function playReply(text: string) {
 		const player = playback.current;
 		const element = audio.current;
-		if (!available || !capture.current.mic || !element || !text.trim()) return;
+		// The stored stand-in for a silent reply ("…") is never spoken.
+		const spoken = text.trim();
+		if (
+			!available ||
+			!capture.current.mic ||
+			!element ||
+			!spoken ||
+			spoken === "…"
+		)
+			return;
 		clearPlayback(player);
 		const request = new AbortController();
 		player.element = element;
@@ -250,7 +277,10 @@ export function ConversationVoiceControls({
 	if (voice.checking) return null;
 	if (!voice.available)
 		return (
-			<p className="text-gray-600">Voice is unavailable. You can type below.</p>
+			<p className="text-gray-600">
+				Voice is off because speech isn't configured on the server (or it
+				couldn't be reached). You can type below.
+			</p>
 		);
 
 	const ready = voice.phase === "ready" && !busy && !voice.audioBusy;

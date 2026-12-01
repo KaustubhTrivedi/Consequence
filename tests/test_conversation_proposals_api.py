@@ -239,6 +239,7 @@ def test_end_conversation_closes_the_call(tmp_path):
         closed = client.get(f"/conversations/{conversation}").json()
         assert closed["status"] == "closed" and closed["close_reason"] == "Character ended"
         assert [line["text"] for line in closed["transcript"]] == ["That's all.", "Thanks, goodbye."]
+        assert closed["recap"].startswith("Nothing was agreed.\nStill open:")
         assert client.get(f"/timelines/{timeline}/conversation").json() is None
         assert client.post(f"/conversations/{conversation}/say", json={"text": "Wait"}).status_code == 409
         assert len(provider.calls) == 1
@@ -256,6 +257,7 @@ def test_the_call_closes_after_twenty_exchanges_and_the_character_wraps_up(tmp_p
         closed = client.get(f"/conversations/{conversation}").json()
         assert closed["status"] == "closed" and closed["close_reason"] == "exchange cap"
         assert len(closed["transcript"]) == 40
+        assert closed["recap"].startswith("Nothing was agreed.")
         assert client.post(f"/conversations/{conversation}/say", json={"text": "More"}).status_code == 409
         assert len(provider.calls) == 20
 

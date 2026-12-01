@@ -438,6 +438,8 @@ def test_an_inherited_call_is_clipped_to_how_it_stood_at_the_fork(game):
     # Answered and spoken before the fork; what was said after Turn 2 is past the fork.
     assert (seen.id, seen.status, seen.outcome, seen.close_reason) == (call.id, "open", "answered", None)
     assert seen.transcript == [TranscriptLine("participant", "before Turn 2")]
+    # Still going at the fork, it has no recap there, whatever the parent's says once it closes.
+    assert seen.recap is None
     # The agreement committed in Turn 2 itself is in the Branch's history.
     assert engine.history(branch).turns[1].action.conversation_id == call.id
 
@@ -455,6 +457,7 @@ def test_an_inherited_call_is_clipped_to_how_it_stood_at_the_fork(game):
     # The parent's own view has it all.
     parent = engine.conversation(call.id)
     assert (parent.status, parent.close_reason, len(parent.transcript)) == ("closed", "hung up", 4)  # 3 lines, 1 note
+    assert parent.recap is not None
 
 
 def test_an_inherited_call_closed_before_the_fork_shows_closed(game):
@@ -470,6 +473,8 @@ def test_an_inherited_call_closed_before_the_fork_shows_closed(game):
     [inherited, own] = engine.conversations(branch)
     assert (inherited.id, inherited.status, inherited.close_reason) == (placed.id, "closed", "hung up")
     assert inherited.transcript == [TranscriptLine("participant", "hello")]
+    # Its recap was fixed when it closed, before the fork, from the history the Branch shares.
+    assert inherited.recap == engine.conversation(placed.id).recap == "Nothing was agreed."
     assert (own.timeline_id, own.status) == (branch, "ringing")
 
 
@@ -510,8 +515,9 @@ def test_the_ending_turn_closes_the_call_in_its_own_transaction(game, store):
     # A Branch forked at the ending Turn is ended too, and sees the call closed with it.
     at_end = engine.fork(main, BELLS.turn_cap).timeline_id
     assert [(c.status, c.close_reason) for c in engine.conversations(at_end)] == [("closed", "Timeline ended")]
+    assert engine.conversations(at_end)[0].recap == closed.recap is not None
     before_end = engine.fork(main, BELLS.turn_cap - 1).timeline_id
-    assert [(c.status, c.outcome) for c in engine.conversations(before_end)] == [("open", "answered")]
+    assert [(c.status, c.outcome, c.recap) for c in engine.conversations(before_end)] == [("open", "answered", None)]
 
 
 def test_a_ringing_call_cannot_be_answered_or_declined_on_an_ended_timeline(game, store):

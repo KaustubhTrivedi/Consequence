@@ -390,6 +390,32 @@ class ConversationView:
     # Timeline ended while it rang. None while it rings.
     outcome: str | None
     close_reason: str | None
+    # Plain text on what was agreed and what is still open, fixed when the call closed. None while it is going.
+    recap: str | None
     # The number of Turns the Timeline had taken when the Conversation opened.
     after_turn: int
     transcript: list[TranscriptLine]
+
+
+def highlight(events: list[CascadeEvent]) -> list[str]:
+    """Entity uids and relationship ids touched by `events`, in causal order, without repeats."""
+    ids_seen: list[str] = []
+    for event in events:
+        for c in event.changes:
+            if c.kind == "set":
+                ids = [c.entity]
+            elif c.kind == "link":
+                ids = [c.entity, c.relationship_id, c.after]
+            else:
+                ids = [c.entity, c.before]
+            ids_seen.extend(i for i in ids if i is not None and i not in ids_seen)
+    return ids_seen
+
+
+def touched(event: CascadeEvent) -> list[str]:
+    """Entity uids an Event's changes affected, in order of first appearance."""
+    uids: list[str] = []
+    for c in event.changes:
+        ends = [c.entity] if c.kind == "set" else [c.entity, c.after if c.kind == "link" else c.before]
+        uids.extend(u for u in ends if u not in uids)
+    return uids

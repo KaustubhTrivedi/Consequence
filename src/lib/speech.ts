@@ -65,7 +65,8 @@ export async function openMicrophone(
 export function connectScribe(callbacks: {
 	partial: (text: string) => void;
 	committed: (text: string, finished: boolean) => void;
-	failed: (error: string) => void;
+	// `retry` is true when only this hold failed and the microphone can stay on.
+	failed: (error: string, retry: boolean) => void;
 }) {
 	const abort = new AbortController();
 	const pending: AudioChunk[] = [];
@@ -85,10 +86,10 @@ export function connectScribe(callbacks: {
 		socket?.close();
 	}
 
-	function fail(message: string) {
+	function fail(message: string, retry = false) {
 		if (abort.signal.aborted) return;
 		close();
-		callbacks.failed(message);
+		callbacks.failed(message, retry);
 	}
 
 	function send({ audio, commit }: AudioChunk) {
@@ -156,6 +157,12 @@ export function connectScribe(callbacks: {
 						}
 						break;
 					case "warning":
+						break;
+					// Errors about this recording only: the next hold can work.
+					case "insufficient_audio_activity":
+					case "commit_throttled":
+					case "input_error":
+						fail("Scribe could not transcribe that recording.", true);
 						break;
 					default:
 						fail("Scribe could not transcribe this recording.");

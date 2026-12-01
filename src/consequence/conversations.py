@@ -17,7 +17,7 @@ fork. Every change to a call carries the Turn count it came after, like HELD_IN:
 JSON object, and the answer and close as `answered_after_turn` and `closed_after_turn`. A call closed as
 part of a Turn (the Timeline ending) counts as that Turn's, so it carries the count before it. Calls and
 lines recorded before these stamps existed read as stamped at open. The Actions agreed in an inherited call
-that the Branch sees are those in its own history. Inherited calls are the parent's history, never the
+that the Branch sees are those in its own history, and a call still going at the fork has no recap there. Inherited calls are the parent's history, never the
 Branch's current call, even one that was ringing or open at the fork. The Branch may place its own, and a
 call that rang after Turn N is not inherited, so the Branch's triggers can ring it again at creation.
 """
@@ -26,6 +26,7 @@ import json
 from typing import Any
 
 from consequence.graph_store import Transaction
+from consequence.history import read_history
 from consequence.results import (
     ConversationChanged,
     ConversationClosed,
@@ -39,7 +40,7 @@ from consequence.results import (
     UnknownConversation,
     UnknownTimeline,
 )
-from consequence.scenario import PARTICIPANT, Character, Scenario
+from consequence.scenario import PARTICIPANT, AgreedAction, Character, Scenario
 from consequence.timelines import after_turn_windows, turn_count
 from consequence.world import TimelineReader
 
@@ -123,20 +124,20 @@ def answer(tx: Transaction, conversation_id: str) -> ConversationView:
     return read(tx, conversation_id)
 
 
-def decline(tx: Transaction, conversation_id: str) -> ConversationView:
+def decline(tx: Transaction, scenario: Scenario, conversation_id: str) -> ConversationView:
     """The Participant refuses a ringing call. It stays in the graph as a declined call.
 
     Raises TimelineEnded if its Timeline has ended.
     """
-    call = _require_ringing(tx, conversation_id)
-    _set(
-        tx, conversation_id,
-        {"status": "closed", "outcome": "declined", "close_reason": DECLINED, "closed_after_turn": _now(tx, call)},
+    ringing = _require_ringing(tx, conversation_id)
+    _close(
+        tx, scenario, ringing,
+        {"status": "closed", "outcome": "declined", "close_reason": DECLINED, "closed_after_turn": _now(tx, ringing)},
     )
     return read(tx, conversation_id)
 
 
-def close_on_end(tx: Transaction, timeline_id: str, after_turn: int) -> None:
+def close_on_end(tx: Transaction, scenario: Scenario, timeline_id: str, after_turn: int) -> None:
     """Close the Timeline's open or ringing call because the Timeline has ended, inside the ending Turn's
     transaction, so an ended Timeline never keeps a live call. `after_turn` is the Turn count before the
     ending Turn: the close is part of that Turn."""
@@ -145,8 +146,8 @@ def close_on_end(tx: Transaction, timeline_id: str, after_turn: int) -> None:
         return
     # A call nobody answered before the end was missed; an answered one keeps its outcome.
     outcome = "missed" if current.status == "ringing" else current.outcome
-    _set(
-        tx, current.id,
+    _close(
+        tx, scenario, current,
         {"status": "closed", "outcome": outcome, "close_reason": TIMELINE_ENDED, "closed_after_turn": after_turn},
     )
 
@@ -277,10 +278,59 @@ def note_refusal(
         append(tx, conversation_id, [TranscriptLine(SYSTEM, note)])
 
 
-def close(tx: Transaction, conversation_id: str, reason: str) -> ConversationView:
+def close(tx: Transaction, scenario: Scenario, conversation_id: str, reason: str) -> ConversationView:
     conversation = _require_open(tx, conversation_id)
-    _set(tx, conversation_id, {"status": "closed", "close_reason": reason, "closed_after_turn": _now(tx, conversation)})
+    _close(
+        tx, scenario, conversation, {"status": "closed", "close_reason": reason, "closed_after_turn": _now(tx, conversation)}
+    )
     return read(tx, conversation_id)
+
+
+def _close(tx: Transaction, scenario: Scenario, conversation: ConversationView, props: dict[str, Any]) -> None:
+    """Close a call by any route, fixing its recap as the call ends: what was agreed, and what is still open then."""
+    _set(tx, conversation.id, props)
+    _set(tx, conversation.id, {"recap": _recap(tx, scenario, conversation)})
+
+
+def _recap(tx: Transaction, scenario: Scenario, conversation: ConversationView) -> str:
+    """The plain-text recap of a call: the Scenario's, or else the engine's domain-free list of outcomes."""
+    agreed = agreed_actions(tx, conversation)
+    spec = character(scenario, conversation.character)
+    if spec.recap is None:
+        return default_recap(spec, agreed)
+    world = TimelineReader(tx, conversation.timeline_id, turn_count(tx, conversation.timeline_id) * scenario.clock_step)
+    return spec.recap(world, agreed)
+
+
+def agreed_actions(tx: Transaction, conversation: ConversationView) -> list[AgreedAction]:
+    """The Actions agreed in the call, accepted and refused, in the order they were agreed."""
+    agreed: list[AgreedAction] = []
+    history = read_history(tx, conversation.timeline_id)
+    for turn in history.turns:
+        for rejected in turn.rejected_before:
+            if rejected.conversation_id == conversation.id:
+                agreed.append(AgreedAction(rejected.type, rejected.params, rejected.actor, "rejected", rejected.reasons))
+        if turn.action.conversation_id == conversation.id:
+            summary = turn.cascade[0].summary if turn.cascade else None
+            agreed.append(AgreedAction(turn.action.type, turn.action.params, turn.action.actor, "accepted", [], summary))
+    for rejected in history.rejected_after:
+        if rejected.conversation_id == conversation.id:
+            agreed.append(AgreedAction(rejected.type, rejected.params, rejected.actor, "rejected", rejected.reasons))
+    return agreed
+
+
+def default_recap(spec: Character, agreed: list[AgreedAction]) -> str:
+    """The engine's recap for a Character whose Scenario writes none: each agreed Action's outcome, no domain words."""
+    if not agreed:
+        return "Nothing was agreed."
+    lines = []
+    for action in agreed:
+        who = "the Participant" if action.actor == PARTICIPANT else spec.name if action.actor == spec.entity else action.actor
+        if action.status == "accepted":
+            lines.append(f"Accepted: {action.type} by {who}")
+        else:
+            lines.append(f"Refused: {action.type} by {who}: {'; '.join(action.reasons)}")
+    return "\n".join(lines)
 
 
 def _set(tx: Transaction, conversation_id: str, props: dict[str, Any]) -> None:
@@ -318,11 +368,14 @@ def _view(row: dict[str, Any], upto: int | None = None) -> ConversationView:
         return opened if value is None else value
 
     status, outcome, close_reason = props["status"], props.get("outcome"), props.get("close_reason")
+    recap = props.get("recap")
     lines = json.loads(props["transcript_json"])
     if upto is not None:
         lines = [x for x in lines if stamp(x.get("after_turn")) <= upto]
+        # The recap is fixed when the call closes. Closed by the fork, it was written from the history the
+        # fork shares, so it stands; still going at the fork, it has none yet.
         if status == "closed" and stamp(props.get("closed_after_turn")) > upto:
-            status, close_reason = "open", None
+            status, close_reason, recap = "open", None, None
         if status == "open" and (outcome != "answered" or stamp(props.get("answered_after_turn")) > upto):
             status, outcome = "ringing", None
     return ConversationView(
@@ -334,6 +387,7 @@ def _view(row: dict[str, Any], upto: int | None = None) -> ConversationView:
         status=status,
         outcome=outcome,
         close_reason=close_reason,
+        recap=recap,
         after_turn=opened,
         transcript=[TranscriptLine(x["speaker"], x["text"]) for x in lines],
     )
