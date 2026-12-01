@@ -197,3 +197,11 @@ def test_non_audio_synthesis_body_is_never_forwarded(elevenlabs):
         response = synthesize(client, conversation, REPLY)
         assert response.status_code == 502
         assert API_KEY not in response.text
+
+
+def test_synthesis_refuses_text_longer_than_any_saved_line(client):
+    conversation = open_call(client)
+
+    response = synthesize(client, conversation, "x" * 1001)
+
+    assert response.status_code == 422

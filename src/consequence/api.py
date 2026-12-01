@@ -109,7 +109,8 @@ class Capabilities(BaseModel):
 
 class SynthesisRequest(BaseModel):
     conversation_id: str = Field(min_length=1)
-    text: str = Field(min_length=1)
+    # Only a Character's saved line can be spoken, and saved lines are at most this long.
+    text: str = Field(min_length=1, max_length=MAX_LINE_CHARS)
 
 
 class CharacterSummary(BaseModel):
