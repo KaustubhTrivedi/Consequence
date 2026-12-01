@@ -172,6 +172,7 @@ def test_a_guest_cannot_be_relocated_into_a_room_the_lead_has_taken_for_the_part
 
     assert result.status == "rejected"
 
+
 def test_the_leads_persona_is_stressed_but_reasonable_and_keeps_the_party_together():
     [lead] = HOTEL.characters
     persona = lead.persona.lower()
