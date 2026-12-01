@@ -2,6 +2,7 @@
 
 from typing import get_args
 
+from consequence.conversations import SYSTEM
 from consequence.scenario import PARTICIPANT, Performer, Scenario
 
 
@@ -18,6 +19,8 @@ def check_registration(scenario: Scenario) -> None:
     for character in scenario.characters:
         if character.entity == PARTICIPANT:
             raise ValueError(f"Character entity {PARTICIPANT!r} is reserved for the Participant")
+        if character.entity == SYSTEM:
+            raise ValueError(f"Character entity {SYSTEM!r} is reserved for the engine's notes in a Transcript")
         if character.entity in seen:
             raise ValueError(f"more than one Character speaks for entity {character.entity!r}")
         seen.add(character.entity)

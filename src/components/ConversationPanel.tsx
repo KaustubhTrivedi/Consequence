@@ -1,4 +1,5 @@
-// Conversations with the Scenario's Characters. Talking takes no Turn and changes nothing in the world.
+// Conversations with the Scenario's Characters. Talking takes no Turn and changes nothing in the world:
+// an agreement appears as a Proposal card, and only confirming it submits an Action.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
@@ -11,13 +12,16 @@ import {
 	answerConversation,
 	type CharacterSummary,
 	type Conversation,
+	type ConversationProposal,
 	closeConversation,
 	declineConversation,
 	fetchCharacters,
+	fetchConversation,
 	fetchCurrentConversation,
 	MAX_LINE_CHARS,
 	openConversation,
 	PARTICIPANT,
+	SYSTEM,
 	sayToCharacter,
 } from "#/lib/api";
 
@@ -60,6 +64,12 @@ export function CallControls({
 		onError: () =>
 			queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) }),
 	});
+	const callOpen = Boolean(current.data);
+	const { reset } = open;
+	// Once the call is over, an earlier "already open" error no longer applies.
+	useEffect(() => {
+		if (!callOpen) reset();
+	}, [callOpen, reset]);
 	if (!characters.data?.length) return null;
 	const busy = Boolean(current.data) || open.isPending || ended;
 	return (
@@ -95,12 +105,36 @@ export function CallControls({
 	);
 }
 
-/** The ringing or open call, docked beside the graph: Answer and Decline while it rings, then the
- * Transcript, a typed line, and hang up. Renders nothing between calls. */
-export function ConversationPanel({ timelineId }: { timelineId: string }) {
+/** Confirms a Proposal: submits it as `proposal.actor`, linked to the Conversation it was agreed in. */
+export type ConfirmProposal = (
+	proposal: ConversationProposal,
+	conversationId: string,
+) => void;
+
+/**
+ * The ringing or open call, docked beside the graph: Answer and Decline while it rings, then the
+ * Transcript, a typed line, Proposal cards and hang up. A call the Character ended stays on screen,
+ * closed, until the Participant dismisses it, so its last reply can be read and heard. Renders nothing
+ * between calls.
+ */
+export function ConversationPanel({
+	timelineId,
+	onConfirm,
+	confirming,
+}: {
+	timelineId: string;
+	onConfirm: ConfirmProposal;
+	confirming: boolean;
+}) {
 	const current = useCurrentConversation(timelineId);
 	const characters = useCharacters();
-	const conversation = current.data;
+	// The call the Character just ended, kept until dismissed or another call comes in.
+	const [endedCall, setEndedCall] = useState<Conversation | null>(null);
+	const live = current.data;
+	useEffect(() => {
+		if (live && live.id !== endedCall?.id) setEndedCall(null);
+	}, [live, endedCall]);
+	const conversation = live ?? endedCall;
 	if (!conversation) return null;
 	const character = characters.data?.find(
 		(c) => c.uid === conversation.character,
@@ -120,6 +154,10 @@ export function ConversationPanel({ timelineId }: { timelineId: string }) {
 			timelineId={timelineId}
 			conversation={conversation}
 			character={character}
+			onConfirm={onConfirm}
+			confirming={confirming}
+			onEnded={setEndedCall}
+			onDismiss={() => setEndedCall(null)}
 		/>
 	);
 }
@@ -198,22 +236,38 @@ function OpenCall({
 	timelineId,
 	conversation,
 	character,
+	onConfirm,
+	confirming,
+	onEnded,
+	onDismiss,
 }: {
 	timelineId: string;
 	conversation: Conversation;
 	character: CharacterSummary | undefined;
+	onConfirm: ConfirmProposal;
+	confirming: boolean;
+	/** The Character ended the call (or it ran out of exchanges): keep it on screen, closed. */
+	onEnded: (closed: Conversation) => void;
+	onDismiss: () => void;
 }) {
+	const closed = conversation.status === "closed";
 	const name = character?.name ?? conversation.character;
 	const [text, setText] = useState("");
+	// The latest unconfirmed agreement. Dismissing it, confirming it or saying something new discards it.
+	const [proposal, setProposal] = useState<ConversationProposal | null>(null);
 	const voice = useConversationVoice(conversation.id);
 	const queryClient = useQueryClient();
 	const refetch = () =>
 		queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) });
 	const say = useMutation({
 		mutationFn: (line: string) => sayToCharacter(conversation.id, line),
-		onSuccess: async ({ reply }, line) => {
+		onMutate: () => setProposal(null),
+		onSuccess: async (result, line) => {
+			// Keep a draft typed while the reply was pending.
 			setText((draft) => (draft.trim() === line ? "" : draft));
-			void voice.playReply(reply);
+			setProposal(result.proposal);
+			void voice.playReply(result.reply);
+			if (result.ended) onEnded(await fetchConversation(conversation.id));
 			await refetch();
 		},
 		// A 409 means the call closed elsewhere.
@@ -231,7 +285,7 @@ function OpenCall({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: scroll whenever a line is added or sent.
 	useEffect(() => {
 		end.current?.scrollIntoView({ block: "end" });
-	}, [lines, say.isPending]);
+	}, [lines, say.isPending, proposal]);
 
 	const send = (input: string) => {
 		const line = input.trim();
@@ -246,19 +300,35 @@ function OpenCall({
 			className="flex w-80 flex-col border-l text-sm"
 		>
 			<div className="flex items-center gap-2 border-b px-4 py-3">
-				<span className="inline-block h-2 w-2 rounded-full bg-green-600" />
-				<span className="font-semibold">On a call with {name}</span>
-				<button
-					type="button"
-					disabled={hangUp.isPending}
-					onClick={() => {
-						voice.cancelRecording();
-						hangUp.mutate();
-					}}
-					className="ml-auto rounded bg-red-600 px-3 py-1 text-white hover:bg-red-700 disabled:opacity-50"
-				>
-					Hang up
-				</button>
+				<span
+					className={`inline-block h-2 w-2 rounded-full ${closed ? "bg-gray-400" : "bg-green-600"}`}
+				/>
+				<span className="font-semibold">
+					{closed
+						? `The call with ${name} has ended`
+						: `On a call with ${name}`}
+				</span>
+				{closed ? (
+					<button
+						type="button"
+						onClick={onDismiss}
+						className="ml-auto rounded border px-3 py-1 hover:bg-gray-100"
+					>
+						Close
+					</button>
+				) : (
+					<button
+						type="button"
+						disabled={hangUp.isPending}
+						onClick={() => {
+							voice.cancelRecording();
+							hangUp.mutate();
+						}}
+						className="ml-auto rounded bg-red-600 px-3 py-1 text-white hover:bg-red-700 disabled:opacity-50"
+					>
+						Hang up
+					</button>
+				)}
 			</div>
 			<ol className="flex-1 space-y-3 overflow-y-auto p-4">
 				{lines === 0 && !say.isPending && (
@@ -266,78 +336,103 @@ function OpenCall({
 						Say something to {name}. Talking takes no game time.
 					</li>
 				)}
-				{conversation.transcript.map((line, i) => (
-					<TranscriptEntry
-						// The Transcript only grows, so a line's position is stable.
+				{conversation.transcript.map((line, i) =>
+					line.speaker === SYSTEM ? (
 						// biome-ignore lint/suspicious/noArrayIndexKey: append-only list
-						key={i}
-						speaker={line.speaker === PARTICIPANT ? "You" : name}
-						text={line.text}
-						mine={line.speaker === PARTICIPANT}
-					/>
-				))}
+						<li key={i} className="text-center text-xs text-gray-500 italic">
+							{line.text}
+						</li>
+					) : (
+						<TranscriptEntry
+							// The Transcript only grows, so a line's position is stable.
+							// biome-ignore lint/suspicious/noArrayIndexKey: append-only list
+							key={i}
+							speaker={line.speaker === PARTICIPANT ? "You" : name}
+							text={line.text}
+							mine={line.speaker === PARTICIPANT}
+						/>
+					),
+				)}
 				{say.isPending && (
 					<>
 						<TranscriptEntry speaker="You" text={say.variables} mine />
 						<li className="text-gray-500">{name} is replying…</li>
 					</>
 				)}
+				{proposal && !say.isPending && (
+					<li>
+						<ProposalCard
+							proposal={proposal}
+							who={
+								proposal.actor === PARTICIPANT ? "You agree" : `${name} agrees`
+							}
+							confirming={confirming}
+							onConfirm={() => {
+								onConfirm(proposal, conversation.id);
+								setProposal(null);
+							}}
+							onDismiss={() => setProposal(null)}
+						/>
+					</li>
+				)}
 				<li ref={end} />
 			</ol>
-			<form
-				className="flex flex-col gap-2 border-t p-4"
-				onSubmit={(e) => {
-					e.preventDefault();
-					send(text);
-				}}
-			>
-				{unavailable && (
-					<p className="text-gray-600">
-						{say.error instanceof ApiError && say.error.detail
-							? say.error.detail
-							: "The Character can't reply right now."}
-					</p>
-				)}
-				{say.isError && !unavailable && (
-					<p className="text-red-600">
-						{say.error instanceof ApiError && say.error.detail
-							? say.error.detail
-							: say.error.message}
-					</p>
-				)}
-				{hangUp.isError && (
-					<p className="text-red-600">
-						Could not hang up: {hangUp.error.message}
-					</p>
-				)}
-				<ConversationVoiceControls
-					voice={voice}
-					busy={say.isPending || hangUp.isPending}
-					onTranscript={send}
-				/>
-
-				<textarea
-					value={text}
-					onChange={(e) => setText(e.target.value)}
-					onKeyDown={(e) => {
-						if (e.key === "Enter" && !e.shiftKey) {
-							e.preventDefault();
-							send(text);
-						}
+			{!closed && (
+				<form
+					className="flex flex-col gap-2 border-t p-4"
+					onSubmit={(e) => {
+						e.preventDefault();
+						send(text);
 					}}
-					rows={2}
-					maxLength={MAX_LINE_CHARS}
-					placeholder={`Say something to ${name}`}
-					className="rounded border px-2 py-1"
-				/>
-				<button
-					type="submit"
-					disabled={say.isPending || !text.trim()}
-					className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
 				>
-					{say.isPending ? "Sending…" : "Send"}
-				</button>
-			</form>
+					{unavailable && (
+						<p className="text-gray-600">
+							{say.error instanceof ApiError && say.error.detail
+								? say.error.detail
+								: "The Character can't reply right now."}
+						</p>
+					)}
+					{say.isError && !unavailable && (
+						<p className="text-red-600">
+							{say.error instanceof ApiError && say.error.detail
+								? say.error.detail
+								: say.error.message}
+						</p>
+					)}
+					{hangUp.isError && (
+						<p className="text-red-600">
+							Could not hang up: {hangUp.error.message}
+						</p>
+					)}
+					<ConversationVoiceControls
+						voice={voice}
+						busy={say.isPending || hangUp.isPending}
+						onTranscript={send}
+					/>
+
+					<textarea
+						value={text}
+						onChange={(e) => setText(e.target.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" && !e.shiftKey) {
+								e.preventDefault();
+								send(text);
+							}
+						}}
+						rows={2}
+						maxLength={MAX_LINE_CHARS}
+						placeholder={`Say something to ${name}`}
+						className="rounded border px-2 py-1"
+					/>
+					<button
+						type="submit"
+						disabled={say.isPending || !text.trim()}
+						className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
+					>
+						{say.isPending ? "Sending…" : "Send"}
+					</button>
+				</form>
+			)}
 		</aside>
 	);
 }
@@ -360,5 +455,64 @@ function TranscriptEntry({
 				{text}
 			</p>
 		</li>
+	);
+}
+
+function ProposalCard({
+	proposal,
+	who,
+	confirming,
+	onConfirm,
+	onDismiss,
+}: {
+	proposal: ConversationProposal;
+	who: string;
+	confirming: boolean;
+	onConfirm: () => void;
+	onDismiss: () => void;
+}) {
+	return (
+		<section
+			aria-label="Proposal"
+			className="rounded border border-amber-400 bg-amber-50 p-3"
+		>
+			<p className="text-xs font-semibold uppercase tracking-wide text-amber-800">
+				{who}:
+			</p>
+			<p className="my-2">{proposal.paraphrase}</p>
+			<div className="flex gap-2">
+				<button
+					type="button"
+					disabled={confirming}
+					onClick={onConfirm}
+					className="rounded bg-gray-900 px-3 py-1 text-white hover:bg-gray-700 disabled:opacity-50"
+				>
+					Confirm
+				</button>
+				<button
+					type="button"
+					onClick={onDismiss}
+					className="rounded border px-3 py-1 hover:bg-gray-100"
+				>
+					Dismiss
+				</button>
+			</div>
+		</section>
+	);
+}
+
+/** "Agreed during the call with <Character>", for an Action linked to a Conversation. */
+export function AgreedInCall({ conversationId }: { conversationId: string }) {
+	const conversation = useQuery({
+		queryKey: ["conversation-by-id", conversationId],
+		queryFn: () => fetchConversation(conversationId),
+		staleTime: Number.POSITIVE_INFINITY,
+	});
+	const characters = useCharacters();
+	const uid = conversation.data?.character;
+	if (!uid) return null;
+	const name = characters.data?.find((c) => c.uid === uid)?.name ?? uid;
+	return (
+		<p className="text-xs text-gray-500">Agreed during the call with {name}</p>
 	);
 }

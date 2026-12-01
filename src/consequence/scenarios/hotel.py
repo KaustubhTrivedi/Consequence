@@ -992,7 +992,7 @@ def suggest(world: WorldReader) -> list[SuggestedAction]:
 LEAD = "guest-vip-lead"
 LEAD_PERSONA = (
     "You lead a wedding party of three VIP guests due to check in at The Linden Hotel within the hour, "
-    "and you are calling The Linden Hotel about a problem with your rooms. You are stressed but reasonable. "
+    "and you are on the phone with The Linden Hotel about a problem with your rooms. You are stressed but reasonable. "
     "Keeping the party together matters most to you. You will accept rooms on floor 3 or the suite. "
     "You are furious at any hint of the party being bumped to another hotel or split up."
 )

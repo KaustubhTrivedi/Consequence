@@ -43,8 +43,10 @@ def test_the_lead_rings_after_turn_1_about_the_party_rooms_out_of_service(store)
     )
 
 
-def test_the_persona_has_the_lead_calling_the_hotel():
-    assert "calling The Linden Hotel" in LEAD_PERSONA
+def test_the_persona_is_neutral_about_who_placed_the_call():
+    # Who called is the Conversation's to say (opened_by), not the persona's.
+    assert "on the phone with The Linden Hotel" in LEAD_PERSONA
+    assert "calling" not in LEAD_PERSONA
 
 
 def with_floor_2_dry() -> World:

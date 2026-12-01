@@ -178,8 +178,8 @@ class Character:
     """A persona, played by an LLM, who speaks for one world entity (`entity`, its uid).
 
     A Character may submit only the Action types in `action_types`, each with performer "character",
-    and its Actions record its uid as their actor. The remaining fields are for Conversations and
-    are not used by the engine yet.
+    and its Actions record its uid as their actor. The remaining fields describe it in Conversations:
+    who it is, what it knows, when it rings first, and the recap after a call.
     """
 
     entity: str

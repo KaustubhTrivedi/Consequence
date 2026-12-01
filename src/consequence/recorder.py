@@ -5,6 +5,7 @@ import json
 from dataclasses import asdict
 from typing import Any
 
+from consequence.conversations import link_agreed
 from consequence.graph_store import Transaction
 from consequence.history import highlight
 from consequence.results import (
@@ -180,8 +181,13 @@ def record_rejection(
     reasons: list[str],
     actor: str,
     character: str | None,
+    conversation_id: str | None = None,
 ) -> Rejected:
-    """Record a Rejected Action with its reasons, after the Turn it was attempted in has rolled back."""
+    """Record a Rejected Action with its reasons, after the Turn it was attempted in has rolled back.
+
+    An Action agreed in a Conversation links to it like an accepted one. Recording it is not the engine's
+    reply to the Character: the caller adds that to the Transcript.
+    """
     require_timeline(tx, timeline_id)
     [row] = tx.execute(
         "MATCH (a:Action {status: 'rejected'})-[:ATTEMPTED_IN]->(:Timeline {id: $t}) RETURN count(a) AS n",
@@ -196,6 +202,7 @@ def record_rejection(
         {"t": timeline_id, "action": action, "after": turn_count(tx, timeline_id)},
     )
     link_performer(tx, timeline_id, action_id, character)
+    link_agreed(tx, action_id, conversation_id)
     return Rejected(action_id, reasons, actor)
 
 

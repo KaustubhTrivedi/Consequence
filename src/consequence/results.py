@@ -56,6 +56,14 @@ class ConversationNotRinging(RuntimeError):
     """Only a ringing Conversation can be answered or declined."""
 
 
+class ConversationChanged(RuntimeError):
+    """The Transcript changed after it was read, so an exchange built on the old one is refused."""
+
+
+class ConversationMismatch(ValueError):
+    """An Action submitted through a Conversation it doesn't belong to: another Timeline's, or another Character's."""
+
+
 @dataclass(frozen=True)
 class RunStarted:
     run_id: str
@@ -154,6 +162,8 @@ class ActionRecord:
     params: dict[str, Any]
     input_text: str | None
     actor: str
+    # The Conversation it was agreed in (AGREED_IN), or None.
+    conversation_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +174,8 @@ class RejectedRecord:
     input_text: str | None
     actor: str
     reasons: list[str]
+    # The Conversation it was agreed in (AGREED_IN), or None.
+    conversation_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -353,7 +365,8 @@ class Explanation:
 
 @dataclass(frozen=True)
 class TranscriptLine:
-    """One line of a Conversation. `speaker` is "participant" or the Character's entity uid."""
+    """One line of a Conversation. `speaker` is "participant", the Character's entity uid, or "system" for a
+    note from the engine, such as why an agreed Action was refused."""
 
     speaker: str
     text: str

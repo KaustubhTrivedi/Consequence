@@ -182,16 +182,25 @@ export function fetchSuggestions(
 	return request(`/timelines/${encodeURIComponent(timelineId)}/suggestions`);
 }
 
-/** Submit an Action. `actor` defaults to the Participant; a Character's entity uid submits as that Character. */
+/**
+ * Submit an Action. `actor` defaults to the Participant; a Character's entity uid submits as that Character.
+ * `conversationId` links it to the Conversation it was agreed in.
+ */
 export function submitAction(
 	timelineId: string,
 	action: Pick<SuggestedAction, "type" | "params">,
 	inputText?: string,
 	actor?: string,
+	conversationId?: string,
 ): Promise<ActionResult> {
 	return request(`/timelines/${encodeURIComponent(timelineId)}/actions`, {
 		method: "POST",
-		body: JSON.stringify({ ...action, input_text: inputText, actor }),
+		body: JSON.stringify({
+			...action,
+			input_text: inputText,
+			actor,
+			conversation_id: conversationId,
+		}),
 	});
 }
 
@@ -202,6 +211,8 @@ export interface ActionRecord {
 	input_text: string | null;
 	/** Who performed it: PARTICIPANT or a Character's entity uid. */
 	actor: string;
+	/** The Conversation it was agreed in, or null. */
+	conversation_id: string | null;
 }
 
 export interface RejectedRecord extends ActionRecord {
@@ -414,7 +425,10 @@ export interface CharacterSummary {
 	name: string;
 }
 
-/** One line of a Conversation. `speaker` is PARTICIPANT or the Character's entity uid. */
+/** The speaker of the engine's notes in a Transcript, such as why an agreed Action was refused. */
+export const SYSTEM = "system";
+
+/** One line of a Conversation. `speaker` is PARTICIPANT, the Character's entity uid, or SYSTEM. */
 export interface TranscriptLine {
 	speaker: string;
 	text: string;
@@ -440,9 +454,20 @@ export interface Conversation {
 	transcript: TranscriptLine[];
 }
 
+/** An agreement from a call, for the Participant to confirm. `actor` would perform it. Nothing is recorded until then. */
+export interface ConversationProposal {
+	type: string;
+	params: Record<string, PropValue>;
+	actor: string;
+	paraphrase: string;
+}
+
 export interface SayResult {
 	reply: string;
+	proposal: ConversationProposal | null;
+	/** Whether the call closed with this exchange, and why. */
 	ended: boolean;
+	close_reason: string | null;
 }
 
 /** Longest line the Participant may say in one exchange. */
@@ -450,6 +475,12 @@ export const MAX_LINE_CHARS = 1000;
 
 export function fetchCharacters(): Promise<CharacterSummary[]> {
 	return request("/characters");
+}
+
+export function fetchConversation(
+	conversationId: string,
+): Promise<Conversation> {
+	return request(`/conversations/${encodeURIComponent(conversationId)}`);
 }
 
 /** The Timeline's open or ringing Conversation, or null. Refetch after every Turn: a Character may ring. */

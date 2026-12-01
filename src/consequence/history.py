@@ -1,6 +1,7 @@
 """Reading a Timeline's recorded history back from the graph: Turns, Cascades, Rejected Actions and causal chains."""
 
 import json
+from dataclasses import replace
 from typing import Any
 
 from consequence.graph_store import Transaction
@@ -80,6 +81,22 @@ def read_history(tx: Transaction, timeline_id: str) -> History:
         for t in turns
     ]
     trailing = [r for _, group in sorted(rejected_after_turn.items()) for r in group]
+    agreed = agreed_in(
+        tx,
+        [t.action.id for t in turns]
+        + [r.id for t in turns for r in t.rejected_before]
+        + [r.id for r in trailing],
+    )
+    if agreed:
+        turns = [
+            replace(
+                t,
+                action=_with_conversation(t.action, agreed),
+                rejected_before=[_with_conversation(r, agreed) for r in t.rejected_before],
+            )
+            for t in turns
+        ]
+        trailing = [_with_conversation(r, agreed) for r in trailing]
     return History(timeline_id, turns, trailing)
 
 
@@ -110,7 +127,8 @@ def explain_event(tx: Transaction, event_id: str) -> Explanation:
         for r in chain_rows
     ]
     [a] = tx.execute(f"MATCH (a:Action {{id: $id}}) RETURN {ACTION_FIELDS}", {"id": chain[0].cause})
-    return Explanation(event_id, action_record(a), chain, highlight(chain))
+    action = _with_conversation(action_record(a), agreed_in(tx, [a["id"]]))
+    return Explanation(event_id, action, chain, highlight(chain))
 
 
 # What every read of an Action node `a` returns, for action_record() and rejected_record().
@@ -125,6 +143,19 @@ def rejected_record(row: dict[str, Any]) -> RejectedRecord:
     return RejectedRecord(
         row["id"], row["type"], json.loads(row["params"]), row["input_text"], _actor(row), json.loads(row["reasons"])
     )
+
+
+def agreed_in(tx: Transaction, action_ids: list[str]) -> dict[str, str]:
+    """The Conversation each of these Actions was agreed in, by Action id. Actions agreed in none are absent."""
+    rows = tx.execute(
+        "MATCH (a:Action)-[:AGREED_IN]->(c:Conversation) WHERE a.id IN $ids RETURN a.id AS action, c.id AS conversation",
+        {"ids": action_ids},
+    )
+    return {r["action"]: r["conversation"] for r in rows}
+
+
+def _with_conversation[R: (ActionRecord, RejectedRecord)](record: R, agreed: dict[str, str]) -> R:
+    return replace(record, conversation_id=agreed[record.id]) if record.id in agreed else record
 
 
 def _actor(row: dict[str, Any]) -> str:

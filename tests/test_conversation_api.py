@@ -72,18 +72,19 @@ def test_open_say_close(tmp_path):
 
         first = client.post(f"{url}/say", json={"text": "  Hello, this is the duty manager.  "})
         assert first.status_code == 200
-        assert first.json() == {"reply": "Reply 1.", "ended": False}
+        assert first.json() == {"reply": "Reply 1.", "proposal": None, "ended": False, "close_reason": None}
         second = client.post(f"{url}/say", json={"text": "Would floor 3 work?"})
-        assert second.json() == {"reply": "Reply 2.", "ended": False}
+        assert second.json() == {"reply": "Reply 2.", "proposal": None, "ended": False, "close_reason": None}
 
-        # The Transcript so far goes to the model as the conversation, rebuilt server-side, with no tools.
+        # The Transcript so far goes to the model as the conversation, rebuilt server-side.
         assert provider.calls[0][1] == [ChatMessage("user", "Hello, this is the duty manager.")]
         assert provider.calls[1][1] == [
             ChatMessage("user", "Hello, this is the duty manager."),
             ChatMessage("assistant", "Reply 1."),
             ChatMessage("user", "Would floor 3 work?"),
         ]
-        assert provider.calls[0][2] == [] and provider.calls[1][2] == []
+        # The Participant's line goes in the messages, never the system prompt.
+        assert all("duty manager" not in system and "Would floor 3 work?" not in system for system, _, _ in provider.calls)
 
         assert client.get(url).json()["transcript"] == [
             {"speaker": "participant", "text": "Hello, this is the duty manager."},

@@ -51,7 +51,7 @@ An exchange between the **Participant** and one **Character**. Talking changes n
 _Avoid_: Call, chat, dialogue (as engine terms)
 
 **Transcript**:
-The text record of a **Conversation**, kept as an annotation on it. It is never world state, and nothing in the simulation reads it.
+The text record of a **Conversation**, kept as an annotation on it. Besides what the **Participant** and the **Character** said, it holds the engine's system notes, such as why an **Action** agreed in the call was refused. It is never world state, and nothing in the simulation reads it.
 _Avoid_: Log, recording
 
 ## Time
