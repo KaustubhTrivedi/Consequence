@@ -99,6 +99,10 @@ def create_app(
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    if os.environ.get("CONSEQUENCE_SPEECH_SPIKE") == "1":
+        from consequence.speech_spike import router as speech_router
+
+        app.include_router(speech_router)
 
     def engine(request: Request) -> Engine:
         return request.app.state.engine
