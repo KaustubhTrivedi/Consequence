@@ -8,7 +8,7 @@ from dataclasses import replace
 import pytest
 from pydantic import BaseModel
 
-from consequence.engine import Engine
+from consequence.engine import ConversationMismatch, Engine
 from consequence.graph_store import GraphStore
 from consequence.scenario import (
     ActionType,
@@ -92,6 +92,16 @@ def game(store):
     return engine, engine.start_run(seed=1).timeline_id
 
 
+def act(engine, timeline, action_type, params, character):
+    """Submit as a Character, which acts only through an open Conversation with it: hang up any other call first."""
+    call = engine.current_conversation(timeline)
+    if call is None or call.character != character:
+        if call is not None:
+            engine.close_conversation(call.id, "hung up")
+        call = engine.open_conversation(timeline, character)
+    return engine.submit(timeline, action_type, params, actor=character, conversation_id=call.id)
+
+
 def actions(store, timeline):
     """Each Action attempted in the Timeline with its actor and the Timeline of the entity it was PERFORMED_BY."""
     def read(tx):
@@ -129,11 +139,11 @@ def test_the_participant_is_the_default_actor_and_effects_see_it(game, store):
 def test_a_character_action_sees_its_actor_in_preconditions_effects_and_rules(game, store):
     engine, timeline = game
 
-    refused = engine.submit(timeline, "poke", {"counter": "b"}, actor="keeper")
+    refused = act(engine, timeline, "poke", {"counter": "b"}, "keeper")
     assert refused.status == "rejected"
     assert refused.reasons == ["keeper does not look after b"]
 
-    result = engine.submit(timeline, "poke", {"counter": "a"}, actor="keeper")
+    result = act(engine, timeline, "poke", {"counter": "a"}, "keeper")
     assert result.status == "accepted"
     assert result.actor == "keeper"
     assert [e.summary for e in result.cascade[:2]] == ["keeper poked a", "noted for keeper"]
@@ -158,13 +168,15 @@ def test_the_participant_may_not_submit_a_character_action_type(game):
 def test_a_character_may_submit_only_its_own_action_types(game, store):
     engine, timeline = game
 
-    participant_type = engine.submit(timeline, "bump", {"counter": "a"}, actor="keeper")
-    others_type = engine.submit(timeline, "lock", {"counter": "a"}, actor="keeper")
-    unknown_type = engine.submit(timeline, "nope", {}, actor="keeper")
+    participant_type = act(engine, timeline, "bump", {"counter": "a"}, "keeper")
+    others_type = act(engine, timeline, "lock", {"counter": "a"}, "keeper")
 
     assert participant_type.reasons == ["Keeper may not bump"]
     assert others_type.reasons == ["Keeper may not lock"]
-    assert unknown_type.reasons == ["Keeper may not nope"]
+    # A type the Scenario doesn't know can't have been agreed in a call: refused outright, nothing recorded.
+    with pytest.raises(ConversationMismatch, match="nope"):
+        act(engine, timeline, "nope", {}, "keeper")
+    assert len(actions(store, timeline)) == 2
     assert engine.history(timeline).turns == []
     assert {actor for actor, _ in actions(store, timeline).values()} == {"keeper"}
 
@@ -186,15 +198,15 @@ def test_the_actor_check_runs_before_the_schema_check_and_preconditions(game):
 
     # Bad params and a failing precondition, but only the actor is reported.
     assert engine.submit(timeline, "poke", {"counter": 7}).reasons == ["the Participant may not poke"]
-    assert engine.submit(timeline, "bump", {}, actor="warden").reasons == ["Warden may not bump"]
-    assert engine.submit(timeline, "poke", {"counter": "b"}, actor="warden").reasons == ["Warden may not poke"]
+    assert act(engine, timeline, "bump", {}, "warden").reasons == ["Warden may not bump"]
+    assert act(engine, timeline, "poke", {"counter": "b"}, "warden").reasons == ["Warden may not poke"]
 
 
 def test_history_and_explain_name_each_actions_actor(game):
     engine, timeline = game
-    engine.submit(timeline, "poke", {"counter": "b"}, actor="keeper")
+    act(engine, timeline, "poke", {"counter": "b"}, "keeper")
     engine.submit(timeline, "bump", {"counter": "b"})
-    engine.submit(timeline, "poke", {"counter": "a"}, actor="keeper")
+    act(engine, timeline, "poke", {"counter": "a"}, "keeper")
     engine.submit(timeline, "bump", {"counter": "x"}, actor="stranger")
 
     history = engine.history(timeline)
@@ -209,11 +221,11 @@ def test_history_and_explain_name_each_actions_actor(game):
 
 def test_after_a_fork_each_timelines_actions_point_at_its_own_entity_copies(game, store):
     engine, timeline = game
-    parent_action = engine.submit(timeline, "poke", {"counter": "a"}, actor="keeper").action_id
+    parent_action = act(engine, timeline, "poke", {"counter": "a"}, "keeper").action_id
     branch = engine.fork(timeline, at_turn=1).timeline_id
 
-    branch_action = engine.submit(branch, "poke", {"counter": "a"}, actor="keeper").action_id
-    branch_refused = engine.submit(branch, "lock", {"counter": "a"}, actor="keeper").action_id
+    branch_action = act(engine, branch, "poke", {"counter": "a"}, "keeper").action_id
+    branch_refused = act(engine, branch, "lock", {"counter": "a"}, "keeper").action_id
 
     # A fork copies only entity-to-entity relationships, so the inherited Action still points at the
     # parent's keeper, while the Branch's own Actions point at the Branch's copy.
@@ -232,7 +244,7 @@ def test_compare_names_the_actor_behind_each_diverging_event(game):
     engine, timeline = game
     branch = engine.fork(timeline, at_turn=0).timeline_id
     engine.submit(timeline, "bump", {"counter": "a"})
-    engine.submit(branch, "poke", {"counter": "a"}, actor="keeper")
+    act(engine, branch, "poke", {"counter": "a"}, "keeper")
 
     comparison = engine.compare(timeline, branch)
 
@@ -258,6 +270,18 @@ def test_an_action_recorded_without_an_actor_reads_as_the_participants(game, sto
     assert history.rejected_after[0].actor == "participant"
     assert engine.explain(result.cascade[0].id).action.actor == "participant"
     assert rejected.status == "rejected"
+
+
+def test_a_character_cannot_act_outside_a_conversation(game, store):
+    engine, timeline = game
+
+    # Refused outright: a Character only ever acts on something agreed in a call, so nothing is recorded.
+    with pytest.raises(ConversationMismatch, match="Keeper can act only through an open Conversation"):
+        engine.submit(timeline, "poke", {"counter": "a"}, actor="keeper")
+    with pytest.raises(ConversationMismatch, match="Warden"):
+        engine.submit(timeline, "bump", {}, actor="warden")
+
+    assert actions(store, timeline) == {}
 
 
 @pytest.mark.parametrize(

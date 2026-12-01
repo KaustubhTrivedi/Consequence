@@ -193,7 +193,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 			conversationId,
 		}: {
 			action: Pick<SuggestedAction, "type" | "params">;
-			inputText?: string;
+			inputText?: string | null;
 			// A Proposal confirmed from a call: who performs it, and the Conversation it was agreed in.
 			actor?: string;
 			conversationId?: string;
@@ -354,10 +354,16 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				<ConversationPanel
 					timelineId={timelineId}
 					confirming={submit.isPending}
+					describe={(proposal) =>
+						world.data
+							? describeAction(proposal, world.data)
+							: proposal.type.replaceAll("_", " ")
+					}
 					onConfirm={(proposal, conversationId) =>
 						submit.mutate({
 							action: { type: proposal.type, params: proposal.params },
-							inputText: proposal.paraphrase,
+							// The validated Action is the record; the call's context is AGREED_IN and the Transcript.
+							inputText: null,
 							actor: proposal.actor,
 							conversationId,
 						})

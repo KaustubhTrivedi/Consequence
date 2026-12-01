@@ -4,6 +4,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
+	ConversationReplyAudio,
 	ConversationVoiceControls,
 	useConversationVoice,
 } from "#/components/ConversationVoice";
@@ -111,6 +112,9 @@ export type ConfirmProposal = (
 	conversationId: string,
 ) => void;
 
+/** The Action a Proposal would submit, in the showcase's words, as the Translator's card shows it. */
+export type DescribeProposal = (proposal: ConversationProposal) => string;
+
 /**
  * The ringing or open call, docked beside the graph: Answer and Decline while it rings, then the
  * Transcript, a typed line, Proposal cards and hang up. A call that closed (hung up, Character ended, exchange cap) stays on screen with its recap,
@@ -121,20 +125,49 @@ export function ConversationPanel({
 	timelineId,
 	onConfirm,
 	confirming,
+	describe,
 }: {
 	timelineId: string;
 	onConfirm: ConfirmProposal;
 	confirming: boolean;
+	describe: DescribeProposal;
 }) {
 	const current = useCurrentConversation(timelineId);
 	const characters = useCharacters();
-	// The call the Character just ended, kept until dismissed or another call comes in.
+	// The call that just closed, kept with its recap until dismissed or another call comes in.
 	const [endedCall, setEndedCall] = useState<Conversation | null>(null);
 	const live = current.data;
+	// The last call seen live. If it stops being current without the panel having kept it (the Timeline
+	// ended, or it closed elsewhere), it is fetched so its recap shows for every close route. A declined or
+	// missed call was never talked in, so it stays hidden.
+	const lastLive = useRef<string | null>(null);
 	useEffect(() => {
-		if (live && live.id !== endedCall?.id) setEndedCall(null);
+		if (live) {
+			lastLive.current = live.id;
+			if (live.id !== endedCall?.id) setEndedCall(null);
+			return;
+		}
+		const id = lastLive.current;
+		lastLive.current = null;
+		if (!id || endedCall?.id === id) return;
+		let cancelled = false;
+		fetchConversation(id)
+			.then((call) => {
+				if (
+					!cancelled &&
+					call.status === "closed" &&
+					call.outcome === "answered"
+				)
+					setEndedCall(call);
+			})
+			.catch(() => {});
+		return () => {
+			cancelled = true;
+		};
 	}, [live, endedCall]);
-	const conversation = live ?? endedCall;
+	// Until the refetch lands, `live` may still be the open copy of the call that just closed.
+	const conversation =
+		endedCall && live?.id === endedCall.id ? endedCall : (live ?? endedCall);
 	if (!conversation) return null;
 	const character = characters.data?.find(
 		(c) => c.uid === conversation.character,
@@ -156,6 +189,7 @@ export function ConversationPanel({
 			character={character}
 			onConfirm={onConfirm}
 			confirming={confirming}
+			describe={describe}
 			onEnded={setEndedCall}
 			onDismiss={() => setEndedCall(null)}
 		/>
@@ -238,6 +272,7 @@ function OpenCall({
 	character,
 	onConfirm,
 	confirming,
+	describe,
 	onEnded,
 	onDismiss,
 }: {
@@ -246,6 +281,7 @@ function OpenCall({
 	character: CharacterSummary | undefined;
 	onConfirm: ConfirmProposal;
 	confirming: boolean;
+	describe: DescribeProposal;
 	/** The call closed (hung up, Character ended, or out of exchanges): keep it on screen with its recap. */
 	onEnded: (closed: Conversation) => void;
 	onDismiss: () => void;
@@ -255,7 +291,8 @@ function OpenCall({
 	const [text, setText] = useState("");
 	// The latest unconfirmed agreement. Dismissing it, confirming it or saying something new discards it.
 	const [proposal, setProposal] = useState<ConversationProposal | null>(null);
-	const voice = useConversationVoice(conversation.id);
+	// The microphone closes with the call; the last reply stays playable.
+	const voice = useConversationVoice(conversation.id, !closed);
 	const queryClient = useQueryClient();
 	const refetch = () =>
 		queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) });
@@ -270,9 +307,12 @@ function OpenCall({
 			if (result.ended) onEnded(await fetchConversation(conversation.id));
 			await refetch();
 		},
-		// A 409 means the call closed elsewhere.
-		onError: (error) => {
-			if (error instanceof ApiError && error.status === 409) refetch();
+		// A 409 means the call closed elsewhere, or moved on (a refused agreement's note, or another exchange)
+		// while this line was in flight. The line wasn't saved: give it back to say again.
+		onError: (error, line) => {
+			if (!(error instanceof ApiError && error.status === 409)) return;
+			setText((draft) => (draft.trim() ? draft : line));
+			refetch();
 		},
 	});
 	const hangUp = useMutation({
@@ -282,6 +322,7 @@ function OpenCall({
 		onSettled: refetch,
 	});
 	const unavailable = say.error instanceof ApiError && say.error.status === 503;
+	const movedOn = say.error instanceof ApiError && say.error.status === 409;
 	const end = useRef<HTMLLIElement>(null);
 	const lines = conversation.transcript.length;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: scroll whenever a line is added or sent.
@@ -365,6 +406,7 @@ function OpenCall({
 					<li>
 						<ProposalCard
 							proposal={proposal}
+							action={describe(proposal)}
 							who={
 								proposal.actor === PARTICIPANT ? "You agree" : `${name} agrees`
 							}
@@ -379,6 +421,7 @@ function OpenCall({
 				)}
 				<li ref={end} />
 			</ol>
+			<ConversationReplyAudio voice={voice} />
 			{closed && conversation.recap && (
 				<section aria-label="Call recap" className="border-t p-4">
 					<p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
@@ -402,7 +445,13 @@ function OpenCall({
 								: "The Character can't reply right now."}
 						</p>
 					)}
-					{say.isError && !unavailable && (
+					{movedOn && (
+						<p className="text-gray-600">
+							The call moved on while you were speaking, so your line wasn't
+							sent. It's back in the box: send it again.
+						</p>
+					)}
+					{say.isError && !unavailable && !movedOn && (
 						<p className="text-red-600">
 							{say.error instanceof ApiError && say.error.detail
 								? say.error.detail
@@ -470,12 +519,15 @@ function TranscriptEntry({
 
 function ProposalCard({
 	proposal,
+	action,
 	who,
 	confirming,
 	onConfirm,
 	onDismiss,
 }: {
 	proposal: ConversationProposal;
+	/** The Action that Confirm submits, in words. */
+	action: string;
 	who: string;
 	confirming: boolean;
 	onConfirm: () => void;
@@ -489,7 +541,8 @@ function ProposalCard({
 			<p className="text-xs font-semibold uppercase tracking-wide text-amber-800">
 				{who}:
 			</p>
-			<p className="my-2">{proposal.paraphrase}</p>
+			<p className="mt-2">{proposal.paraphrase}</p>
+			<p className="mb-2 mt-1 text-gray-700">{action}</p>
 			<div className="flex gap-2">
 				<button
 					type="button"

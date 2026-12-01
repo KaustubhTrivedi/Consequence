@@ -41,8 +41,9 @@ def run_turn(
 ) -> Accepted:
     """One Turn inside its transaction. Raises Refused for an actor, schema or precondition failure.
 
-    With a `conversation_id`, the Conversation must fit (open, in this Timeline, with this Character) before
-    anything else is checked; if it doesn't, the submit is refused outright and nothing is recorded.
+    Provenance is checked before anything else (see conversations.check_provenance): a Character acts only
+    through an open Conversation with it, and a Conversation must fit the submit. If it doesn't, the submit
+    is refused outright and nothing is recorded.
     """
     # Everything is decided inside the Turn's transaction, so an ended Timeline is
     # refused before anything else, and the turn cap is the one stored on the Timeline.
@@ -56,8 +57,8 @@ def run_turn(
     if rows[0]["status"] == "ended":
         raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
     turn_cap = rows[0]["cap"]
-    if conversation_id is not None:
-        conversations.check_agreement(tx, conversation_id, timeline_id, actor, scenario)
+    # Where the Action was agreed comes first: a submit that fails it is a request error and records nothing.
+    conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id)
     # Who may act comes before what the Action says: an actor refusal reports nothing else.
     if refused := actors.refusal(scenario, actor, action_type):
         raise Refused([refused], params)

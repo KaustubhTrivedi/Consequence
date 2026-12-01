@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 
 from consequence.api import create_app
 from consequence.llm import ChatReply
+from consequence.offers import Offer
 
 LEAD = "guest-vip-lead"
 
@@ -116,6 +117,10 @@ def test_closing_a_call_returns_its_recap_and_get_keeps_it(client):
     url = f"/conversations/{ringing['id']}"
     client.post(f"{url}/answer")
     assert client.get(url).json()["recap"] is None
+    # Offered as a Proposal in the call, as the Character service (or a script) would.
+    client.app.state.offers.offer(
+        ringing["id"], timeline, Offer("accept_room_change", {"reservation": "res-202", "room": "room-501"}, LEAD)
+    )
     agreed = client.post(
         f"/timelines/{timeline}/actions",
         json={

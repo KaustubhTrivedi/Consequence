@@ -46,6 +46,7 @@ from consequence.engine import (
 )
 from consequence.graph_store import GraphStore
 from consequence.llm import ClaudeProvider, LLMProvider, ProviderUnavailable
+from consequence.offers import NotOffered, Offer, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
 from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider
@@ -64,12 +65,14 @@ class ForkAt(BaseModel):
 
 
 class SubmitAction(BaseModel):
-    type: str
+    type: str = Field(min_length=1, max_length=100)
     params: dict[str, Any] = Field(default_factory=dict)
-    input_text: str | None = None
+    # The natural-language input it came from, kept as an annotation. A confirmed call Proposal sends none.
+    input_text: str | None = Field(default=None, max_length=MAX_INPUT_CHARS)
     # Who performs it: the Participant, or a Character's entity uid. The engine checks it first.
     actor: str = Field(default=PARTICIPANT, min_length=1, max_length=100)
-    # The Conversation it was agreed in: it must be open, in this Timeline, and with the acting Character.
+    # The Conversation it was agreed in. The submit must exactly match a Proposal offered there, and a
+    # Character's Action always needs one.
     conversation_id: str | None = Field(default=None, min_length=1, max_length=200)
 
 
@@ -140,6 +143,8 @@ def create_app(
     translator = Translator(llm)
     characters = CharacterService(llm)
     speech_provider = speech if speech is not None else ElevenLabsSpeechProvider()
+    # Proposals offered in each Conversation: in memory only, so a restart forgets them (AGENTS.md, Provenance).
+    offers = ProposalOffers()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -151,6 +156,7 @@ def create_app(
             store.close()
 
     app = FastAPI(title="Consequence", lifespan=lifespan)
+    app.state.offers = offers
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[frontend_origin],
@@ -244,12 +250,39 @@ def create_app(
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
+    def refuse_unoffered(sim: Engine, conversation_id: str) -> HTTPException:
+        """Why a conversation-linked submit matching no offer is refused: 409 if the call isn't open, else 422."""
+        try:
+            call = sim.conversation(conversation_id)
+        except UnknownConversation:
+            return HTTPException(422, f"unknown conversation {conversation_id}")
+        if call.status != "open":
+            return HTTPException(409, f"conversation {conversation_id} is {call.status}")
+        return HTTPException(
+            422,
+            f"this Action was not offered in conversation {conversation_id}: only a Proposal offered there, "
+            "exactly as offered, can be confirmed",
+        )
+
     @app.post("/timelines/{timeline_id}/actions")
     def submit(timeline_id: str, body: SubmitAction, request: Request) -> Accepted | Rejected:
+        """Submit an Action. With `conversation_id`, it must exactly match a Proposal offered in that call
+        (type, params after validation, actor), or it's a 422 and nothing is recorded; each offer is used once.
+        A Character's Action needs a `conversation_id`."""
+        sim = engine(request)
+
+        def run() -> Accepted | Rejected:
+            return sim.submit(timeline_id, body.type, body.params, body.input_text, body.actor, body.conversation_id)
+
         try:
-            return engine(request).submit(
-                timeline_id, body.type, body.params, body.input_text, body.actor, body.conversation_id
-            )
+            if body.conversation_id is None:
+                result = run()
+            else:
+                offer = normalised(sim.scenario, body.type, body.params, body.actor)
+                try:
+                    result = offers.redeem(body.conversation_id, offer, run)
+                except NotOffered:
+                    raise refuse_unoffered(sim, body.conversation_id) from None
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except UnknownConversation as err:
@@ -258,6 +291,10 @@ def create_app(
             raise HTTPException(422, str(err)) from err
         except (TimelineEnded, ConversationClosed) as err:
             raise HTTPException(409, str(err)) from err
+        if isinstance(result, Accepted) and result.ended:
+            # The ending Turn closed the Timeline's call.
+            offers.drop_timeline(timeline_id)
+        return result
 
     @app.post("/timelines/{timeline_id}/translate")
     def translate(
@@ -343,6 +380,7 @@ def create_app(
     @app.post("/conversations/{conversation_id}/decline")
     def decline_conversation(conversation_id: str, request: Request) -> ConversationView:
         """The Participant refuses a ringing call. The declined call stays recorded. 409 as for answering."""
+        offers.drop(conversation_id)
         try:
             return engine(request).decline_conversation(conversation_id)
         except UnknownConversation as err:
@@ -361,6 +399,7 @@ def create_app(
         """
         try:
             reply = characters.say(engine(request), conversation_id, body.text)
+            timeline_id = engine(request).conversation(conversation_id).timeline_id
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationClosed, ConversationChanged, UnknownCharacter) as err:
@@ -370,6 +409,14 @@ def create_app(
                 503, f"Conversations are unavailable: {err}. Suggested actions still work."
             ) from err
         proposal = reply.proposal
+        if reply.ended:
+            offers.drop(conversation_id)
+        else:
+            # The line was said: earlier offers go, and this reply's Proposal, if any, stands instead.
+            offers.replace(
+                conversation_id, timeline_id,
+                [Offer(proposal.type, proposal.params, proposal.actor)] if proposal else [],
+            )
         return SayResult(
             reply=reply.text,
             proposal=ConversationProposal(
@@ -381,7 +428,8 @@ def create_app(
 
     @app.post("/conversations/{conversation_id}/close")
     def close_conversation(conversation_id: str, request: Request) -> ConversationView:
-        """The Participant hangs up."""
+        """The Participant hangs up. The call's offered Proposals go with it."""
+        offers.drop(conversation_id)
         try:
             return engine(request).close_conversation(conversation_id, HUNG_UP)
         except UnknownConversation as err:

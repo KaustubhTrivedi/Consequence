@@ -57,6 +57,10 @@ SCENARIO = "scenario"
 _IN_PROGRESS = ["ringing", "open"]
 # The speaker of a Transcript line the engine adds, such as why an agreed Action was refused.
 SYSTEM = "system"
+# How many refusal notes a call takes, and how long one may be: every refusal is still recorded as a
+# Rejected Action, but the Character hears of only the first MAX_NOTES.
+MAX_NOTES = 20
+MAX_NOTE_CHARS = 1000
 
 _READ = (
     "MATCH (c:Conversation {id: $c})-[h:HELD_IN]->(t:Timeline) "
@@ -217,12 +221,19 @@ def in_lineage(tx: Transaction, timeline_id: str) -> list[ConversationView]:
 
 
 def append(
-    tx: Transaction, conversation_id: str, lines: list[TranscriptLine], after: int | None = None
+    tx: Transaction,
+    conversation_id: str,
+    lines: list[TranscriptLine],
+    after: int | None = None,
+    close_reason: str | None = None,
+    scenario: Scenario | None = None,
 ) -> ConversationView:
     """Add lines to an open Conversation's Transcript. Only the Participant, its Character and the engine speak.
 
     `after` is the Transcript length the lines were written against. If it has changed since, another
-    exchange or note got in first and the lines are refused with ConversationChanged.
+    exchange or note got in first and the lines are refused with ConversationChanged. With `close_reason`
+    (and the `scenario`, for the recap), the call closes in the same write, so a last exchange is never
+    saved on a call that then fails to close.
     """
     conversation = _require_open(tx, conversation_id)
     if after is not None and len(conversation.transcript) != after:
@@ -237,6 +248,10 @@ def append(
     tx.execute(
         "MATCH (c:Conversation {id: $c}) SET c.transcript_json = $j", {"c": conversation_id, "j": json.dumps(stored)}
     )
+    if close_reason is not None:
+        if scenario is None:
+            raise ValueError("closing a call needs its Scenario, for the recap")
+        return close(tx, scenario, conversation_id, close_reason)
     return read(tx, conversation_id)
 
 
@@ -245,14 +260,29 @@ def exchanges(conversation: ConversationView) -> int:
     return sum(1 for line in conversation.transcript if line.speaker == PARTICIPANT)
 
 
-def check_agreement(tx: Transaction, conversation_id: str, timeline_id: str, actor: str, scenario: Scenario) -> None:
-    """Refuse to submit an Action through a Conversation that isn't open, is another Timeline's, or is
-    with a different Character than the one acting. The Participant may act through any open call."""
+def check_provenance(
+    tx: Transaction, scenario: Scenario, timeline_id: str, actor: str, action_type: str, conversation_id: str | None
+) -> None:
+    """Refuse, before anything is recorded, a submit that can't have been agreed where it claims.
+
+    A Character acts only through an open Conversation with it, in this Timeline. A submit through a
+    Conversation must name an open call held in this Timeline (a call a Branch only inherits is its parent's),
+    an actor in that call (the Participant or its Character) and an Action type the Scenario knows, so a
+    refusal note in the call only ever names the call's own speakers and the Scenario's own Actions.
+    Raises UnknownConversation, ConversationClosed or ConversationMismatch.
+    """
+    if conversation_id is None:
+        speaker = next((c for c in scenario.characters if c.entity == actor), None)
+        if speaker is not None:
+            raise ConversationMismatch(f"{speaker.name} can act only through an open Conversation with them")
+        return
     conversation = _require_open(tx, conversation_id)
     if conversation.timeline_id != timeline_id:
         raise ConversationMismatch(f"conversation {conversation_id} is held in timeline {conversation.timeline_id}")
-    if actor != PARTICIPANT and any(c.entity == actor for c in scenario.characters) and actor != conversation.character:
-        raise ConversationMismatch(f"conversation {conversation_id} is not with {actor}")
+    if actor not in (PARTICIPANT, conversation.character):
+        raise ConversationMismatch(f"{actor!r} is not in conversation {conversation_id}")
+    if not any(kind.name == action_type for kind in scenario.action_types):
+        raise ConversationMismatch(f"unknown action type {action_type!r}: nothing like it can be agreed in a call")
 
 
 def link_agreed(tx: Transaction, action_id: str, conversation_id: str | None) -> None:
@@ -270,12 +300,19 @@ def link_agreed(tx: Transaction, action_id: str, conversation_id: str | None) ->
 def note_refusal(
     tx: Transaction, scenario: Scenario, conversation_id: str, action_type: str, actor: str, reasons: list[str]
 ) -> None:
-    """Tell the Character, through a system note in the Transcript, why an Action agreed in the call was refused."""
-    speaker = next((c for c in scenario.characters if c.entity == actor), None)
-    who = "the participant" if actor == PARTICIPANT else speaker.name if speaker else actor
-    note = f"The simulation refused {action_type} by {who}: {'; '.join(reasons)}"
-    if read(tx, conversation_id).status == "open":
-        append(tx, conversation_id, [TranscriptLine(SYSTEM, note)])
+    """Tell the Character, through a system note in the Transcript, why an Action agreed in the call was refused.
+
+    check_provenance has made sure the actor is in the call and the type is the Scenario's. The note names the
+    Action in words, reads at most MAX_NOTE_CHARS, and a call takes at most MAX_NOTES of them.
+    """
+    conversation = read(tx, conversation_id)
+    if conversation.status != "open" or sum(1 for x in conversation.transcript if x.speaker == SYSTEM) >= MAX_NOTES:
+        return
+    who = "the participant" if actor == PARTICIPANT else character(scenario, actor).name
+    note = f"The simulation refused {action_type.replace('_', ' ')} by {who}: {'; '.join(reasons)}"
+    if len(note) > MAX_NOTE_CHARS:
+        note = note[: MAX_NOTE_CHARS - 1].rstrip() + "…"
+    append(tx, conversation_id, [TranscriptLine(SYSTEM, note)])
 
 
 def close(tx: Transaction, scenario: Scenario, conversation_id: str, reason: str) -> ConversationView:

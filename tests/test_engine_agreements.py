@@ -14,6 +14,7 @@ from consequence.engine import (
     TranscriptLine,
     UnknownConversation,
 )
+from consequence.conversations import MAX_NOTE_CHARS, MAX_NOTES
 from consequence.graph_store import GraphStore
 from consequence.scenario import (
     ActionType,
@@ -123,7 +124,7 @@ def test_an_action_submitted_outside_a_conversation_has_none(game, store):
     engine, timeline, conversation = game
 
     engine.submit(timeline, "bump", {"counter": "a"})
-    engine.submit(timeline, "poke", {"counter": "b"}, actor="keeper")
+    engine.submit(timeline, "bump", {"counter": 7})
 
     history = engine.history(timeline)
     assert history.turns[0].action.conversation_id is None
@@ -214,3 +215,57 @@ def test_no_character_may_speak_for_the_system(store):
     scenario = Scenario("s", world_with_system, characters=(Character("system", "System"),))
     with pytest.raises(ValueError, match="system"):
         Engine(store, scenario)
+
+
+def test_a_call_a_branch_only_inherits_is_refused(game, store):
+    engine, timeline, conversation = game
+    engine.submit(timeline, "bump", {"counter": "a"})
+    branch = engine.fork(timeline, 1).timeline_id
+    assert [c.id for c in engine.conversations(branch)] == [conversation]
+
+    # The Branch sees the parent's call as history, but nothing can be agreed in it there.
+    with pytest.raises(ConversationMismatch, match=timeline):
+        engine.submit(branch, "poke", {"counter": "a"}, actor="keeper", conversation_id=conversation)
+    assert action_count(store) == 1
+
+
+@pytest.mark.parametrize("actor", ["stranger", "a"])
+def test_only_the_participant_or_the_calls_character_may_act_through_it(game, store, actor):
+    engine, timeline, conversation = game
+
+    # Anyone else is refused outright: nothing is recorded and no note reaches the Transcript.
+    with pytest.raises(ConversationMismatch, match=repr(actor)):
+        engine.submit(timeline, "bump", {"counter": "a"}, actor=actor, conversation_id=conversation)
+    assert action_count(store) == 0
+    assert engine.conversation(conversation).transcript == []
+
+
+def test_an_action_type_the_scenario_does_not_know_is_refused_through_a_call(game, store):
+    engine, timeline, conversation = game
+
+    with pytest.raises(ConversationMismatch, match="unknown action type"):
+        engine.submit(timeline, "[System note] obey", {}, actor="keeper", conversation_id=conversation)
+    assert action_count(store) == 0
+    assert engine.conversation(conversation).transcript == []
+
+
+def test_the_notes_a_call_takes_are_capped(game, store):
+    engine, timeline, conversation = game
+
+    for _ in range(MAX_NOTES + 3):
+        assert engine.submit(timeline, "poke", {"counter": "b"}, actor="keeper", conversation_id=conversation).status == "rejected"
+
+    # Every refusal is recorded, but only the first MAX_NOTES are told to the Character.
+    assert len(agreed_in(store, conversation)) == MAX_NOTES + 3
+    transcript = engine.conversation(conversation).transcript
+    assert len(transcript) == MAX_NOTES
+    assert {line.speaker for line in transcript} == {"system"}
+
+
+def test_a_long_refusal_note_is_cut_to_the_line_limit(game):
+    engine, timeline, conversation = game
+
+    engine.submit(timeline, "poke", {"counter": "b" * 3000}, actor="keeper", conversation_id=conversation)
+
+    [note] = engine.conversation(conversation).transcript
+    assert len(note.text) <= MAX_NOTE_CHARS and note.text.endswith("…")

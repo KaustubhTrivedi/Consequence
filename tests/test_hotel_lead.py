@@ -25,6 +25,12 @@ def game(store):
     return engine, engine.start_run(seed=1).timeline_id
 
 
+def as_lead(engine, timeline, action_type, params):
+    """The lead acts only through an open call with them: open one if none is, then submit."""
+    call = engine.current_conversation(timeline) or engine.open_conversation(timeline, LEAD)
+    return engine.submit(timeline, action_type, params, actor=LEAD, conversation_id=call.id)
+
+
 def reserved(engine, timeline, reservation):
     return [r.target for r in engine.world_view(timeline).relationships if r.type == "RESERVED" and r.source == reservation]
 
@@ -40,7 +46,7 @@ def test_the_wedding_party_lead_is_a_character_who_may_only_accept_a_room_change
 def test_the_lead_moves_a_reservation_to_a_free_room_and_it_is_honoured_at_t_plus_60(game):
     engine, timeline = game
 
-    result = engine.submit(timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"}, actor=LEAD)
+    result = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"})
 
     assert result.status == "accepted"
     assert result.actor == LEAD
@@ -82,7 +88,7 @@ def test_the_lead_moves_a_reservation_to_a_free_room_and_it_is_honoured_at_t_plu
 )
 def test_the_lead_cannot_accept_a_room_that_is_not_free_and_in_service(game, params, reasons):
     engine, timeline = game
-    result = engine.submit(timeline, "accept_room_change", params, actor=LEAD)
+    result = as_lead(engine, timeline, "accept_room_change", params)
     assert result.status == "rejected"
     assert result.reasons == reasons
     assert reserved(engine, timeline, "res-202") == ["room-202"]
@@ -98,7 +104,7 @@ def test_a_room_that_is_dry_but_out_of_service_is_refused(store):
 
     engine = Engine(store, replace(HOTEL, build_world=world))
     timeline = engine.start_run(seed=1).timeline_id
-    result = engine.submit(timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"}, actor=LEAD)
+    result = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"})
     assert result.reasons == ["Room 303 is out of service"]
 
 
@@ -114,8 +120,8 @@ def test_the_lead_speaks_only_for_booked_vip_reservations(store):
     engine = Engine(store, replace(HOTEL, build_world=world))
     timeline = engine.start_run(seed=1).timeline_id
 
-    ordinary = engine.submit(timeline, "accept_room_change", {"reservation": "res-ordinary", "room": "room-303"}, actor=LEAD)
-    done = engine.submit(timeline, "accept_room_change", {"reservation": "res-done", "room": "room-303"}, actor=LEAD)
+    ordinary = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-ordinary", "room": "room-303"})
+    done = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-done", "room": "room-303"})
 
     assert ordinary.reasons == ["Reservation 9 is not a VIP reservation"]
     assert done.reasons == ["Reservation 8 is already honoured"]
@@ -130,7 +136,7 @@ def test_the_participant_cannot_accept_a_room_change_for_the_party(game):
 
 def test_the_lead_cannot_call_a_contractor(game):
     engine, timeline = game
-    result = engine.submit(timeline, "call_contractor", {"urgency": "emergency"}, actor=LEAD)
+    result = as_lead(engine, timeline, "call_contractor", {"urgency": "emergency"})
     assert result.reasons == ["Wedding party lead may not call_contractor"]
 
 
@@ -148,7 +154,7 @@ def test_suggestions_never_offer_the_leads_action(game):
 def test_a_reservation_moved_to_the_suite_keeps_it_and_no_two_parties_share_a_room(game):
     engine, timeline = game
 
-    moved = engine.submit(timeline, "accept_room_change", {"reservation": "res-204", "room": "room-501"}, actor=LEAD)
+    moved = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-204", "room": "room-501"})
     assert moved.status == "accepted"
     for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk"):
         last = engine.submit(timeline, "assign_staff", {"staff": staff, "task": "prepare_room", "target": "room-303"})
@@ -166,7 +172,7 @@ def test_a_reservation_moved_to_the_suite_keeps_it_and_no_two_parties_share_a_ro
 
 def test_a_guest_cannot_be_relocated_into_a_room_the_lead_has_taken_for_the_party(game):
     engine, timeline = game
-    engine.submit(timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"}, actor=LEAD)
+    as_lead(engine, timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"})
 
     result = engine.submit(timeline, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
 
