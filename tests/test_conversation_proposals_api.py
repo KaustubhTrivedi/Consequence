@@ -211,7 +211,7 @@ def test_a_rejection_reason_reaches_the_characters_next_prompt(tmp_path):
     assert note.startswith("[System note]") and "Room 201 is flooded" in note
     # The Action reads as words, as the panel shows the note too.
     assert "The simulation refused accept room change by Wedding party lead" in note
-    assert line == "Sorry about that."
+    assert line == 'Participant said: "Sorry about that."'
 
 
 def test_submitting_through_a_conversation_is_refused_when_it_does_not_fit(tmp_path):

@@ -284,7 +284,7 @@ def test_a_scripted_offer_published_after_hang_up_is_refused(tmp_path, backgroun
 def test_hanging_up_never_waits_for_a_slow_reply(tmp_path, background):
     chat = Chat(proposing("Suite 501 works.", SCRIPTED))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
-        timeline, conversation = answered(client)
+        _, conversation = answered(client)
         chat.hold.set()
         live = background(say, client, conversation, "Suite 501?")
         assert chat.waiting.wait(WAIT)
