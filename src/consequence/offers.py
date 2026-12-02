@@ -17,7 +17,9 @@ across the LLM call before it). What keeps that safe:
   earlier exchange can't redeem an identical offer made later, whose generation is newer.
 - Closure: the API publishes from a job on the graph writer that first checks the call is still open
   (`Engine.while_open`), so a publication is ordered after every close that has committed, whatever its
-  route, and none lands on a closed call. Retiring afterwards forgets what was left.
+  route, and none lands on a closed call. The same job also checks the Transcript hasn't grown past the
+  exchange's generation, so a reply a newer exchange has overtaken returns no card at all (not one that
+  could only be refused on confirm). Retiring afterwards forgets what was left.
 
 Lock order: this object's lock is a leaf. Nothing is called while it is held but this object's own
 dictionary work: never the engine, the store or another lock. So taking it on the graph writer (as a

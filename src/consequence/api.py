@@ -268,8 +268,10 @@ def create_app(
     def publish(sim: Engine, conversation_id: str, timeline_id: str, made: list[Offer], generation: int) -> list[str] | None:
         """Publish an exchange's offers on the graph writer, only while the call is open there, so no
         publication lands after a close has committed, by any route. Returns the offer ids, or None if the
-        offers were never made (the call closed, or a later exchange published first)."""
-        return sim.while_open(conversation_id, lambda: offers.publish(conversation_id, timeline_id, made, generation))
+        offers were never made (the call closed, a later exchange has saved its lines, or one published first)."""
+        return sim.while_open(
+            conversation_id, lambda: offers.publish(conversation_id, timeline_id, made, generation), generation
+        )
 
     def refuse_unoffered(sim: Engine, timeline_id: str, conversation_id: str) -> HTTPException:
         """Why a conversation-linked submit matching no offer is refused.

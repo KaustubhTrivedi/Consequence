@@ -336,8 +336,11 @@ class Engine:
             lambda tx: conversations.append(tx, conversation_id, lines, after, close, self._scenario)
         )
 
-    def while_open(self, conversation_id: str, then: Callable[[], T]) -> T | None:
+    def while_open(self, conversation_id: str, then: Callable[[], T], generation: int | None = None) -> T | None:
         """Run `then` on the graph writer if the Conversation is open there, else return None.
+
+        With `generation` (a Transcript length), `then` runs only if the Transcript hasn't grown past it, so
+        the caller's exchange is still the newest one saved. Otherwise it returns None.
 
         It runs in order with every write: whatever committed before (a close by any route, an ending Turn) is
         seen, and nothing commits while it runs. `then` must not use the engine or the store (the writer is
@@ -345,7 +348,10 @@ class Engine:
         Raises UnknownConversation.
         """
         def check(tx: Transaction) -> T | None:
-            return then() if conversations.read(tx, conversation_id).status == "open" else None
+            call = conversations.read(tx, conversation_id)
+            if call.status != "open" or (generation is not None and len(call.transcript) > generation):
+                return None
+            return then()
 
         return self._store.run(check)
 
