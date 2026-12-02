@@ -49,6 +49,11 @@ def provider_errors(operation: str) -> Iterator[None]:
 
 
 class ElevenLabsSpeechProvider:
+    def __init__(self, max_session_seconds: int | None = None) -> None:
+        # Closes a Scribe session after this many seconds, so one token can't stream for its whole 15-minute
+        # life. None leaves it to ElevenLabs.
+        self.max_session_seconds = max_session_seconds or None
+
     @property
     def available(self) -> bool:
         return bool(os.environ.get("ELEVENLABS_API_KEY"))
@@ -61,9 +66,14 @@ class ElevenLabsSpeechProvider:
 
     def mint_token(self) -> str:
         key = self._key()
+        params = {}
+        if self.max_session_seconds:
+            # A query parameter, for realtime_scribe tokens only (ElevenLabs API reference, checked 2026-12-02).
+            params["max_session_duration_seconds"] = self.max_session_seconds
         with elevenlabs_client() as client, provider_errors("token minting"):
             response = client.post(
                 f"{ELEVENLABS_API}/single-use-token/realtime_scribe",
+                params=params,
                 headers={"xi-api-key": key},
             )
             response.raise_for_status()

@@ -101,6 +101,24 @@ In an open call, enable the microphone, hold **Hold to talk** while speaking, an
 
 With `ELEVENLABS_API_KEY` set, `uv run scripts/speech_spike_check.py` checks Flash synthesis and Scribe in the terminal without a microphone.
 
+### Usage limits
+
+A public deployment spends the owner's LLM and ElevenLabs credits, so the API can limit the endpoints that cost money: `POST /timelines/{id}/translate`, `POST /conversations/{id}/say`, `POST /speech/token` and `POST /speech/synthesize`. Every limit is unset by default, and unset or `0` means unlimited, which suits local development.
+
+| Variable | Limits | Default |
+| --- | --- | --- |
+| `CONSEQUENCE_RATE_LIMIT_PER_MINUTE` | Calls per client IP in any 60 seconds, across the four endpoints together | unlimited |
+| `CONSEQUENCE_DAILY_LLM_CALLS` | LLM calls per UTC day, all clients together (translate and say) | unlimited |
+| `CONSEQUENCE_DAILY_SPEECH_CHARS` | Characters synthesized per UTC day, all clients together | unlimited |
+| `CONSEQUENCE_DAILY_SPEECH_TOKENS` | Scribe tokens minted per UTC day, all clients together | unlimited |
+| `CONSEQUENCE_SCRIBE_MAX_SESSION_SECONDS` | How long one Scribe token may stream, sent to ElevenLabs as `max_session_duration_seconds` (a hold to talk lasts at most 30 s) | no limit (ElevenLabs' default) |
+
+- Only calls that reach a provider count. A request refused first (validation, an unknown id, a 409, a provenance refusal) costs nothing.
+- Over the per-client limit, the API answers `429` with `Retry-After` and a plain message, and nothing is recorded or spent. The page shows the message and keeps the typed (or spoken) line.
+- Once a daily cap is reached, the endpoint answers `503` as if its provider were unconfigured, and `GET /capabilities` reports `character_llm` or `voice` as false until the next UTC day. The usual fallbacks take over: scripted calls, text mode, and suggested actions. A synthesis that would go past the character cap is refused whole.
+- The client is the request's IP. Behind a reverse proxy, uvicorn's proxy headers (on by default) only take `X-Forwarded-For` from the addresses in `--forwarded-allow-ips` or `FORWARDED_ALLOW_IPS`, which default to `127.0.0.1`. Set that to the proxy's address or network, or every visitor shares the proxy's bucket. Trust only the proxy: a trusted `X-Forwarded-For` from anyone else lets a client pick its own key.
+- Counters are kept in memory in the single API process (ADR-0002). A restart resets them, so a restart gives a fresh day's allowance.
+
 ## Regenerate the demo store
 
 ```bash

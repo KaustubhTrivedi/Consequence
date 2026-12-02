@@ -358,11 +358,13 @@ function OpenCall({
 			await refetch();
 		},
 		// A 409 means the call closed elsewhere, or moved on (a refused agreement's note, or another exchange)
-		// while this line was in flight. The line wasn't saved: give it back to say again.
+		// while this line was in flight; a 429, too many requests from this client. Either way the line wasn't
+		// saved: give it back (it may have been spoken) to say again.
 		onError: (error, line) => {
-			if (!(error instanceof ApiError && error.status === 409)) return;
+			if (!(error instanceof ApiError && [409, 429].includes(error.status)))
+				return;
 			setText((draft) => (draft.trim() ? draft : line));
-			refetch();
+			if (error.status === 409) refetch();
 		},
 	});
 	const hangUp = useMutation({
@@ -402,6 +404,7 @@ function OpenCall({
 	});
 	const scriptDone = remaining?.id === conversation.id && remaining.count === 0;
 	const movedOn = say.error instanceof ApiError && say.error.status === 409;
+	const limited = say.error instanceof ApiError && say.error.status === 429;
 	const end = useRef<HTMLLIElement>(null);
 	const lines = conversation.transcript.length;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: scroll whenever a line is added or sent.
@@ -581,7 +584,15 @@ function OpenCall({
 							sent. It's back in the box: send it again.
 						</p>
 					)}
-					{say.isError && !unavailable && !movedOn && (
+					{limited && (
+						<p className="text-amber-800">
+							{say.error instanceof ApiError && say.error.detail
+								? say.error.detail
+								: "Too many requests. Try again in a minute."}{" "}
+							Your line is back in the box.
+						</p>
+					)}
+					{say.isError && !unavailable && !movedOn && !limited && (
 						<p className="text-red-600">
 							{say.error instanceof ApiError && say.error.detail
 								? say.error.detail

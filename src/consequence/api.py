@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from consequence.character_service import MAX_LINE_CHARS, CharacterService
@@ -45,6 +46,7 @@ from consequence.engine import (
     WorldView,
 )
 from consequence.graph_store import GraphStore
+from consequence.limits import DailyCapReached, LimitSettings, RateLimited, UsageLimits, env_count
 from consequence.llm import LLMProvider, ProviderUnavailable, default_provider
 from consequence.offers import NotOffered, Offer, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, SuggestedAction
@@ -55,6 +57,8 @@ from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
 
 DEFAULT_STORE = "data/working.rl"
 DEFAULT_FRONTEND_ORIGIN = "http://localhost:3000"
+# The 503 for speech: no key, or today's speech cap is used up. The browser then falls back to text mode.
+SPEECH_UNAVAILABLE = "Speech is unavailable."
 
 
 class StartRun(BaseModel):
@@ -153,11 +157,12 @@ def create_app(
     frontend_origin: str = DEFAULT_FRONTEND_ORIGIN,
     provider: LLMProvider | None = None,
     speech: SpeechProvider | None = None,
+    limits: UsageLimits | None = None,
 ) -> FastAPI:
     llm = provider or default_provider()
-    translator = Translator(llm)
-    characters = CharacterService(llm)
     speech_provider = speech if speech is not None else ElevenLabsSpeechProvider()
+    # Unlimited unless the caller sets limits (the `app` factory reads them from the environment).
+    usage = limits or UsageLimits()
     # Proposals offered in each Conversation: in memory only, so a restart forgets them (AGENTS.md, Provenance).
     offers = ProposalOffers()
 
@@ -172,6 +177,10 @@ def create_app(
 
     app = FastAPI(title="Consequence", lifespan=lifespan)
     app.state.offers = offers
+
+    @app.exception_handler(RateLimited)
+    def rate_limited(request: Request, err: RateLimited) -> JSONResponse:
+        return JSONResponse({"detail": str(err)}, status_code=429, headers={"Retry-After": str(err.retry_after)})
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[frontend_origin],
@@ -182,19 +191,35 @@ def create_app(
     def engine(request: Request) -> Engine:
         return request.app.state.engine
 
-    @app.get("/capabilities")
-    def capabilities() -> Capabilities:
-        return Capabilities(voice=speech_provider.available, character_llm=llm.available)
+    def client_key(request: Request) -> str:
+        """Who a costly call is counted against: the client's IP (behind a proxy, uvicorn's --proxy-headers
+        puts the forwarded address here)."""
+        return request.client.host if request.client else "unknown"
 
-    def require_speech() -> None:
-        if not speech_provider.available:
-            raise HTTPException(503, "Speech is unavailable.")
+    # The providers as one client's request sees them: each call through spends against the usage limits.
+    def metered_llm(request: Request) -> LLMProvider:
+        return usage.llm(llm, client_key(request))
+
+    def metered_speech(request: Request) -> SpeechProvider:
+        return usage.speech(speech_provider, client_key(request))
+
+    @app.get("/capabilities")
+    def capabilities(request: Request) -> Capabilities:
+        """What's usable now: a missing key, or a daily cap used up, turns voice or the Character LLM off."""
+        return Capabilities(voice=metered_speech(request).available, character_llm=metered_llm(request).available)
+
+    def require_speech(speech: SpeechProvider) -> None:
+        if not speech.available:
+            raise HTTPException(503, SPEECH_UNAVAILABLE)
 
     @app.post("/speech/token")
-    def speech_token(response: Response) -> dict[str, str]:
-        require_speech()
+    def speech_token(request: Request, response: Response) -> dict[str, str]:
+        speech = metered_speech(request)
+        require_speech(speech)
         try:
-            token = speech_provider.mint_token()
+            token = speech.mint_token()
+        except DailyCapReached:
+            raise HTTPException(503, SPEECH_UNAVAILABLE) from None
         except SpeechError as err:
             raise HTTPException(502, str(err)) from None
         response.headers["Cache-Control"] = "no-store"
@@ -202,7 +227,8 @@ def create_app(
 
     @app.post("/speech/synthesize", response_class=Response)
     def synthesize(body: SynthesisRequest, request: Request) -> Response:
-        require_speech()
+        speech = metered_speech(request)
+        require_speech(speech)
         try:
             call = engine(request).conversation(body.conversation_id)
         except UnknownConversation:
@@ -210,7 +236,9 @@ def create_app(
         if not any(line.speaker == call.character and line.text == body.text for line in call.transcript):
             raise HTTPException(403, "The Character did not say this line in the Conversation.")
         try:
-            audio = speech_provider.synthesize(call.character, body.text)
+            audio = speech.synthesize(call.character, body.text)
+        except DailyCapReached:
+            raise HTTPException(503, SPEECH_UNAVAILABLE) from None
         except SpeechError as err:
             raise HTTPException(502, str(err)) from None
         return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
@@ -337,7 +365,7 @@ def create_app(
     ) -> ProposalResult | CannotMapResult:
         """Propose an Action for free text. Nothing is submitted or recorded."""
         try:
-            result = translator.translate(engine(request), timeline_id, body.text)
+            result = Translator(metered_llm(request)).translate(engine(request), timeline_id, body.text)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except ProviderUnavailable as err:
@@ -440,7 +468,7 @@ def create_app(
         """
         sim = engine(request)
         try:
-            reply = characters.say(sim, conversation_id, body.text)
+            reply = CharacterService(metered_llm(request)).say(sim, conversation_id, body.text)
             timeline_id = sim.conversation(conversation_id).timeline_id
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
@@ -536,8 +564,13 @@ def create_app(
 
 
 def app() -> FastAPI:
-    """Factory for `uvicorn --factory`, configured by CONSEQUENCE_STORE and CONSEQUENCE_FRONTEND_ORIGIN."""
+    """Factory for `uvicorn --factory`, configured by CONSEQUENCE_STORE, CONSEQUENCE_FRONTEND_ORIGIN, the usage
+    limits (see `limits.LimitSettings`) and CONSEQUENCE_SCRIBE_MAX_SESSION_SECONDS. Unset limits are unlimited."""
     return create_app(
         os.environ.get("CONSEQUENCE_STORE", DEFAULT_STORE),
         os.environ.get("CONSEQUENCE_FRONTEND_ORIGIN", DEFAULT_FRONTEND_ORIGIN),
+        speech=ElevenLabsSpeechProvider(
+            max_session_seconds=env_count(os.environ, "CONSEQUENCE_SCRIBE_MAX_SESSION_SECONDS")
+        ),
+        limits=UsageLimits(LimitSettings.from_env()),
     )
