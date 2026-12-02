@@ -73,6 +73,8 @@ Agreed:
   - Scope of the first voice milestone: a vertical slice that proves the layer works (engine, API, the lead, the Conversation panel, all three modes, the scripted call added to the demo store with its existing Branches unchanged, and a final live check with real keys). The video storyboard, in-depth story content and a second Character come later.
   - After a Conversation closes, the panel shows a deterministic plain-text recap (no LLM, no buttons) of what was agreed and what is still open, produced by the Scenario. Briefing, a full debrief and a trainee mode are deferred to separate issues. The tab-title fix is in scope.
 
+- Deployment (owner decisions, 2026-12-02): local development runs `docker-compose.yml` (live reload; web on port 3100, API on 3101). Production runs on the owner's Dokploy from `docker-compose.prod.yml`, with two subdomains (one for the app, one for the API) and HTTPS from Dokploy's Traefik; voice needs HTTPS because browsers only grant the microphone to secure pages. Production is public with the owner's LLM and ElevenLabs keys, so the API enforces per-client rate limits and daily spend caps on the endpoints that cost money. When a cap is reached the API answers as if the provider were unavailable, so the existing fallbacks (scripted mode, text mode) take over. The production store starts as a copy of the committed demo store, in a persistent named volume.
+
 Every other architectural and technology choice is still open. The detailed graph schema, the frontend/backend API shape and the Hotel Scenario's content are to be settled in a spec.
 
 When the user agrees a decision, add it to the list above. Until then, present it as a proposal or assumption.
