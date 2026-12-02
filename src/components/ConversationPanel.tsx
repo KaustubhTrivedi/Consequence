@@ -152,27 +152,35 @@ export function ConversationPanel({
 		!live && !endedCall && seen?.status === "open" && settledId !== seen.id
 			? seen
 			: null;
+	// The closed call whose recap is still to fetch: one that vanished, or one the panel kept closed without
+	// a recap (the Character ended it in a reply). Both go through the same fetch and retry.
+	const pending =
+		vanished ??
+		(endedCall && endedCall.recap === null && settledId !== endedCall.id
+			? endedCall
+			: null);
 	useEffect(() => {
-		if (live) {
-			if (live.id !== endedCall?.id) setEndedCall(null);
+		if (live && live.id !== endedCall?.id) {
+			setEndedCall(null);
 			return;
 		}
-		if (!vanished || failedId === vanished.id) return;
+		if (!pending || failedId === pending.id) return;
+		const id = pending.id;
 		let cancelled = false;
-		fetchConversation(vanished.id)
+		fetchConversation(id)
 			.then((call) => {
 				if (cancelled) return;
 				if (call.status === "closed" && call.outcome === "answered")
 					setEndedCall(call);
-				setSettledId(vanished.id);
+				setSettledId(id);
 			})
 			.catch(() => {
-				if (!cancelled) setFailedId(vanished.id);
+				if (!cancelled) setFailedId(id);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [live, endedCall, vanished, failedId]);
+	}, [live, endedCall, pending, failedId]);
 	// Until the refetch lands, `live` may still be the open copy of the call that just closed, and a call
 	// that stopped being current stays on screen, shown closed, so the panel doesn't blink out and back.
 	const conversation =
@@ -204,7 +212,7 @@ export function ConversationPanel({
 			confirming={confirming}
 			describe={describe}
 			onEnded={setEndedCall}
-			recapFailed={vanished !== null && failedId === vanished.id}
+			recapFailed={pending !== null && failedId === pending.id}
 			onRetryRecap={() => setFailedId(null)}
 			onDismiss={() => {
 				setEndedCall(null);
@@ -328,7 +336,20 @@ function OpenCall({
 			setText((draft) => (draft.trim() === line ? "" : draft));
 			setProposal(result.proposal);
 			void voice.playReply(result.reply);
-			if (result.ended) onEnded(await fetchConversation(conversation.id));
+			// The call closed with this exchange: show it closed at once, with the lines just said. The panel
+			// fetches its recap, with a retry if that fails.
+			if (result.ended)
+				onEnded({
+					...conversation,
+					status: "closed",
+					close_reason: result.close_reason,
+					recap: null,
+					transcript: [
+						...conversation.transcript,
+						{ speaker: PARTICIPANT, text: line },
+						{ speaker: conversation.character, text: result.reply },
+					],
+				});
 			await refetch();
 		},
 		// A 409 means the call closed elsewhere, or moved on (a refused agreement's note, or another exchange)
