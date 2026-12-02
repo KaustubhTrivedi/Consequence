@@ -44,9 +44,16 @@ END_CONVERSATION = "end_conversation"
 # speaks first, so the messages always start with the Participant and alternate.
 NOTE_PREFIX = "[System note]"
 CALL_CONNECTED = f"{NOTE_PREFIX} The call is connected."
-# What the Participant can't write: anything reading as the note prefix, brackets and spacing aside. It is
-# matched after NFKC, so full-width brackets count too, and replaced by words that can't pass for a note.
-_POSING_AS_NOTE = re.compile(r"\[\s*system\s*note\s*\]", re.IGNORECASE)
+# What the Participant can't write: anything reading as a system note, whether in the bracketed prefix form
+# ("[System note]", "[system-note", "(System_note)") or as a label ("System note:"). It is matched after NFKC
+# (so full-width brackets count), with invisible format characters (Unicode category Cf: zero-width spaces and
+# joiners, soft hyphens, BOMs) removed and a few lookalike letters folded to Latin, and is replaced by words
+# that can't pass for a note. Plain talk about "a system note" is left alone.
+_POSING_AS_NOTE = re.compile(
+    r"[\[({<]\s*system[\s_-]*note\b|\bsystem[\s_-]*note\s*[\])}>:]", re.IGNORECASE
+)
+# Cyrillic and Greek letters that read as the Latin letters of "system note".
+_LOOKALIKES = str.maketrans("ѕуеоастм", "syeoactm") | str.maketrans("οΟ", "oO") | str.maketrans("ЅУЕОАСТМ", "SYEOACTM")
 _QUOTED_NOTE = "(the participant wrote: system note)"
 
 SYSTEM_PROMPT = """You are {name}, a character in an interactive simulation, on a phone call with the \
@@ -105,6 +112,8 @@ class Reply:
     # Whether the Conversation closed with this exchange, and why.
     ended: bool = False
     close_reason: str | None = None
+    # The Transcript's length once this exchange joined it: orders replies that reach the API out of order.
+    generation: int = 0
 
 
 class CharacterService:
@@ -161,10 +170,11 @@ class CharacterService:
             after=len(conversation.transcript),
             close=reason,
         )
+        generation = len(conversation.transcript) + 2
         if reason is None:
-            return Reply(spoken, proposal)
+            return Reply(spoken, proposal, generation=generation)
         # A Proposal made as the call closes could never be confirmed.
-        return Reply(spoken, None, True, reason)
+        return Reply(spoken, None, True, reason, generation)
 
 
 def _who_called(conversation: ConversationView) -> str:
@@ -217,7 +227,8 @@ def _messages(conversation: ConversationView, line: str) -> list[ChatMessage]:
 
 def _not_a_note(text: str) -> str:
     """A Participant line as the Character reads it: anything posing as a system note is quoted instead."""
-    normalised = unicodedata.normalize("NFKC", text)
+    stripped = "".join(c for c in unicodedata.normalize("NFKC", text) if unicodedata.category(c) != "Cf")
+    normalised = stripped.translate(_LOOKALIKES)
     return _POSING_AS_NOTE.sub(_QUOTED_NOTE, normalised) if _POSING_AS_NOTE.search(normalised) else text
 
 
