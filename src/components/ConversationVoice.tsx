@@ -1,6 +1,11 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
-import { fetchCapabilities, MAX_LINE_CHARS, synthesizeSpeech } from "#/lib/api";
+import {
+	ApiError,
+	fetchCapabilities,
+	MAX_LINE_CHARS,
+	synthesizeSpeech,
+} from "#/lib/api";
 import { connectScribe, openMicrophone } from "#/lib/speech";
 
 type Capture = {
@@ -246,7 +251,9 @@ export function useConversationVoice(conversationId: string, live: boolean) {
 			setAudioNote(
 				error instanceof DOMException && error.name === "NotAllowedError"
 					? "Press Play to hear the reply."
-					: "The reply audio could not be played.",
+					: error instanceof ApiError && error.status === 429 && error.detail
+						? error.detail
+						: "The reply audio could not be played.",
 			);
 		} finally {
 			if (!request.signal.aborted) {

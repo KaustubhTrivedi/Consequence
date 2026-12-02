@@ -578,6 +578,9 @@ function FreeTextAction({
 	});
 	const unavailable =
 		translate.error instanceof ApiError && translate.error.status === 503;
+	// Too many requests from this client: the server says when to try again. The typed text stays.
+	const limited =
+		translate.error instanceof ApiError && translate.error.status === 429;
 	const proposal =
 		reading?.result.status === "proposal" ? reading.result : null;
 
@@ -614,7 +617,14 @@ function FreeTextAction({
 					still work.
 				</p>
 			)}
-			{translate.isError && !unavailable && (
+			{limited && (
+				<p className="mt-2 text-amber-800">
+					{translate.error instanceof ApiError && translate.error.detail
+						? translate.error.detail
+						: "Too many requests. Try again in a minute."}
+				</p>
+			)}
+			{translate.isError && !unavailable && !limited && (
 				<p className="mt-2 text-red-600">{translate.error.message}</p>
 			)}
 			{reading?.result.status === "cannot_map" && (

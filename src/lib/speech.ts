@@ -169,11 +169,15 @@ export function connectScribe(callbacks: {
 				}
 			};
 		} catch (error) {
-			fail(
-				error instanceof ApiError && error.status === 503
-					? "The server no longer has speech configured."
-					: "Could not start Scribe.",
-			);
+			if (error instanceof ApiError && error.status === 429)
+				// Too many requests from this client: only this hold failed.
+				fail(error.detail ?? "Too many requests.", true);
+			else
+				fail(
+					error instanceof ApiError && error.status === 503
+						? "Speech is unavailable on the server right now."
+						: "Could not start Scribe.",
+				);
 		}
 	}
 
