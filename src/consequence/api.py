@@ -259,12 +259,18 @@ def create_app(
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
-    def refuse_unoffered(sim: Engine, conversation_id: str) -> HTTPException:
-        """Why a conversation-linked submit matching no offer is refused: 409 if the call isn't open, else 422."""
+    def refuse_unoffered(sim: Engine, timeline_id: str, conversation_id: str) -> HTTPException:
+        """Why a conversation-linked submit matching no offer is refused.
+
+        422 if the call is another Timeline's (whatever its state), 409 if it is this Timeline's and isn't
+        open, else 422.
+        """
         try:
             call = sim.conversation(conversation_id)
         except UnknownConversation:
             return HTTPException(422, f"unknown conversation {conversation_id}")
+        if call.timeline_id != timeline_id:
+            return HTTPException(422, f"conversation {conversation_id} is not in timeline {timeline_id}")
         if call.status != "open":
             return HTTPException(409, f"conversation {conversation_id} is {call.status}")
         return HTTPException(
@@ -291,7 +297,7 @@ def create_app(
                 try:
                     result = offers.redeem(body.conversation_id, offer, run)
                 except NotOffered:
-                    raise refuse_unoffered(sim, body.conversation_id) from None
+                    raise refuse_unoffered(sim, timeline_id, body.conversation_id) from None
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except UnknownConversation as err:
@@ -430,6 +436,7 @@ def create_app(
             offers.replace(
                 conversation_id, timeline_id,
                 [Offer(proposal.type, proposal.params, proposal.actor)] if proposal else [],
+                generation=reply.generation,
             )
         return SayResult(
             reply=reply.text,

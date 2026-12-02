@@ -142,34 +142,43 @@ export function ConversationPanel({
 	// The last call seen live. If it stops being current without the panel having kept it (the Timeline
 	// ended, or it closed elsewhere), it is fetched so its recap shows for every close route. A declined or
 	// missed call was never talked in, so it stays hidden.
-	const lastLive = useRef<string | null>(null);
+	const [seen, setSeen] = useState<Conversation | null>(null);
+	// The call whose recap fetch has finished, whatever it found.
+	const [settledId, setSettledId] = useState<string | null>(null);
+	if (live && live !== seen) setSeen(live);
+	const vanished =
+		!live && !endedCall && seen?.status === "open" && settledId !== seen.id
+			? seen
+			: null;
 	useEffect(() => {
 		if (live) {
-			lastLive.current = live.id;
 			if (live.id !== endedCall?.id) setEndedCall(null);
 			return;
 		}
-		const id = lastLive.current;
-		lastLive.current = null;
-		if (!id || endedCall?.id === id) return;
+		if (!vanished) return;
 		let cancelled = false;
-		fetchConversation(id)
+		fetchConversation(vanished.id)
 			.then((call) => {
-				if (
-					!cancelled &&
-					call.status === "closed" &&
-					call.outcome === "answered"
-				)
+				if (cancelled) return;
+				if (call.status === "closed" && call.outcome === "answered")
 					setEndedCall(call);
+				setSettledId(vanished.id);
 			})
-			.catch(() => {});
+			.catch(() => {
+				if (!cancelled) setSettledId(vanished.id);
+			});
 		return () => {
 			cancelled = true;
 		};
-	}, [live, endedCall]);
-	// Until the refetch lands, `live` may still be the open copy of the call that just closed.
+	}, [live, endedCall, vanished]);
+	// Until the refetch lands, `live` may still be the open copy of the call that just closed, and a call
+	// that stopped being current stays on screen, shown closed, so the panel doesn't blink out and back.
 	const conversation =
-		endedCall && live?.id === endedCall.id ? endedCall : (live ?? endedCall);
+		endedCall && live?.id === endedCall.id
+			? endedCall
+			: (live ??
+				endedCall ??
+				(vanished ? { ...vanished, status: "closed" as const } : null));
 	if (!conversation) return null;
 	const character = characters.data?.find(
 		(c) => c.uid === conversation.character,
@@ -193,7 +202,11 @@ export function ConversationPanel({
 			confirming={confirming}
 			describe={describe}
 			onEnded={setEndedCall}
-			onDismiss={() => setEndedCall(null)}
+			onDismiss={() => {
+				setEndedCall(null);
+				// It is done with: don't bring it back as a call that vanished.
+				setSettledId(conversation.id);
+			}}
 		/>
 	);
 }

@@ -230,3 +230,66 @@ def test_a_submits_type_is_bounded(tmp_path):
 
         assert response.status_code == 422
         assert recorded(client)[0] == 0
+
+
+def test_a_rejected_result_consumes_its_offer(tmp_path):
+    # An Action that reaches validation and is rejected still used its offer: the Rejection is recorded.
+    bad_room = {"reservation": "res-202", "room": "room-999"}
+    agrees = ChatReply("Room 999.", ToolCall("accept_room_change", {**bad_room, "paraphrase": "Room 999."}))
+    with TestClient(create_app(tmp_path / "c.rl", provider=ScriptedChat(agrees))) as client:
+        timeline, conversation = call(client)
+        say(client, conversation, "Room 999?")
+
+        result = submit(client, timeline, conversation, params=bad_room).json()
+
+        assert result["status"] == "rejected"
+        assert offered(client, conversation) == []
+        assert submit(client, timeline, conversation, params=bad_room).status_code == 422
+
+
+def test_a_parents_offer_submitted_against_a_branch_is_a_422_and_stays_offered(tmp_path):
+    with TestClient(create_app(tmp_path / "c.rl", provider=ScriptedChat(lead_agrees()))) as client:
+        timeline, conversation = call(client)
+        say(client, conversation, "Room 303?")
+        branch = client.post(f"/timelines/{timeline}/fork", json={"at_turn": 0}).json()["timeline_id"]
+        before = recorded(client)
+
+        response = submit(client, branch, conversation)
+
+        assert response.status_code == 422
+        assert recorded(client) == before
+        assert offered(client, conversation) == [Offer("accept_room_change", ROOM_CHANGE, LEAD)]
+        # It can still be confirmed in its own Timeline.
+        assert submit(client, timeline, conversation).json()["status"] == "accepted"
+
+
+def test_another_timelines_closed_call_is_a_422_not_a_409(tmp_path):
+    with TestClient(create_app(tmp_path / "c.rl", provider=ScriptedChat(lead_agrees()))) as client:
+        timeline, conversation = call(client)
+        say(client, conversation, "Room 303?")
+        client.post(f"/conversations/{conversation}/close")
+        branch = client.post(f"/timelines/{timeline}/fork", json={"at_turn": 0}).json()["timeline_id"]
+
+        in_branch = submit(client, branch, conversation)
+        in_own = submit(client, timeline, conversation)
+
+        assert in_branch.status_code == 422
+        assert "not in timeline" in in_branch.json()["detail"]
+        # In its own Timeline a closed call is still the 409 it was.
+        assert in_own.status_code == 409
+
+
+def test_an_older_reply_landing_late_does_not_replace_a_newer_offer(tmp_path):
+    with TestClient(create_app(tmp_path / "c.rl", provider=ScriptedChat(lead_agrees(), ChatReply("Hmm.")))) as client:
+        timeline, conversation = call(client)
+        say(client, conversation, "Room 303?")
+        # The first reply's offer was made at generation 2. Pretend a later exchange (generation 4) offered
+        # nothing, then the first reply's replacement arrives late.
+        say(client, conversation, "Actually, wait.")
+        assert offered(client, conversation) == []
+
+        client.app.state.offers.replace(
+            conversation, timeline, [Offer("accept_room_change", ROOM_CHANGE, LEAD)], generation=2
+        )
+
+        assert offered(client, conversation) == []
