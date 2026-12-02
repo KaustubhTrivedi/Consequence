@@ -49,6 +49,7 @@ from consequence.llm import ClaudeProvider, LLMProvider, ProviderUnavailable
 from consequence.offers import NotOffered, Offer, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
+from consequence.scripted import NoScript, ScriptExhausted, play_next
 from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider
 from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
 
@@ -103,6 +104,14 @@ class SayResult(BaseModel):
     proposal: ConversationProposal | None
     ended: bool
     close_reason: str | None
+
+
+class ScriptedResult(SayResult):
+    """One scripted exchange: what the Participant said, the Character's reply, and any agreement it offers."""
+
+    participant: str
+    # Exchanges of the script still to play.
+    remaining: int
 
 
 class Capabilities(BaseModel):
@@ -429,6 +438,39 @@ def create_app(
             ) if proposal else None,
             ended=reply.ended,
             close_reason=reply.close_reason,
+        )
+
+    @app.post("/conversations/{conversation_id}/scripted/next")
+    def scripted_next(conversation_id: str, request: Request) -> ScriptedResult:
+        """Scripted mode: play the Character's next scripted exchange into the Transcript. Never calls the LLM.
+
+        Like `say`, it replaces the call's earlier offers with the agreement the script reaches here (if any),
+        which is confirmed as an ordinary, fully validated Action. 409 if the call isn't open, the script is
+        played in full, or another line got in first; 422 if the Character has no script.
+        """
+        sim = engine(request)
+        try:
+            step = play_next(sim, conversation_id)
+            call = sim.conversation(conversation_id)
+        except UnknownConversation as err:
+            raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+        except (ConversationClosed, ConversationChanged, ScriptExhausted) as err:
+            raise HTTPException(409, str(err)) from err
+        except NoScript as err:
+            raise HTTPException(422, str(err)) from err
+        offer = (
+            normalised(sim.scenario, step.proposal.type, step.proposal.params, call.character) if step.proposal else None
+        )
+        offers.replace(conversation_id, call.timeline_id, [offer] if offer else [])
+        return ScriptedResult(
+            participant=step.participant,
+            reply=step.reply,
+            proposal=ConversationProposal(
+                type=offer.type, params=offer.params, actor=offer.actor, paraphrase=step.proposal.paraphrase
+            ) if offer and step.proposal else None,
+            ended=False,
+            close_reason=None,
+            remaining=step.remaining,
         )
 
     @app.post("/conversations/{conversation_id}/close")

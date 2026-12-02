@@ -15,9 +15,10 @@ import argparse
 from dataclasses import dataclass
 from pathlib import Path
 
-from consequence.engine import Engine
+from consequence.engine import HUNG_UP, Engine
 from consequence.graph_store import GraphStore
-from consequence.scenarios.hotel import HOTEL
+from consequence.scenarios.hotel import HOTEL, LEAD
+from consequence.scripted import ScriptExhausted, play_next
 
 DEFAULT_STORE = "data/hotel-crisis.rl"
 # Chosen so Main shows both a bad review that happens and one that does not (Chance Outcomes).
@@ -30,15 +31,15 @@ MAIN_ACTIONS: list[tuple[str, dict, str | None]] = [
     ("relocate_guest", {"guest": "guest-lee", "room": "room-201"}, "Put the Lees in 201"),
     # Turn 1, shared with the Branch.
     ("relocate_guest", {"guest": "guest-lee", "room": "room-303"}, "Move the Lee family to a dry room"),
-    # Turn 2: the cheap contractor needs 120 minutes, far too long.
+    # Turn 2 is the lead's agreement, accepted in the scripted call that rings after Turn 1 (see _scripted_call).
+    # Turn 3: the cheap contractor needs 120 minutes, far too long.
     ("call_contractor", {"urgency": "standard"}, "Call a plumber, whoever is cheapest"),
     # Rejected: a discount is a refund and the no-refunds policy is active.
     ("compensate_guest", {"guest": "guest-lee", "kind": "discount", "amount": 100}, None),
-    # Turns 3 to 6.
+    # Turns 4 to 6. The agreement takes a Turn of the six, so the duty manager's room preparation is not scripted.
     ("compensate_guest", {"guest": "guest-ana", "kind": "meal", "amount": 100}, None),
     ("assign_staff", {"staff": "staff-desk", "task": "prepare_room", "target": "room-303"}, None),
     ("assign_staff", {"staff": "staff-housekeeper", "task": "prepare_room", "target": "room-303"}, None),
-    ("assign_staff", {"staff": "staff-manager", "task": "prepare_room", "target": "room-303"}, None),
 ]
 
 # The Branch forks after Turn 1 (the Lees are already moved) and decides differently.
@@ -64,6 +65,27 @@ def _play(engine: Engine, timeline: str, actions: list[tuple[str, dict, str | No
         engine.submit(timeline, action_type, params, note)
 
 
+def _scripted_call(engine: Engine, timeline: str) -> None:
+    """Main's lead rings after Turn 1: answer, play the committed script, submit its agreement as the lead
+    (through the Engine, so it is fully validated like any other Action), and hang up. No LLM or voice."""
+    call = engine.current_conversation(timeline)
+    if call is None or call.status != "ringing" or call.character != LEAD:
+        raise RuntimeError(f"expected the lead to be ringing in {timeline}")
+    engine.answer_conversation(call.id)
+    while True:
+        try:
+            step = play_next(engine, call.id)
+        except ScriptExhausted:
+            break
+        if step.proposal is not None:
+            accepted = engine.submit(
+                timeline, step.proposal.type, step.proposal.params, None, LEAD, call.id
+            )
+            if accepted.status != "accepted":
+                raise RuntimeError(f"the scripted agreement was refused: {accepted}")
+    engine.close_conversation(call.id, HUNG_UP)
+
+
 def build_demo(path: str | Path = DEFAULT_STORE) -> DemoRun:
     """Delete any store at `path` and build the demo Run there: Main and a Branch, both ended and scored."""
     path = Path(path)
@@ -73,9 +95,12 @@ def build_demo(path: str | Path = DEFAULT_STORE) -> DemoRun:
     try:
         engine = Engine(store, HOTEL)
         started = engine.start_run(DEMO_SEED)
-        # The Branch is forked once Main has taken its first Turn, then both are played to their end.
+        # The Branch is forked once Main has taken its first Turn, then both are played to their end. The lead
+        # rings in Main after Turn 1; the Branch forks first, so its own run of the trigger rings its own call,
+        # which the script leaves missed.
         _play(engine, started.timeline_id, MAIN_ACTIONS[:2])
         branch = engine.fork(started.timeline_id, BRANCH_FORK_TURN).timeline_id
+        _scripted_call(engine, started.timeline_id)
         _play(engine, started.timeline_id, MAIN_ACTIONS[2:])
         _play(engine, branch, BRANCH_ACTIONS)
         for timeline in (started.timeline_id, branch):

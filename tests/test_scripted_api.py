@@ -1,0 +1,198 @@
+"""Scripted mode through the HTTP API: no LLM, no voice. The committed script plays into the Transcript and
+offers its one agreement as a server-side Proposal, which is confirmed and fully validated like any other."""
+
+from fastapi.testclient import TestClient
+
+from consequence.api import create_app
+
+LEAD = "guest-vip-lead"
+AGREEMENT = {"reservation": "res-202", "room": "room-501"}
+
+
+class NoLLM:
+    """A provider that is not configured and must never be called."""
+
+    available = False
+
+    def converse(self, system, messages, tools):
+        raise AssertionError("scripted mode never calls the LLM")
+
+    def complete(self, system, user_text, tools):
+        raise AssertionError("scripted mode never calls the LLM")
+
+
+class NoSpeech:
+    available = False
+
+    def mint_token(self):
+        raise AssertionError("no voice in scripted mode")
+
+    def synthesize(self, character, text):
+        raise AssertionError("no voice in scripted mode")
+
+
+def make_client(tmp_path):
+    return TestClient(create_app(tmp_path / "s.rl", provider=NoLLM(), speech=NoSpeech()))
+
+
+def ringing(client):
+    """A Run one Turn in, with the lead's call ringing."""
+    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    moved = client.post(
+        f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
+    )
+    assert moved.status_code == 200, moved.text
+    call = client.get(f"/timelines/{timeline}/conversation").json()
+    assert call["status"] == "ringing"
+    return timeline, call["id"]
+
+
+def answered(client):
+    timeline, conversation = ringing(client)
+    assert client.post(f"/conversations/{conversation}/answer").status_code == 200
+    return timeline, conversation
+
+
+def confirm(client, timeline, conversation, proposal):
+    return client.post(
+        f"/timelines/{timeline}/actions",
+        json={"type": proposal["type"], "params": proposal["params"], "actor": proposal["actor"], "conversation_id": conversation},
+    )
+
+
+def test_capabilities_say_the_llm_and_voice_are_off(tmp_path):
+    with make_client(tmp_path) as client:
+        assert client.get("/capabilities").json() == {"voice": False, "character_llm": False}
+
+
+def test_say_is_503_without_an_llm_so_the_panel_falls_back_to_the_script(tmp_path):
+    with TestClient(create_app(tmp_path / "s.rl", provider=_Unavailable(), speech=NoSpeech())) as client:
+        _, conversation = answered(client)
+        response = client.post(f"/conversations/{conversation}/say", json={"text": "Hello"})
+        assert response.status_code == 503
+
+
+class _Unavailable(NoLLM):
+    def converse(self, system, messages, tools):
+        from consequence.llm import ProviderUnavailable
+
+        raise ProviderUnavailable("no key")
+
+
+def test_next_plays_the_scripted_exchanges_into_the_transcript_and_offers_the_agreement(tmp_path):
+    with make_client(tmp_path) as client:
+        _, conversation = answered(client)
+
+        first = client.post(f"/conversations/{conversation}/scripted/next")
+        assert first.status_code == 200, first.text
+        assert first.json()["proposal"] is None
+        assert first.json()["remaining"] == 1
+        second = client.post(f"/conversations/{conversation}/scripted/next").json()
+
+        assert second["proposal"] == {
+            "type": "accept_room_change",
+            "params": AGREEMENT,
+            "actor": LEAD,
+            "paraphrase": "The lead takes Suite 501 for Reservation 202.",
+        }
+        assert second["remaining"] == 0
+        assert (second["ended"], second["close_reason"]) == (False, None)
+        transcript = client.get(f"/conversations/{conversation}").json()["transcript"]
+        assert [(x["speaker"], x["text"]) for x in transcript] == [
+            ("participant", first.json()["participant"]),
+            (LEAD, first.json()["reply"]),
+            ("participant", second["participant"]),
+            (LEAD, second["reply"]),
+        ]
+        # Nothing was recorded by talking.
+        assert client.get(f"/timelines/{_timeline(client, conversation)}/history").json()["turns"][1:] == []
+
+
+def _timeline(client, conversation):
+    return client.get(f"/conversations/{conversation}").json()["timeline_id"]
+
+
+def test_confirming_the_scripted_proposal_is_an_ordinary_validated_action_linked_to_the_call(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline, conversation = answered(client)
+        client.post(f"/conversations/{conversation}/scripted/next")
+        proposal = client.post(f"/conversations/{conversation}/scripted/next").json()["proposal"]
+
+        accepted = confirm(client, timeline, conversation, proposal)
+
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["status"] == "accepted"
+        rows = client.app.state.engine._store.run(
+            lambda tx: tx.execute(
+                "MATCH (a:Action)-[:AGREED_IN]->(:Conversation {id: $c}) "
+                "MATCH (a)-[:PERFORMED_BY]->(p) RETURN a.type AS type, a.actor AS actor, p.uid AS performer, a.status AS status",
+                {"c": conversation},
+            )
+        )
+        assert [dict(r) for r in rows] == [
+            {"type": "accept_room_change", "actor": LEAD, "performer": LEAD, "status": "accepted"}
+        ]
+        # An offer is used once.
+        assert confirm(client, timeline, conversation, proposal).status_code == 422
+
+
+def test_a_scripted_proposal_is_still_fully_validated(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline, conversation = answered(client)
+        client.post(f"/conversations/{conversation}/scripted/next")
+        proposal = client.post(f"/conversations/{conversation}/scripted/next").json()["proposal"]
+        # The world moved on mid-call: Suite 501 is taken before the agreement is confirmed.
+        taken = client.post(
+            f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-ana", "room": "room-501"}}
+        )
+        assert taken.json()["status"] == "accepted"
+
+        result = confirm(client, timeline, conversation, proposal)
+
+        assert result.status_code == 200
+        assert result.json()["status"] == "rejected"
+        assert any("501" in r and "occupied" in r for r in result.json()["reasons"])
+
+
+def test_only_the_offered_proposal_can_be_confirmed(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline, conversation = answered(client)
+        client.post(f"/conversations/{conversation}/scripted/next")
+        proposal = {"type": "accept_room_change", "params": AGREEMENT, "actor": LEAD}
+        # Not offered yet: the first exchange has no agreement.
+        assert confirm(client, timeline, conversation, proposal).status_code == 422
+        client.post(f"/conversations/{conversation}/scripted/next")
+        wrong_room = {**proposal, "params": {**AGREEMENT, "room": "room-303"}}
+        assert confirm(client, timeline, conversation, wrong_room).status_code == 422
+        assert confirm(client, timeline, conversation, proposal).status_code == 200
+
+
+def test_next_is_refused_unless_the_call_is_open_and_has_script_left(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline, conversation = ringing(client)
+        assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 409
+        client.post(f"/conversations/{conversation}/answer")
+        assert client.post("/conversations/nope/scripted/next").status_code == 404
+        for _ in range(2):
+            assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 200
+        exhausted = client.post(f"/conversations/{conversation}/scripted/next")
+        assert exhausted.status_code == 409
+        client.post(f"/conversations/{conversation}/close")
+        assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 409
+
+
+def test_hanging_up_drops_the_scripted_offer(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline, conversation = answered(client)
+        client.post(f"/conversations/{conversation}/scripted/next")
+        proposal = client.post(f"/conversations/{conversation}/scripted/next").json()["proposal"]
+        client.post(f"/conversations/{conversation}/close")
+
+        assert confirm(client, timeline, conversation, proposal).status_code == 409
+
+
+def test_a_call_with_a_participant_placed_conversation_also_plays_the_script(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        conversation = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
+        assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 200

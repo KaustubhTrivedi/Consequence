@@ -25,6 +25,7 @@ from consequence.scenario import (
     World,
     WorldReader,
 )
+from consequence.scenarios.hotel_script import LEAD_SCRIPT
 
 if TYPE_CHECKING:
     from consequence.results import History
@@ -1179,6 +1180,7 @@ HOTEL = Scenario(
             briefing=lead_briefing,
             opening_trigger=lead_rings,
             recap=lead_recap,
+            script=LEAD_SCRIPT,
         ),
     ),
 )

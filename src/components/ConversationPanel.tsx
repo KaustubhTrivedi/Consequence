@@ -16,12 +16,14 @@ import {
 	type ConversationProposal,
 	closeConversation,
 	declineConversation,
+	fetchCapabilities,
 	fetchCharacters,
 	fetchConversation,
 	fetchCurrentConversation,
 	MAX_LINE_CHARS,
 	openConversation,
 	PARTICIPANT,
+	playScriptedNext,
 	SYSTEM,
 	sayToCharacter,
 } from "#/lib/api";
@@ -322,13 +324,36 @@ function OpenCall({
 		onSettled: refetch,
 	});
 	const unavailable = say.error instanceof ApiError && say.error.status === 503;
+	// Scripted mode: no Character LLM (capabilities), or the say endpoint said 503. A "Next" button plays the
+	// committed script instead of free speech; its agreements are Proposals like any other.
+	const capabilities = useQuery({
+		queryKey: ["capabilities"],
+		queryFn: ({ signal }) => fetchCapabilities(signal),
+		staleTime: 30_000,
+	});
+	const scripted = capabilities.data?.character_llm === false || unavailable;
+	const next = useMutation({
+		mutationFn: () => playScriptedNext(conversation.id),
+		onMutate: () => setProposal(null),
+		onSuccess: async (result) => {
+			setProposal(result.proposal);
+			void voice.playReply(result.reply);
+			await refetch();
+		},
+		// A 409: the script is done, or the call closed elsewhere.
+		onError: (error) => {
+			if (error instanceof ApiError && error.status === 409) refetch();
+		},
+	});
+	const scriptDone =
+		next.error instanceof ApiError && next.error.status === 409;
 	const movedOn = say.error instanceof ApiError && say.error.status === 409;
 	const end = useRef<HTMLLIElement>(null);
 	const lines = conversation.transcript.length;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: scroll whenever a line is added or sent.
 	useEffect(() => {
 		end.current?.scrollIntoView({ block: "end" });
-	}, [lines, say.isPending, proposal]);
+	}, [lines, say.isPending, next.isPending, proposal]);
 
 	const send = (input: string) => {
 		const line = input.trim();
@@ -376,7 +401,9 @@ function OpenCall({
 			<ol className="flex-1 space-y-3 overflow-y-auto p-4">
 				{lines === 0 && !say.isPending && (
 					<li className="text-gray-500">
-						Say something to {name}. Talking takes no game time.
+						{scripted
+							? `Press Next to hear the scripted call with ${name}. Talking takes no game time.`
+							: `Say something to ${name}. Talking takes no game time.`}
 					</li>
 				)}
 				{conversation.transcript.map((line, i) =>
@@ -402,7 +429,7 @@ function OpenCall({
 						<li className="text-gray-500">{name} is replying…</li>
 					</>
 				)}
-				{proposal && !closed && !say.isPending && (
+				{proposal && !closed && !say.isPending && !next.isPending && (
 					<li>
 						<ProposalCard
 							proposal={proposal}
@@ -430,7 +457,40 @@ function OpenCall({
 					<p className="mt-1 whitespace-pre-line">{conversation.recap}</p>
 				</section>
 			)}
-			{!closed && (
+			{!closed && scripted && (
+				<div className="flex flex-col gap-2 border-t p-4">
+					<p className="text-gray-600">
+						Scripted call: no live Character is available, so the lines are
+						played from a script.
+					</p>
+					{scriptDone && (
+						<p className="text-gray-600">
+							The script has finished. Hang up when ready.
+						</p>
+					)}
+					{next.isError && !scriptDone && (
+						<p className="text-red-600">
+							{next.error instanceof ApiError && next.error.detail
+								? next.error.detail
+								: next.error.message}
+						</p>
+					)}
+					{hangUp.isError && (
+						<p className="text-red-600">
+							Could not hang up: {hangUp.error.message}
+						</p>
+					)}
+					<button
+						type="button"
+						disabled={next.isPending || hangUp.isPending || scriptDone}
+						onClick={() => next.mutate()}
+						className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
+					>
+						{next.isPending ? "Playing…" : "Next"}
+					</button>
+				</div>
+			)}
+			{!closed && !scripted && (
 				<form
 					className="flex flex-col gap-2 border-t p-4"
 					onSubmit={(e) => {
