@@ -8,6 +8,7 @@ import pytest
 from pydantic import BaseModel
 
 from consequence.engine import (
+    ConversationChanged,
     ConversationClosed,
     ConversationMismatch,
     Engine,
@@ -269,3 +270,19 @@ def test_a_long_refusal_note_is_cut_to_the_line_limit(game):
 
     [note] = engine.conversation(conversation).transcript
     assert len(note.text) <= MAX_NOTE_CHARS and note.text.endswith("…")
+
+
+def test_an_agreement_from_before_a_newer_line_is_refused_and_records_nothing(game, store):
+    # agreed_at is the Transcript length when the agreement was offered. A newer line may have withdrawn it.
+    engine, timeline, conversation = game
+    engine.append_exchange(conversation, [TranscriptLine("participant", "Poke a?"), TranscriptLine("keeper", "Yes.")])
+    engine.append_exchange(conversation, [TranscriptLine("participant", "Wait."), TranscriptLine("keeper", "Okay.")])
+
+    with pytest.raises(ConversationChanged):
+        engine.submit(timeline, "poke", {"counter": "a"}, actor="keeper", conversation_id=conversation, agreed_at=2)
+
+    assert action_count(store) == 0
+    assert len(engine.conversation(conversation).transcript) == 4
+    accepted = engine.submit(timeline, "poke", {"counter": "a"}, actor="keeper", conversation_id=conversation,
+                             agreed_at=4)
+    assert accepted.status == "accepted"

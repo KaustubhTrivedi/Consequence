@@ -282,12 +282,15 @@ def create_app(
     @app.post("/timelines/{timeline_id}/actions")
     def submit(timeline_id: str, body: SubmitAction, request: Request) -> Accepted | Rejected:
         """Submit an Action. With `conversation_id`, it must exactly match a Proposal offered in that call
-        (type, params after validation, actor), or it's a 422 and nothing is recorded; each offer is used once.
+        (type, params after validation, actor), or it's a 422 and nothing is recorded; each offer is used once,
+        and one made before a newer line was said in the call is out of date (422, nothing recorded).
         A Character's Action needs a `conversation_id`."""
         sim = engine(request)
 
-        def run() -> Accepted | Rejected:
-            return sim.submit(timeline_id, body.type, body.params, body.input_text, body.actor, body.conversation_id)
+        def run(agreed_at: int | None = None) -> Accepted | Rejected:
+            return sim.submit(
+                timeline_id, body.type, body.params, body.input_text, body.actor, body.conversation_id, agreed_at
+            )
 
         try:
             if body.conversation_id is None:
@@ -302,13 +305,13 @@ def create_app(
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except UnknownConversation as err:
             raise HTTPException(422, f"unknown conversation {body.conversation_id}") from err
-        except ConversationMismatch as err:
+        except (ConversationMismatch, ConversationChanged) as err:
             raise HTTPException(422, str(err)) from err
         except (TimelineEnded, ConversationClosed) as err:
             raise HTTPException(409, str(err)) from err
         if isinstance(result, Accepted) and result.ended:
             # The ending Turn closed the Timeline's call.
-            offers.drop_timeline(timeline_id)
+            offers.retire_timeline(timeline_id)
         return result
 
     @app.post("/timelines/{timeline_id}/translate")
@@ -400,13 +403,14 @@ def create_app(
     @app.post("/conversations/{conversation_id}/decline")
     def decline_conversation(conversation_id: str, request: Request) -> ConversationView:
         """The Participant refuses a ringing call. The declined call stays recorded. 409 as for answering."""
-        offers.drop(conversation_id)
         try:
-            return engine(request).decline_conversation(conversation_id)
+            declined = engine(request).decline_conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationNotRinging, TimelineEnded) as err:
             raise HTTPException(409, str(err)) from err
+        offers.retire(conversation_id)
+        return declined
 
     @app.post("/conversations/{conversation_id}/say")
     def say(conversation_id: str, body: SayRequest, request: Request) -> SayResult:
@@ -430,14 +434,17 @@ def create_app(
             ) from err
         proposal = reply.proposal
         if reply.ended:
-            offers.drop(conversation_id)
+            offers.retire(conversation_id)
         else:
-            # The line was said: earlier offers go, and this reply's Proposal, if any, stands instead.
-            offers.replace(
+            # The line was saved: earlier offers go, and this reply's Proposal, if any, stands instead, unless a
+            # later exchange has published already or the call has closed since. Then it was never offered.
+            published = offers.publish(
                 conversation_id, timeline_id,
                 [Offer(proposal.type, proposal.params, proposal.actor)] if proposal else [],
-                generation=reply.generation,
+                reply.generation,
             )
+            if not published:
+                proposal = None
         return SayResult(
             reply=reply.text,
             proposal=ConversationProposal(
@@ -468,7 +475,9 @@ def create_app(
         offer = (
             normalised(sim.scenario, step.proposal.type, step.proposal.params, call.character) if step.proposal else None
         )
-        offers.replace(conversation_id, call.timeline_id, [offer] if offer else [])
+        # As for `say`: an offer that lands after a later exchange's, or after the call closed, was never made.
+        if not offers.publish(conversation_id, call.timeline_id, [offer] if offer else [], step.generation):
+            offer = None
         return ScriptedResult(
             participant=step.participant,
             reply=step.reply,
@@ -482,14 +491,16 @@ def create_app(
 
     @app.post("/conversations/{conversation_id}/close")
     def close_conversation(conversation_id: str, request: Request) -> ConversationView:
-        """The Participant hangs up. The call's offered Proposals go with it."""
-        offers.drop(conversation_id)
+        """The Participant hangs up. The call's offered Proposals go with it, and none can be offered after."""
         try:
-            return engine(request).close_conversation(conversation_id, HUNG_UP)
+            closed = engine(request).close_conversation(conversation_id, HUNG_UP)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except ConversationClosed as err:
+            # It isn't open: still ringing, or closed by a route that retired it already.
             raise HTTPException(409, str(err)) from err
+        offers.retire(conversation_id)
+        return closed
 
     @app.get("/events/{event_id}/explain")
     def explain(event_id: str, request: Request) -> Explanation:

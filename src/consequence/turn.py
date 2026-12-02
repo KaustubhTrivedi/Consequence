@@ -38,6 +38,7 @@ def run_turn(
     input_text: str | None,
     actor: str,
     conversation_id: str | None = None,
+    agreed_at: int | None = None,
 ) -> Accepted:
     """One Turn inside its transaction. Raises Refused for an actor, schema or precondition failure.
 
@@ -58,7 +59,7 @@ def run_turn(
         raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
     turn_cap = rows[0]["cap"]
     # Where the Action was agreed comes first: a submit that fails it is a request error and records nothing.
-    conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id)
+    conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at)
     # Who may act comes before what the Action says: an actor refusal reports nothing else.
     if refused := actors.refusal(scenario, actor, action_type):
         raise Refused([refused], params)

@@ -202,7 +202,7 @@ def test_declining_a_call_leaves_no_offers(tmp_path):
         client.post(f"/timelines/{timeline}/actions",
                     json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}})
         ringing = client.get(f"/timelines/{timeline}/conversation").json()
-        client.app.state.offers.offer(ringing["id"], timeline, Offer("accept_room_change", ROOM_CHANGE, LEAD))
+        client.app.state.offers.publish(ringing["id"], timeline, [Offer("accept_room_change", ROOM_CHANGE, LEAD)], 0)
 
         client.post(f"/conversations/{ringing['id']}/decline")
 
@@ -288,8 +288,9 @@ def test_an_older_reply_landing_late_does_not_replace_a_newer_offer(tmp_path):
         say(client, conversation, "Actually, wait.")
         assert offered(client, conversation) == []
 
-        client.app.state.offers.replace(
+        published = client.app.state.offers.publish(
             conversation, timeline, [Offer("accept_room_change", ROOM_CHANGE, LEAD)], generation=2
         )
 
+        assert not published
         assert offered(client, conversation) == []

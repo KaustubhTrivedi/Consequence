@@ -78,11 +78,11 @@ def test_open_say_close(tmp_path):
         assert second.json() == {"reply": "Reply 2.", "proposal": None, "ended": False, "close_reason": None}
 
         # The Transcript so far goes to the model as the conversation, rebuilt server-side.
-        assert provider.calls[0][1] == [ChatMessage("user", "Hello, this is the duty manager.")]
+        assert provider.calls[0][1] == [ChatMessage("user", 'Participant said: "Hello, this is the duty manager."')]
         assert provider.calls[1][1] == [
-            ChatMessage("user", "Hello, this is the duty manager."),
+            ChatMessage("user", 'Participant said: "Hello, this is the duty manager."'),
             ChatMessage("assistant", "Reply 1."),
-            ChatMessage("user", "Would floor 3 work?"),
+            ChatMessage("user", 'Participant said: "Would floor 3 work?"'),
         ]
         # The Participant's line goes in the messages, never the system prompt.
         assert all("duty manager" not in system and "Would floor 3 work?" not in system for system, _, _ in provider.calls)
