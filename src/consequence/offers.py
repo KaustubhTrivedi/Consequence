@@ -1,10 +1,20 @@
 """Proposals offered in each Conversation, held by the API in memory only (AGENTS.md, Voice layer, Provenance).
 
 A Proposal the Character service offers (or, in scripted mode, one the server offers from a script) is
-registered here. A submit linked to a Conversation must match one exactly, by type, params after validation
+published here. A submit linked to a Conversation must match one exactly, by type, params after validation
 and actor, or the API refuses it before the engine sees it. Offers are never written to the graph: they go
 when a new line is said, when the call closes, once used, and with the process, so after a restart a
 Proposal must be offered again.
+
+Every exchange commits its Transcript lines first and publishes its offers afterwards, with no lock held in
+between (and none across the LLM call before it). What keeps that safe is the exchange's generation: the
+Transcript length its own append left. A publication older than one already made is ignored, and none is
+accepted once the call or its Timeline has been retired. A redeemed offer carries its generation into the
+engine, which refuses it inside the Turn's transaction if the Transcript has grown since, so an offer can't
+be confirmed once a newer line is in, even one whose offers aren't published yet.
+
+The lock here guards only this object's dictionaries. It is never held while the engine runs, so no lock is
+ever taken from inside the GraphStore worker and none is held across a Turn.
 """
 
 import json
@@ -65,82 +75,96 @@ def normalised(scenario: Scenario, action_type: str, params: dict[str, Any], act
         return None
 
 
+@dataclass
+class _Published:
+    """A Conversation's offers, and the generation of the exchange that published them."""
+
+    timeline_id: str
+    generation: int
+    offers: list[Offer]
+
+
 class ProposalOffers:
     """The open Proposals per Conversation. Thread-safe: the API's handlers run in a thread pool."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        # Conversation id -> (its Timeline id, its offers in the order they were made).
-        self._offers: dict[str, tuple[str, list[Offer]]] = {}
-        # Conversation id -> the newest generation (Transcript length after an exchange) a replacement came
-        # from, so a reply landing late can't overwrite the offers of a later exchange.
-        self._generations: dict[str, int] = {}
+        # Conversation id -> its latest publication. An entry stays, perhaps with no offers, so that an older
+        # publication arriving late can be told apart.
+        self._published: dict[str, _Published] = {}
+        # Calls that closed and Timelines that ended: nothing more is published for them. One short id per
+        # call or Timeline for the life of the process.
+        self._retired: set[str] = set()
+        self._ended: set[str] = set()
 
-    def offer(self, conversation_id: str, timeline_id: str, offer: Offer) -> None:
-        """Offer `offer` in the Conversation, alongside any it already has."""
+    def publish(self, conversation_id: str, timeline_id: str, offers: list[Offer], generation: int) -> bool:
+        """An exchange was saved: the Conversation's earlier offers go, and `offers` (perhaps none) stand instead.
+
+        `generation` is the Transcript length the exchange's own append left. Returns False, changing
+        nothing, if a publication from a later exchange has already been made or the call or its Timeline is
+        over: then `offers` were never offered.
+        """
         with self._lock:
-            _, offers = self._offers.setdefault(conversation_id, (timeline_id, []))
-            if offer._key() not in {o._key() for o in offers}:
-                offers.append(offer)
+            if conversation_id in self._retired or timeline_id in self._ended:
+                return False
+            current = self._published.get(conversation_id)
+            if current is not None and generation < current.generation:
+                return False
+            self._published[conversation_id] = _Published(timeline_id, generation, list(offers))
+            return True
 
     def offered(self, conversation_id: str) -> list[Offer]:
         with self._lock:
-            return list(self._offers.get(conversation_id, ("", []))[1])
+            current = self._published.get(conversation_id)
+            return list(current.offers) if current else []
 
-    def replace(
-        self, conversation_id: str, timeline_id: str, offers: list[Offer], generation: int | None = None
-    ) -> None:
-        """A new line was said: the Conversation's earlier offers go, and `offers` (perhaps none) stand instead.
-
-        `generation` orders replacements from concurrent handlers: pass the Transcript length after the
-        exchange, and a replacement older than one already applied is ignored. Without it, it always applies.
-        """
+    def retire(self, conversation_id: str) -> None:
+        """The call is over: forget its offers, and refuse any publication that lands late."""
         with self._lock:
-            if generation is not None:
-                if generation < self._generations.get(conversation_id, 0):
-                    return
-                self._generations[conversation_id] = generation
-            self._offers.pop(conversation_id, None)
-            if offers:
-                self._offers[conversation_id] = (timeline_id, list(offers))
+            self._published.pop(conversation_id, None)
+            self._retired.add(conversation_id)
 
-    def drop(self, conversation_id: str) -> None:
-        """Forget the Conversation's offers: a new line was said, or the call closed."""
+    def retire_timeline(self, timeline_id: str) -> None:
+        """The Timeline has ended, and its call with it: retire every Conversation in it."""
         with self._lock:
-            self._offers.pop(conversation_id, None)
-
-    def drop_timeline(self, timeline_id: str) -> None:
-        """Forget the offers of every Conversation in the Timeline: it has ended, and its call with it."""
-        with self._lock:
-            for conversation_id in [c for c, (t, _) in self._offers.items() if t == timeline_id]:
-                del self._offers[conversation_id]
+            self._ended.add(timeline_id)
+            for conversation_id in [c for c, p in self._published.items() if p.timeline_id == timeline_id]:
+                del self._published[conversation_id]
+                self._retired.add(conversation_id)
 
     def redeem(
         self,
         conversation_id: str,
         offer: Offer | None,
-        submit: Callable[[], T],
+        submit: Callable[[int], T],
         keep_on: tuple[type[Exception], ...] = REFUSED_BEFORE_RECORDING,
     ) -> T:
-        """Run `submit` if `offer` was offered in the Conversation, and use the offer up once it has run.
+        """Run `submit(generation)` if `offer` is offered in the Conversation, using the offer up.
 
-        Raises NotOffered otherwise. The offer stands only if `submit` raises one of `keep_on`, the refusals
-        made before anything is recorded; it is used up on a result (accepted or rejected) and on any other
-        exception, since the Turn may already have committed.
-        Redeeming holds the lock throughout, so one offer can't be submitted twice at once. The lock is not
-        reentrant: `submit` must not call back into this ProposalOffers, or it would deadlock.
+        Raises NotOffered otherwise. `submit` gets the generation the offer was published at and must have
+        the engine refuse it if the Transcript has grown since (see `Engine.submit`'s `agreed_at`).
+        The offer is taken before `submit` runs, so a second confirmation of it meanwhile is NotOffered,
+        and no lock is held while the engine works. It is put back only if `submit` raises one of `keep_on`,
+        the refusals made before anything is recorded, and no newer publication or retirement has happened
+        since. It stays used on a result (accepted or rejected) and on any other exception, since the Turn
+        may already have committed.
+
+        `keep_on` reads "nothing was recorded" from the exception's type. Having the engine report whether
+        its recording committed would be more direct; it is left as is (an optional nit in vxa.18) because
+        every refusal it lists is raised in the Turn's transaction before anything is written.
         """
         with self._lock:
-            offers = self._offers.get(conversation_id, ("", []))[1]
-            match = next((o for o in offers if offer is not None and o._key() == offer._key()), None)
-            if match is None:
+            current = self._published.get(conversation_id)
+            index = next(
+                (i for i, o in enumerate(current.offers) if offer is not None and o._key() == offer._key()), None
+            ) if current else None
+            if current is None or index is None:
                 raise NotOffered(conversation_id)
-            try:
-                result = submit()
-            except keep_on:
-                raise
-            except BaseException:
-                offers.remove(match)
-                raise
-            offers.remove(match)
-            return result
+            taken = current.offers.pop(index)
+        try:
+            return submit(current.generation)
+        except keep_on:
+            with self._lock:
+                if self._published.get(conversation_id) is current and conversation_id not in self._retired:
+                    current.offers.insert(min(index, len(current.offers)), taken)
+            raise

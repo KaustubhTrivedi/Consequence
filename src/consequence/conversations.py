@@ -262,7 +262,13 @@ def exchanges(conversation: ConversationView) -> int:
 
 
 def check_provenance(
-    tx: Transaction, scenario: Scenario, timeline_id: str, actor: str, action_type: str, conversation_id: str | None
+    tx: Transaction,
+    scenario: Scenario,
+    timeline_id: str,
+    actor: str,
+    action_type: str,
+    conversation_id: str | None,
+    agreed_at: int | None = None,
 ) -> None:
     """Refuse, before anything is recorded, a submit that can't have been agreed where it claims.
 
@@ -270,9 +276,13 @@ def check_provenance(
     Conversation must name an open call held in this Timeline (a call a Branch only inherits is its parent's),
     an actor in that call (the Participant or its Character) and an Action type the Scenario knows, so a
     refusal note in the call only ever names the call's own speakers and the Scenario's own Actions.
-    Raises UnknownConversation, ConversationClosed or ConversationMismatch.
+    With `agreed_at`, the Transcript length when the agreement was offered, a call whose Transcript has grown
+    since has moved on from it: a newer line may have withdrawn it.
+    Raises UnknownConversation, ConversationClosed, ConversationMismatch or ConversationChanged.
     """
     if conversation_id is None:
+        if agreed_at is not None:
+            raise ValueError("agreed_at needs the conversation_id it was agreed in")
         speaker = next((c for c in scenario.characters if c.entity == actor), None)
         if speaker is not None:
             raise ConversationMismatch(f"{speaker.name} can act only through an open Conversation with them")
@@ -284,6 +294,10 @@ def check_provenance(
         raise ConversationMismatch(f"{actor!r} is not in conversation {conversation_id}")
     if not any(kind.name == action_type for kind in scenario.action_types):
         raise ConversationMismatch(f"unknown action type {action_type!r}: nothing like it can be agreed in a call")
+    if agreed_at is not None and len(conversation.transcript) != agreed_at:
+        raise ConversationChanged(
+            f"a newer line has been said in conversation {conversation_id} since this was agreed"
+        )
 
 
 def link_agreed(tx: Transaction, action_id: str, conversation_id: str | None) -> None:

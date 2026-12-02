@@ -225,6 +225,7 @@ class Engine:
         input_text: str | None = None,
         actor: str = PARTICIPANT,
         conversation_id: str | None = None,
+        agreed_at: int | None = None,
     ) -> Accepted | Rejected:
         """Run one Turn: actor check, schema check, preconditions, effect, then Rules breadth-first until
         the Cascade is done.
@@ -238,7 +239,10 @@ class Engine:
         the Participant or its Character, and the type one the Scenario knows. Otherwise the submit raises
         UnknownConversation, ConversationClosed or ConversationMismatch and nothing is recorded. The Action,
         accepted or rejected, links to it with AGREED_IN, and a rejection's reasons are added to its
-        Transcript as a system note, so the Character hears why.
+        Transcript as a system note, so the Character hears why. `agreed_at` is the Transcript length when
+        the agreement was offered: if a line has joined the Transcript since, the agreement is out of date and
+        the submit raises ConversationChanged, recording nothing. It is checked in the Turn's transaction, so
+        no line can slip in between the check and the Turn.
 
         The Turn runs in one transaction, so a failure persists nothing. An actor, schema or precondition
         failure is a Rejected Action, recorded in a separate write. Anything else that raises
@@ -256,7 +260,7 @@ class Engine:
             accepted = self._store.run(
                 lambda tx: turn.run_turn(
                     tx, self._scenario, self._cascade_limit, timeline_id, action_type, params, input_text, actor,
-                    conversation_id,
+                    conversation_id, agreed_at,
                 )
             )
         except turn.Refused as refused:

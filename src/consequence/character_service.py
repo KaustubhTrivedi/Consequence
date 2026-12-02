@@ -112,7 +112,8 @@ class Reply:
     # Whether the Conversation closed with this exchange, and why.
     ended: bool = False
     close_reason: str | None = None
-    # The Transcript's length once this exchange joined it: orders replies that reach the API out of order.
+    # The Transcript's length once this exchange joined it, as its own append left it: orders the offers of
+    # concurrent exchanges, and dates a Proposal so the engine refuses it once a newer line is in.
     generation: int = 0
 
 

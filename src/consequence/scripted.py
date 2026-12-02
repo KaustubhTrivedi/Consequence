@@ -33,6 +33,8 @@ class ScriptedStep:
     proposal: ScriptedProposal | None
     # How many exchanges of the script are left after this one.
     remaining: int
+    # The Transcript's length once this exchange joined it: orders the offers of concurrent exchanges.
+    generation: int
 
 
 def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
@@ -68,4 +70,6 @@ def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
         [TranscriptLine(PARTICIPANT, step.participant), TranscriptLine(conversation.character, step.character)],
         after=len(conversation.transcript),
     )
-    return ScriptedStep(step.participant, step.character, step.proposal, len(script) - played - 1)
+    return ScriptedStep(
+        step.participant, step.character, step.proposal, len(script) - played - 1, len(conversation.transcript) + 2
+    )
