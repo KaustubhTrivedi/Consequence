@@ -262,10 +262,12 @@ def test_a_character_submits_with_an_actor_and_history_and_explain_name_it(tmp_p
 
         # A Character acts only on a Proposal offered in a call with it.
         call = client.post(f"/timelines/{timeline_id}/conversations", json={"character": "guest-vip-lead"}).json()
-        client.app.state.offers.publish(
+        [offer_id] = client.app.state.offers.publish(
             call["id"], timeline_id, [Offer(change["type"], change["params"], "guest-vip-lead")], 0
         )
-        accepted = client.post(url, json={**change, "actor": "guest-vip-lead", "conversation_id": call["id"]})
+        accepted = client.post(
+            url, json={**change, "actor": "guest-vip-lead", "conversation_id": call["id"], "offer_id": offer_id}
+        )
         assert accepted.status_code == 200
         body = accepted.json()
         assert (body["status"], body["actor"], body["turn"]) == ("accepted", "guest-vip-lead", 1)

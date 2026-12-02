@@ -8,7 +8,8 @@ Turns and Rejected Actions), `history` (reading it back),
 The results and errors live in `results` and are re-exported here.
 """
 
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from consequence import (
     actors,
@@ -71,6 +72,8 @@ from consequence.results import (
 )
 from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction
 from consequence.schema import ensure_schema
+
+T = TypeVar("T")
 
 __all__ = [
     "CHARACTER_ENDED",
@@ -245,7 +248,8 @@ class Engine:
         no line can slip in between the check and the Turn.
 
         The Turn runs in one transaction, so a failure persists nothing. An actor, schema or precondition
-        failure is a Rejected Action, recorded in a separate write. Anything else that raises
+        failure is a Rejected Action, recorded in a separate write that follows the rollback at once, with
+        nothing committed in between. Anything else that raises
         (an effect, a Rule, the Cascade limit) is an engine fault and propagates unrecorded.
 
         Each accepted Turn advances the clock: the engine appends a clock Event to the Cascade,
@@ -256,30 +260,28 @@ class Engine:
         Once an accepted Turn has committed, the Timeline's calls follow it in their own small
         transaction: a Character's opening trigger may ring.
         """
-        try:
-            accepted = self._store.run(
-                lambda tx: turn.run_turn(
-                    tx, self._scenario, self._cascade_limit, timeline_id, action_type, params, input_text, actor,
-                    conversation_id, agreed_at,
-                )
+        def attempt(tx: Transaction) -> Accepted:
+            return turn.run_turn(
+                tx, self._scenario, self._cascade_limit, timeline_id, action_type, params, input_text, actor,
+                conversation_id, agreed_at,
             )
-        except turn.Refused as refused:
-            # The attempt has rolled back; recording it is a separate write.
-            recorded_params, reasons = refused.params or params, refused.reasons
+
+        def record(tx: Transaction, refused: turn.Refused) -> Rejected:
+            # The attempt has rolled back; recording it is a separate write, but in the same writer job, so no
+            # exchange or close can commit between the refusal and its record (and its note in the call).
             character = actors.character_entity(self._scenario, actor)
+            rejected = recorder.record_rejection(
+                tx, timeline_id, action_type, refused.params or params, input_text, refused.reasons, actor,
+                character, conversation_id,
+            )
+            if conversation_id is not None:
+                conversations.note_refusal(tx, self._scenario, conversation_id, action_type, actor, refused.reasons)
+            return rejected
 
-            def record(tx: Transaction) -> Rejected:
-                rejected = recorder.record_rejection(
-                    tx, timeline_id, action_type, recorded_params, input_text, reasons, actor, character,
-                    conversation_id,
-                )
-                if conversation_id is not None:
-                    conversations.note_refusal(tx, self._scenario, conversation_id, action_type, actor, reasons)
-                return rejected
-
-            return self._store.run(record)
-        self._update_calls(timeline_id)
-        return accepted
+        result = self._store.run_or_else(attempt, turn.Refused, record)
+        if isinstance(result, Accepted):
+            self._update_calls(timeline_id)
+        return result
 
     # Conversations (ADR-0004). Each operation is its own small transaction outside any Turn: talking
     # takes no Turn and never changes world state.
@@ -333,6 +335,19 @@ class Engine:
         return self._store.run(
             lambda tx: conversations.append(tx, conversation_id, lines, after, close, self._scenario)
         )
+
+    def while_open(self, conversation_id: str, then: Callable[[], T]) -> T | None:
+        """Run `then` on the graph writer if the Conversation is open there, else return None.
+
+        It runs in order with every write: whatever committed before (a close by any route, an ending Turn) is
+        seen, and nothing commits while it runs. `then` must not use the engine or the store (the writer is
+        busy running it), and may take only a lock that no thread ever holds while waiting for the writer.
+        Raises UnknownConversation.
+        """
+        def check(tx: Transaction) -> T | None:
+            return then() if conversations.read(tx, conversation_id).status == "open" else None
+
+        return self._store.run(check)
 
     def close_conversation(self, conversation_id: str, reason: str) -> ConversationView:
         """Close an open Conversation, recording why. Raises ConversationClosed if it already has."""

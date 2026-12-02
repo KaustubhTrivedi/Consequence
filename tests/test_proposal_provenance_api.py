@@ -49,9 +49,14 @@ def say(client, conversation, text="Hello"):
 
 
 def submit(client, timeline, conversation, type="accept_room_change", params=ROOM_CHANGE, actor=LEAD, **extra):
+    """Submit as a confirmed card would. Unless `offer_id` is given, the call's current card is the one named, so
+    only the type, params and actor can fail to match."""
     body = {"type": type, "params": params, "actor": actor, **extra}
     if conversation is not None:
         body["conversation_id"] = conversation
+        ids = client.app.state.offers.offer_ids(conversation)
+        if "offer_id" not in body and ids:
+            body["offer_id"] = ids[0]
     return client.post(f"/timelines/{timeline}/actions", json=body)
 
 

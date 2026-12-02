@@ -13,7 +13,7 @@ def test_an_older_publication_arriving_late_is_ignored():
     offers = ProposalOffers()
     assert offers.publish("c1", "t1", [B], generation=4)
 
-    assert not offers.publish("c1", "t1", [A], generation=2)
+    assert offers.publish("c1", "t1", [A], generation=2) is None
 
     assert offers.offered("c1") == [B]
 
@@ -23,7 +23,7 @@ def test_a_newer_publication_wins_even_when_it_offers_nothing():
     offers.publish("c1", "t1", [A], generation=2)
     offers.publish("c1", "t1", [], generation=4)
 
-    assert not offers.publish("c1", "t1", [B], generation=2)
+    assert offers.publish("c1", "t1", [B], generation=2) is None
 
     assert offers.offered("c1") == []
 
@@ -35,7 +35,7 @@ def test_nothing_is_published_for_a_retired_call():
     offers.retire("c1")
 
     assert offers.offered("c1") == []
-    assert not offers.publish("c1", "t1", [B], generation=4)
+    assert None is offers.publish("c1", "t1", [B], generation=4)
     assert offers.offered("c1") == []
 
 
@@ -47,32 +47,64 @@ def test_an_ended_timeline_retires_its_calls_even_ones_that_never_published():
     offers.retire_timeline("t1")
 
     assert offers.offered("c1") == []
-    assert not offers.publish("c1", "t1", [B], generation=4)
-    assert not offers.publish("c3", "t1", [B], generation=2)
+    assert None is offers.publish("c1", "t1", [B], generation=4)
+    assert None is offers.publish("c3", "t1", [B], generation=2)
     assert offers.offered("c2") == [A]
+
+
+def test_each_published_offer_gets_a_fresh_id():
+    offers = ProposalOffers()
+    [first] = offers.publish("c1", "t1", [A], generation=2)
+    [again] = offers.publish("c1", "t1", [A], generation=4)
+
+    assert first != again
+    assert offers.offer_ids("c1") == [again]
 
 
 def test_redeeming_passes_the_offers_generation_and_uses_it_up():
     offers = ProposalOffers()
-    offers.publish("c1", "t1", [A], generation=6)
+    [a] = offers.publish("c1", "t1", [A], generation=6)
 
-    assert offers.redeem("c1", A, lambda generation: generation) == 6
+    assert offers.redeem("c1", a, A, lambda generation: generation) == 6
 
     assert offers.offered("c1") == []
     with pytest.raises(NotOffered):
-        offers.redeem("c1", A, lambda generation: generation)
+        offers.redeem("c1", a, A, lambda generation: generation)
+
+
+def test_an_earlier_cards_id_cant_redeem_the_same_offer_made_again():
+    offers = ProposalOffers()
+    [old] = offers.publish("c1", "t1", [A], generation=2)
+    [new] = offers.publish("c1", "t1", [A], generation=4)
+
+    with pytest.raises(NotOffered):
+        offers.redeem("c1", old, A, lambda generation: generation)
+    with pytest.raises(NotOffered):
+        offers.redeem("c1", None, A, lambda generation: generation)
+
+    assert offers.redeem("c1", new, A, lambda generation: generation) == 4
+
+
+def test_an_id_must_name_the_offer_it_was_given_for():
+    offers = ProposalOffers()
+    a, _ = offers.publish("c1", "t1", [A, B], generation=2)
+
+    with pytest.raises(NotOffered):
+        offers.redeem("c1", a, B, lambda generation: "ran")
+
+    assert offers.offered("c1") == [A, B]
 
 
 def test_an_offer_being_redeemed_cant_be_redeemed_twice_at_once():
     offers = ProposalOffers()
-    offers.publish("c1", "t1", [A], generation=2)
+    [a] = offers.publish("c1", "t1", [A], generation=2)
 
     def meanwhile(generation):
         with pytest.raises(NotOffered):
-            offers.redeem("c1", A, lambda g: "twice")
+            offers.redeem("c1", a, A, lambda g: "twice")
         return "once"
 
-    assert offers.redeem("c1", A, meanwhile) == "once"
+    assert offers.redeem("c1", a, A, meanwhile) == "once"
 
 
 @pytest.mark.parametrize(
@@ -80,41 +112,42 @@ def test_an_offer_being_redeemed_cant_be_redeemed_twice_at_once():
 )
 def test_an_offer_stands_when_the_submit_was_refused_before_recording(refusal):
     offers = ProposalOffers()
-    offers.publish("c1", "t1", [A, B], generation=2)
+    a, b = offers.publish("c1", "t1", [A, B], generation=2)
 
     def refused(generation):
         raise refusal("no")
 
     with pytest.raises(refusal):
-        offers.redeem("c1", A, refused)
+        offers.redeem("c1", a, A, refused)
 
-    assert offers.offered("c1") == [A, B]
+    assert sorted(offers.offer_ids("c1")) == sorted([a, b])
+    assert offers.redeem("c1", a, A, lambda generation: "ran") == "ran"
 
 
 def test_a_refused_offer_is_not_put_back_after_a_newer_publication():
     offers = ProposalOffers()
-    offers.publish("c1", "t1", [A], generation=2)
+    [a] = offers.publish("c1", "t1", [A], generation=2)
 
     def refused(generation):
         offers.publish("c1", "t1", [B], generation=4)
         raise ConversationClosed("no")
 
     with pytest.raises(ConversationClosed):
-        offers.redeem("c1", A, refused)
+        offers.redeem("c1", a, A, refused)
 
     assert offers.offered("c1") == [B]
 
 
 def test_a_refused_offer_is_not_put_back_once_the_call_is_retired():
     offers = ProposalOffers()
-    offers.publish("c1", "t1", [A], generation=2)
+    [a] = offers.publish("c1", "t1", [A], generation=2)
 
     def refused(generation):
         offers.retire("c1")
         raise ConversationClosed("no")
 
     with pytest.raises(ConversationClosed):
-        offers.redeem("c1", A, refused)
+        offers.redeem("c1", a, A, refused)
 
     assert offers.offered("c1") == []
 
@@ -122,13 +155,13 @@ def test_a_refused_offer_is_not_put_back_once_the_call_is_retired():
 def test_an_offer_is_used_up_when_the_submit_fails_any_other_way():
     # The Turn may have committed before the failure, or the offer is out of date: either way it can't stand.
     offers = ProposalOffers()
-    offers.publish("c1", "t1", [A], generation=2)
+    [a] = offers.publish("c1", "t1", [A], generation=2)
 
     def broken(generation):
         raise RuntimeError("the call update failed after the Turn committed")
 
     with pytest.raises(RuntimeError):
-        offers.redeem("c1", A, broken)
+        offers.redeem("c1", a, A, broken)
 
     assert offers.offered("c1") == []
 
@@ -138,6 +171,6 @@ def test_an_unoffered_submit_is_refused_and_leaves_offers_alone():
     offers.publish("c1", "t1", [A], generation=2)
 
     with pytest.raises(NotOffered):
-        offers.redeem("c1", B, lambda generation: "ran")
+        offers.redeem("c1", "nope", A, lambda generation: "ran")
 
     assert offers.offered("c1") == [A]

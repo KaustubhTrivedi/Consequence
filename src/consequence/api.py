@@ -75,6 +75,9 @@ class SubmitAction(BaseModel):
     # The Conversation it was agreed in. The submit must exactly match a Proposal offered there, and a
     # Character's Action always needs one.
     conversation_id: str | None = Field(default=None, min_length=1, max_length=200)
+    # The offer id of the Proposal card being confirmed, as `say` or `scripted/next` returned it. Required with
+    # `conversation_id`: a card from an earlier exchange can't confirm the same Proposal offered again later.
+    offer_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class TranslateRequest(BaseModel):
@@ -91,12 +94,15 @@ class SayRequest(BaseModel):
 
 
 class ConversationProposal(BaseModel):
-    """An agreement from a Conversation, for the Participant to confirm. `actor` would perform it."""
+    """An agreement from a Conversation, for the Participant to confirm. `actor` would perform it.
+
+    Confirming it names `offer_id`, which is this card's alone."""
 
     type: str
     params: dict[str, Any]
     actor: str
     paraphrase: str
+    offer_id: str
 
 
 class SayResult(BaseModel):
@@ -259,6 +265,12 @@ def create_app(
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
+    def publish(sim: Engine, conversation_id: str, timeline_id: str, made: list[Offer], generation: int) -> list[str] | None:
+        """Publish an exchange's offers on the graph writer, only while the call is open there, so no
+        publication lands after a close has committed, by any route. Returns the offer ids, or None if the
+        offers were never made (the call closed, or a later exchange published first)."""
+        return sim.while_open(conversation_id, lambda: offers.publish(conversation_id, timeline_id, made, generation))
+
     def refuse_unoffered(sim: Engine, timeline_id: str, conversation_id: str) -> HTTPException:
         """Why a conversation-linked submit matching no offer is refused.
 
@@ -276,14 +288,15 @@ def create_app(
         return HTTPException(
             422,
             f"this Action was not offered in conversation {conversation_id}: only a Proposal offered there, "
-            "exactly as offered, can be confirmed",
+            "exactly as offered and with its current offer_id, can be confirmed",
         )
 
     @app.post("/timelines/{timeline_id}/actions")
     def submit(timeline_id: str, body: SubmitAction, request: Request) -> Accepted | Rejected:
         """Submit an Action. With `conversation_id`, it must exactly match a Proposal offered in that call
-        (type, params after validation, actor), or it's a 422 and nothing is recorded; each offer is used once,
-        and one made before a newer line was said in the call is out of date (422, nothing recorded).
+        (type, params after validation, actor) and name its `offer_id`, or it's a 422 and nothing is recorded;
+        each offer is used once, and one made before a newer line was said in the call is out of date (422,
+        nothing recorded).
         A Character's Action needs a `conversation_id`."""
         sim = engine(request)
 
@@ -292,13 +305,15 @@ def create_app(
                 timeline_id, body.type, body.params, body.input_text, body.actor, body.conversation_id, agreed_at
             )
 
+        if body.offer_id is not None and body.conversation_id is None:
+            raise HTTPException(422, "offer_id confirms a Proposal from a call: it needs that conversation_id")
         try:
             if body.conversation_id is None:
                 result = run()
             else:
                 offer = normalised(sim.scenario, body.type, body.params, body.actor)
                 try:
-                    result = offers.redeem(body.conversation_id, offer, run)
+                    result = offers.redeem(body.conversation_id, body.offer_id, offer, run)
                 except NotOffered:
                     raise refuse_unoffered(sim, timeline_id, body.conversation_id) from None
         except UnknownTimeline as err:
@@ -421,9 +436,10 @@ def create_app(
         Character ended the call or it reached its exchange cap. A 409 means the call has closed, or
         another exchange got in first.
         """
+        sim = engine(request)
         try:
-            reply = characters.say(engine(request), conversation_id, body.text)
-            timeline_id = engine(request).conversation(conversation_id).timeline_id
+            reply = characters.say(sim, conversation_id, body.text)
+            timeline_id = sim.conversation(conversation_id).timeline_id
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationClosed, ConversationChanged, UnknownCharacter) as err:
@@ -433,23 +449,27 @@ def create_app(
                 503, f"Conversations are unavailable: {err}. Suggested actions still work."
             ) from err
         proposal = reply.proposal
+        offer_id = None
         if reply.ended:
             offers.retire(conversation_id)
         else:
             # The line was saved: earlier offers go, and this reply's Proposal, if any, stands instead, unless a
             # later exchange has published already or the call has closed since. Then it was never offered.
-            published = offers.publish(
-                conversation_id, timeline_id,
+            ids = publish(
+                sim, conversation_id, timeline_id,
                 [Offer(proposal.type, proposal.params, proposal.actor)] if proposal else [],
                 reply.generation,
             )
-            if not published:
+            if ids is None:
                 proposal = None
+            elif proposal:
+                [offer_id] = ids
         return SayResult(
             reply=reply.text,
             proposal=ConversationProposal(
-                type=proposal.type, params=proposal.params, actor=proposal.actor, paraphrase=proposal.paraphrase
-            ) if proposal else None,
+                type=proposal.type, params=proposal.params, actor=proposal.actor, paraphrase=proposal.paraphrase,
+                offer_id=offer_id,
+            ) if proposal and offer_id else None,
             ended=reply.ended,
             close_reason=reply.close_reason,
         )
@@ -476,14 +496,15 @@ def create_app(
             normalised(sim.scenario, step.proposal.type, step.proposal.params, call.character) if step.proposal else None
         )
         # As for `say`: an offer that lands after a later exchange's, or after the call closed, was never made.
-        if not offers.publish(conversation_id, call.timeline_id, [offer] if offer else [], step.generation):
-            offer = None
+        ids = publish(sim, conversation_id, call.timeline_id, [offer] if offer else [], step.generation)
+        offer_id = ids[0] if ids else None
         return ScriptedResult(
             participant=step.participant,
             reply=step.reply,
             proposal=ConversationProposal(
-                type=offer.type, params=offer.params, actor=offer.actor, paraphrase=step.proposal.paraphrase
-            ) if offer and step.proposal else None,
+                type=offer.type, params=offer.params, actor=offer.actor, paraphrase=step.proposal.paraphrase,
+                offer_id=offer_id,
+            ) if offer and offer_id and step.proposal else None,
             ended=False,
             close_reason=None,
             remaining=step.remaining,
