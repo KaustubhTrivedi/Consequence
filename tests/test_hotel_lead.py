@@ -7,7 +7,7 @@ import pytest
 from consequence.engine import Engine
 from consequence.graph_store import GraphStore
 from consequence.scenario import EntitySpec, World
-from consequence.scenarios.hotel import HOTEL, build_world
+from consequence.scenarios.hotel import HOTEL, AcceptRoomChange, build_world
 
 LEAD = "guest-vip-lead"
 
@@ -217,3 +217,16 @@ def test_the_leads_briefing_omits_what_the_lead_would_not_know(game):
     # Room 303 is now occupied, so it is no longer offered as free; the clock has moved on.
     assert "Room 303" not in briefing[briefing.index("free right now"):]
     assert "50 minutes" in briefing
+
+
+def test_the_leads_briefing_and_tool_name_the_ids_an_agreement_must_use(game):
+    # Live check (2026-12-02): the lead proposed reservation "203" and room "303", which validation refused.
+    engine, timeline = game
+
+    briefing = engine.character_briefing(timeline, LEAD)
+
+    for uid in ("res-202", "res-203", "res-204", "room-303", "room-501"):
+        assert uid in briefing, uid
+    schema = AcceptRoomChange.model_json_schema()["properties"]
+    assert "res-202" in schema["reservation"]["description"]
+    assert "room-303" in schema["room"]["description"]

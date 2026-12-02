@@ -14,8 +14,10 @@ import anthropic
 import httpx2
 
 CLAUDE_MODEL = "claude-sonnet-5-5"
-# A Character speaks one to three short sentences, plus at most one tool call: far less than a Translator call.
-CONVERSE_MAX_TOKENS = 400
+# A Character speaks one to three short sentences, plus at most one tool call. The cap leaves room for the
+# model's thinking: at 400 a live reply was cut off mid-sentence and its agreement dropped (2026-12-02).
+# The spoken line is still held to MAX_LINE_CHARS afterwards.
+CONVERSE_MAX_TOKENS = 2000
 
 
 @dataclass(frozen=True)

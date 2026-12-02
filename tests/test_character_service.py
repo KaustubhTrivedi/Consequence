@@ -21,7 +21,7 @@ from consequence.engine import (
     UnknownCharacter,
 )
 from consequence.graph_store import GraphStore
-from consequence.llm import ChatMessage, ChatReply, ClaudeProvider, ToolCall
+from consequence.llm import CONVERSE_MAX_TOKENS, ChatMessage, ChatReply, ClaudeProvider, ToolCall
 from consequence.scenario import ActionType, Character, EntitySpec, Scenario, World
 
 
@@ -198,7 +198,7 @@ def test_claude_converse_with_empty_content_is_an_empty_reply():
     assert provider.converse("s", [ChatMessage("user", "Hi")], []) == ChatReply("")
 
 
-def test_claude_converse_uses_a_small_token_limit_and_reports_a_cut_off_reply_without_its_tool_call():
+def test_claude_converse_uses_its_own_token_limit_and_reports_a_cut_off_reply_without_its_tool_call():
     blocks = [
         SimpleNamespace(type="text", text="I agree to"),
         SimpleNamespace(type="tool_use", name="poke", input={"counter": "a"}),
@@ -208,7 +208,7 @@ def test_claude_converse_uses_a_small_token_limit_and_reports_a_cut_off_reply_wi
     reply = provider.converse("s", [ChatMessage("user", "Hi")], [])
 
     assert reply == ChatReply("I agree to", None, cut_off=True)
-    assert messages.kwargs["max_tokens"] <= 400
+    assert messages.kwargs["max_tokens"] == CONVERSE_MAX_TOKENS
 
 
 @pytest.mark.parametrize(

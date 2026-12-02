@@ -198,8 +198,11 @@ class OverridePolicy(BaseModel):
 
 
 class AcceptRoomChange(BaseModel):
-    reservation: str
-    room: str = Field(description="The free, in-service room the party will take instead.")
+    reservation: str = Field(description="The reservation's id as shown in your briefing, e.g. res-202.")
+    room: str = Field(
+        description="The id of the free, in-service room the party will take instead, as shown in your briefing, "
+        "e.g. room-303."
+    )
 
 
 def _name(world: WorldReader, uid: str) -> str:
@@ -1026,7 +1029,7 @@ def lead_briefing(world: WorldReader) -> str:
             f"{rooms[r]['name']} on floor {rooms[r]['floor']}, {_room_state(rooms[r])}"
             for r in world.related(uid, "RESERVED")
         )
-        lines.append(f"- {reservation['name']} ({reservation['status']}) for {holders}: {reserved}")
+        lines.append(f"- {reservation['name']} [id {uid}] ({reservation['status']}) for {holders}: {reserved}")
     free = [
         uid
         for uid, room in rooms.items()
@@ -1036,7 +1039,8 @@ def lead_briefing(world: WorldReader) -> str:
     ]
     lines.append("Rooms free right now:")
     lines += [
-        f"- {rooms[r]['name']} on floor {rooms[r]['floor']}{', a suite' if rooms[r]['suite'] else ''}" for r in free
+        f"- {rooms[r]['name']} [id {r}] on floor {rooms[r]['floor']}{', a suite' if rooms[r]['suite'] else ''}"
+        for r in free
     ] or ["- none"]
     return "\n".join(lines)
 
