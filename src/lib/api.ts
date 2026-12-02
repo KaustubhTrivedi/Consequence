@@ -472,6 +472,13 @@ export interface SayResult {
 	close_reason: string | null;
 }
 
+/** One scripted exchange (scripted mode): the lines are in the Transcript already. */
+export interface ScriptedResult extends SayResult {
+	participant: string;
+	/** Exchanges of the script still to play. */
+	remaining: number;
+}
+
 /** Longest line the Participant may say in one exchange. */
 export const MAX_LINE_CHARS = 1000;
 
@@ -511,6 +518,16 @@ export function sayToCharacter(
 		method: "POST",
 		body: JSON.stringify({ text }),
 	});
+}
+
+/** Scripted mode: play the Character's next scripted exchange. Never calls the LLM. A 409 means the script is done. */
+export function playScriptedNext(
+	conversationId: string,
+): Promise<ScriptedResult> {
+	return request(
+		`/conversations/${encodeURIComponent(conversationId)}/scripted/next`,
+		{ method: "POST" },
+	);
 }
 
 /** Pick up a ringing call. */
