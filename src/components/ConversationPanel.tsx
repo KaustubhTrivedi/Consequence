@@ -145,6 +145,8 @@ export function ConversationPanel({
 	const [seen, setSeen] = useState<Conversation | null>(null);
 	// The call whose recap fetch has finished, whatever it found.
 	const [settledId, setSettledId] = useState<string | null>(null);
+	// The call whose recap fetch failed. It stays on screen, closed, with a retry, until it is dismissed.
+	const [failedId, setFailedId] = useState<string | null>(null);
 	if (live && live !== seen) setSeen(live);
 	const vanished =
 		!live && !endedCall && seen?.status === "open" && settledId !== seen.id
@@ -155,7 +157,7 @@ export function ConversationPanel({
 			if (live.id !== endedCall?.id) setEndedCall(null);
 			return;
 		}
-		if (!vanished) return;
+		if (!vanished || failedId === vanished.id) return;
 		let cancelled = false;
 		fetchConversation(vanished.id)
 			.then((call) => {
@@ -165,12 +167,12 @@ export function ConversationPanel({
 				setSettledId(vanished.id);
 			})
 			.catch(() => {
-				if (!cancelled) setSettledId(vanished.id);
+				if (!cancelled) setFailedId(vanished.id);
 			});
 		return () => {
 			cancelled = true;
 		};
-	}, [live, endedCall, vanished]);
+	}, [live, endedCall, vanished, failedId]);
 	// Until the refetch lands, `live` may still be the open copy of the call that just closed, and a call
 	// that stopped being current stays on screen, shown closed, so the panel doesn't blink out and back.
 	const conversation =
@@ -202,6 +204,8 @@ export function ConversationPanel({
 			confirming={confirming}
 			describe={describe}
 			onEnded={setEndedCall}
+			recapFailed={vanished !== null && failedId === vanished.id}
+			onRetryRecap={() => setFailedId(null)}
 			onDismiss={() => {
 				setEndedCall(null);
 				// It is done with: don't bring it back as a call that vanished.
@@ -289,6 +293,8 @@ function OpenCall({
 	confirming,
 	describe,
 	onEnded,
+	recapFailed,
+	onRetryRecap,
 	onDismiss,
 }: {
 	timelineId: string;
@@ -299,6 +305,9 @@ function OpenCall({
 	describe: DescribeProposal;
 	/** The call closed (hung up, Character ended, or out of exchanges): keep it on screen with its recap. */
 	onEnded: (closed: Conversation) => void;
+	/** The call closed elsewhere and its recap couldn't be fetched: offer to fetch it again. */
+	recapFailed: boolean;
+	onRetryRecap: () => void;
 	onDismiss: () => void;
 }) {
 	const closed = conversation.status === "closed";
@@ -468,6 +477,21 @@ function OpenCall({
 				<li ref={end} />
 			</ol>
 			<ConversationReplyAudio voice={voice} />
+			{closed && !conversation.recap && recapFailed && (
+				<section
+					aria-label="Call recap"
+					className="flex items-center gap-2 border-t p-4"
+				>
+					<p className="text-red-600">Couldn't load the recap.</p>
+					<button
+						type="button"
+						onClick={onRetryRecap}
+						className="ml-auto rounded border px-3 py-1 hover:bg-gray-100"
+					>
+						Retry
+					</button>
+				</section>
+			)}
 			{closed && conversation.recap && (
 				<section aria-label="Call recap" className="border-t p-4">
 					<p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
