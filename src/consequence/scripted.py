@@ -1,0 +1,54 @@
+"""Scripted mode: plays a Character's committed script into a Conversation's Transcript, with no LLM or voice.
+
+Each call plays the next exchange (the Participant's line and the Character's reply) and returns the
+agreement the script reaches there, if any. Where the script stands is read from the Transcript, so it
+needs no state of its own. Like a live reply, an agreement is only a Proposal: the caller offers it, and
+confirming it submits an ordinary Action that is fully validated.
+"""
+
+from dataclasses import dataclass
+
+from consequence import conversations
+from consequence.engine import ConversationClosed, Engine, TranscriptLine
+from consequence.scenario import PARTICIPANT, ScriptedProposal
+
+
+class NoScript(LookupError):
+    """The Conversation's Character has no scripted call."""
+
+
+class ScriptExhausted(Exception):
+    """Every exchange of the script has been played."""
+
+
+@dataclass(frozen=True)
+class ScriptedStep:
+    participant: str
+    reply: str
+    proposal: ScriptedProposal | None
+    # How many exchanges of the script are left after this one.
+    remaining: int
+
+
+def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
+    """Play the Conversation's next scripted exchange into its Transcript.
+
+    Raises UnknownConversation, ConversationClosed (not open), NoScript, ScriptExhausted, and
+    ConversationChanged if another line got in first.
+    """
+    conversation = engine.conversation(conversation_id)
+    if conversation.status != "open":
+        raise ConversationClosed(f"conversation {conversation_id} is {conversation.status}")
+    script = conversations.character(engine.scenario, conversation.character).script
+    if not script:
+        raise NoScript(f"{conversation.character} has no scripted call")
+    played = conversations.exchanges(conversation)
+    if played >= len(script):
+        raise ScriptExhausted(f"the script of conversation {conversation_id} has been played in full")
+    step = script[played]
+    engine.append_exchange(
+        conversation_id,
+        [TranscriptLine(PARTICIPANT, step.participant), TranscriptLine(conversation.character, step.character)],
+        after=len(conversation.transcript),
+    )
+    return ScriptedStep(step.participant, step.character, step.proposal, len(script) - played - 1)

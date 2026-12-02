@@ -189,6 +189,25 @@ class AgreedAction:
 
 
 @dataclass(frozen=True)
+class ScriptedProposal:
+    """An agreement a scripted call reaches: the Character would perform this Action. Still fully validated."""
+
+    type: str
+    params: dict[str, Any]
+    paraphrase: str
+
+
+@dataclass(frozen=True)
+class ScriptedExchange:
+    """One exchange of a Character's scripted call: the Participant's line, the Character's reply, and
+    the agreement offered once it is said, if any. Plain data: playing it never calls an LLM."""
+
+    participant: str
+    character: str
+    proposal: ScriptedProposal | None = None
+
+
+@dataclass(frozen=True)
 class Character:
     """A persona, played by an LLM, who speaks for one world entity (`entity`, its uid).
 
@@ -208,6 +227,8 @@ class Character:
     # The plain-text recap shown after a Conversation closes. None: the engine's default.
     # Receives the world as it stands when the call closes and the call's agreed Actions, in order.
     recap: Callable[[WorldReader, list[AgreedAction]], str] | None = None
+    # The committed scripted call, played in scripted mode (no LLM) and by store regeneration.
+    script: tuple[ScriptedExchange, ...] = ()
 
 
 def _no_suggestions(world: WorldReader) -> list[SuggestedAction]:
