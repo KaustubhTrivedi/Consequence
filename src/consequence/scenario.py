@@ -190,7 +190,11 @@ class AgreedAction:
 
 @dataclass(frozen=True)
 class ScriptedProposal:
-    """An agreement a scripted call reaches: the Character would perform this Action. Still fully validated."""
+    """An agreement a scripted call reaches: the Character would perform this Action. Still fully validated.
+
+    It has no actor on purpose: a scripted agreement is always the Character's own, so whoever plays the
+    script offers it with the call's Character as the actor.
+    """
 
     type: str
     params: dict[str, Any]

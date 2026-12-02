@@ -79,7 +79,7 @@ uv run python -m consequence.demo              # rewrites data/hotel-crisis.rl
 uv run python -m consequence.demo --store /tmp/other.rl
 ```
 
-The script deletes any existing file, starts a Run with seed 11, plays scripted Actions through the Engine until Main ends, forks a Branch after Turn 1, plays different Actions until it ends, and stores both Scores. It includes two Rejected Actions and two Chance Outcomes. After Turn 1 it answers the lead's ringing call in Main, writes the lead's committed scripted lines (`src/consequence/scenarios/hotel_script.py`) to the Transcript, submits the lead's agreement through the Engine as an Action performed by the lead and linked to the Conversation, and hangs up. No LLM or voice API is ever called, and audio is never stored. The result is deterministic: `tests/test_demo.py` builds it twice and compares history, world, Scores, the comparison and every Conversation with its Transcript through the Engine, with every provider rigged to fail if called. Relate's relationship elementIds are not assumed to repeat between fresh stores, so the byte-for-byte file may differ even though everything the engine reads is identical.
+The script deletes any existing file, starts a Run with seed 11, plays scripted Actions through the Engine until Main ends, forks a Branch after Turn 1, plays different Actions until it ends, and stores both Scores. It includes two Rejected Actions and two Chance Outcomes. After Turn 1 it answers the lead's ringing call in Main, writes the lead's committed scripted lines (`src/consequence/scenarios/hotel_script.py`) to the Transcript, submits the lead's agreement through the Engine as an Action performed by the lead and linked to the Conversation, and hangs up. No LLM or voice API is ever called, and audio is never stored. The result is deterministic: `tests/test_demo.py` builds it twice and compares history, world, Scores, the comparison and every Conversation with its Transcript through the Engine, and a separate test builds it in a fresh interpreter to check that no LLM or voice provider module is ever loaded. Relate's relationship elementIds are not assumed to repeat between fresh stores, so the byte-for-byte file may differ even though everything the engine reads is identical.
 
 ## Graph schema
 
@@ -179,7 +179,7 @@ MATCH (b:Timeline)-[f:FORKED_FROM]->(x:Turn)
 RETURN b.id AS branch, b.parent AS parent, f.at_turn AS at_turn, x.id AS shared_turn
 ```
 
-Sample output (1 rows):
+Sample output (1 row):
 
 ```text
 branch=run-1-t2 | parent=run-1-t1 | at_turn=1 | shared_turn=run-1-t1-turn-1
@@ -363,7 +363,7 @@ MATCH (a:Action)-[:PERFORMED_BY]->(who)
 RETURN a.id AS action, a.type AS type, a.actor AS actor, who.uid AS performed_by, who.name AS name, a.params_json AS params, a.status AS status
 ```
 
-Sample output (1 rows):
+Sample output (1 row):
 
 ```text
 action=run-1-t1-act-2 | type=accept_room_change | actor=guest-vip-lead | performed_by=guest-vip-lead | name=Wedding party lead | params={"reservation": "res-202", "room": "room-501"} | status=accepted

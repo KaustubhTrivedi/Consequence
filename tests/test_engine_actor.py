@@ -19,6 +19,8 @@ from consequence.scenario import (
     Rule,
     Scenario,
     SetProperty,
+    ScriptedExchange,
+    ScriptedProposal,
     SuggestedAction,
     World,
 )
@@ -284,6 +286,16 @@ def test_a_character_cannot_act_outside_a_conversation(game, store):
     assert actions(store, timeline) == {}
 
 
+def scripted(action_type, params):
+    return ScriptedExchange("Hello", "Hi", ScriptedProposal(action_type, params, "agreed"))
+
+
+def test_a_valid_scripted_proposal_is_accepted_at_registration(store):
+    keeper = replace(KEEPER, script=(scripted("poke", {"counter": "a"}),))
+
+    Engine(store, replace(KEEPERS, characters=(keeper, WARDEN)))
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -293,6 +305,18 @@ def test_a_character_cannot_act_outside_a_conversation(game, store):
         ({"characters": (KEEPER, Character("keeper", "Keeper again", ()))}, "more than one Character"),
         ({"characters": (Character("participant", "Me", ()),)}, "'participant' is reserved"),
         ({"action_types": (replace(BUMP, performer="robot"), POKE, LOCK)}, "performer 'robot'"),
+        (
+            {"characters": (replace(KEEPER, script=(scripted("lock", {"counter": "a"}),)), WARDEN)},
+            "script offers 'lock', which Keeper may not perform",
+        ),
+        (
+            {"characters": (replace(KEEPER, script=(scripted("fly", {"counter": "a"}),)), WARDEN)},
+            "script offers 'fly', which Keeper may not perform",
+        ),
+        (
+            {"characters": (replace(KEEPER, script=(scripted("poke", {"wrong": "a"}),)), WARDEN)},
+            "script offers 'poke' with params that don't fit",
+        ),
     ],
 )
 def test_the_scenario_registration_is_checked_when_the_engine_is_built(store, change, message):

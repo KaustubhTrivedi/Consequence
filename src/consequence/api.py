@@ -49,7 +49,7 @@ from consequence.llm import ClaudeProvider, LLMProvider, ProviderUnavailable
 from consequence.offers import NotOffered, Offer, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
-from consequence.scripted import NoScript, ScriptExhausted, play_next
+from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, play_next
 from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider
 from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
 
@@ -453,7 +453,7 @@ def create_app(
 
         Like `say`, it replaces the call's earlier offers with the agreement the script reaches here (if any),
         which is confirmed as an ordinary, fully validated Action. 409 if the call isn't open, the script is
-        played in full, or another line got in first; 422 if the Character has no script.
+        played in full, a line the script didn't write is in the Transcript, or another line got in first; 422 if the Character has no script.
         """
         sim = engine(request)
         try:
@@ -461,7 +461,7 @@ def create_app(
             call = sim.conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
-        except (ConversationClosed, ConversationChanged, ScriptExhausted) as err:
+        except (ConversationClosed, ConversationChanged, ScriptExhausted, ScriptDiverged) as err:
             raise HTTPException(409, str(err)) from err
         except NoScript as err:
             raise HTTPException(422, str(err)) from err

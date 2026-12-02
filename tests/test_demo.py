@@ -1,14 +1,16 @@
 """The demo script, through the Engine seam: it rebuilds the same Run every time, with the story it promises."""
 
 import dataclasses
+import subprocess
+import sys
+from pathlib import Path
 
-from consequence import speech
 from consequence.demo import build_demo
 from consequence.engine import Engine
 from consequence.graph_store import GraphStore
-from consequence.llm import ClaudeProvider
 from consequence.scenarios.hotel import HOTEL, LEAD
-from consequence.speech import ElevenLabsSpeechProvider
+
+ROOT = Path(__file__).parent.parent
 
 
 def plain(value, entity_ids):
@@ -131,21 +133,31 @@ def test_main_has_the_scripted_call_answered_with_the_leads_agreement_and_the_br
         store.close()
 
 
-def test_building_the_demo_never_calls_an_llm_or_a_voice_provider(tmp_path, monkeypatch):
-    def refuse(*args, **kwargs):
-        raise AssertionError("the demo must not call an LLM or a voice API")
+def test_the_demo_build_never_loads_an_llm_or_voice_provider(tmp_path):
+    """Regeneration submits scripted Actions through the Engine, so no provider is built, let alone called.
 
-    monkeypatch.setattr(ClaudeProvider, "converse", refuse)
-    monkeypatch.setattr(ClaudeProvider, "complete", refuse)
-    monkeypatch.setattr(ClaudeProvider, "_get_client", refuse)
-    monkeypatch.setattr(ElevenLabsSpeechProvider, "mint_token", refuse)
-    monkeypatch.setattr(ElevenLabsSpeechProvider, "synthesize", refuse)
-    monkeypatch.setattr(speech, "elevenlabs_client", refuse)
+    Checked in a fresh interpreter: after building the demo, no LLM or speech module (or SDK) was ever imported.
+    """
+    code = (
+        "import sys\n"
+        "from consequence.demo import build_demo\n"
+        f"build_demo({str(tmp_path / 'demo.rl')!r})\n"
+        "loaded = [m for m in sys.modules if m.split('.')[0] in ('anthropic', 'elevenlabs', 'httpx') "
+        "or m in ('consequence.llm', 'consequence.speech', 'consequence.character_service', 'consequence.translator', 'consequence.api')]\n"
+        "sys.exit('loaded ' + ', '.join(loaded) if loaded else 0)\n"
+    )
 
+    result = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, cwd=ROOT)
+
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
+def test_the_scripted_call_is_the_same_in_every_build_and_is_not_empty(tmp_path):
     first, second = tmp_path / "first.rl", tmp_path / "second.rl"
     build_demo(first)
     build_demo(second)
 
     (a, ids_a), (b, ids_b) = read_everything(first), read_everything(second)
+
     assert plain(a["conversations"], ids_a) == plain(b["conversations"], ids_b)
     assert a["conversations"][0][0].transcript  # the Transcript was compared, and it isn't empty

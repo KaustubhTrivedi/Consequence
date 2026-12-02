@@ -4,6 +4,7 @@ offers its one agreement as a server-side Proposal, which is confirmed and fully
 from fastapi.testclient import TestClient
 
 from consequence.api import create_app
+from consequence.engine import TranscriptLine
 
 LEAD = "guest-vip-lead"
 AGREEMENT = {"reservation": "res-202", "room": "room-501"}
@@ -195,4 +196,36 @@ def test_a_call_with_a_participant_placed_conversation_also_plays_the_script(tmp
     with make_client(tmp_path) as client:
         timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         conversation = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
+        assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 200
+
+
+def test_next_is_refused_once_the_transcript_holds_a_line_the_script_did_not_write(tmp_path):
+    """A live exchange (or anything else) in the Transcript would shift the script's position, so scripted mode stops."""
+    with make_client(tmp_path) as client:
+        _, conversation = answered(client)
+        engine = client.app.state.engine
+        call = engine.conversation(conversation)
+        engine.append_exchange(
+            conversation,
+            [TranscriptLine("participant", "A live line"), TranscriptLine(LEAD, "A live reply")],
+            after=len(call.transcript),
+        )
+
+        refused = client.post(f"/conversations/{conversation}/scripted/next")
+
+        assert refused.status_code == 409
+        assert "didn't write" in refused.json()["detail"]
+        assert len(client.get(f"/conversations/{conversation}").json()["transcript"]) == 2
+
+
+def test_next_still_plays_after_a_scripted_line_is_followed_by_an_engine_note(tmp_path):
+    """Only Participant lines the script didn't write count; a system note doesn't throw it off."""
+    with make_client(tmp_path) as client:
+        _, conversation = answered(client)
+        client.post(f"/conversations/{conversation}/scripted/next")
+        engine = client.app.state.engine
+        engine.append_exchange(
+            conversation, [TranscriptLine("system", "A note")], after=len(engine.conversation(conversation).transcript)
+        )
+
         assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 200
