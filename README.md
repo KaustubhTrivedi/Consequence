@@ -48,6 +48,12 @@ Free-text decisions go through the Translator, which needs a Claude API key. Wit
 ANTHROPIC_API_KEY=sk-ant-... uv run uvicorn consequence.api:app --factory --port 8000
 ```
 
+Without a Claude Platform account, route Claude through OpenRouter instead. `ANTHROPIC_API_KEY` wins when both are set. The default model is `anthropic/claude-sonnet-5.5`; `CONSEQUENCE_LLM_MODEL` picks another OpenRouter model id:
+
+```bash
+OPENROUTER_API_KEY=sk-or-... uv run uvicorn consequence.api:app --factory --port 8000
+```
+
 To browse the demo Run in the app, point the API at a copy so the committed file stays untouched:
 
 ```bash
@@ -64,7 +70,7 @@ Tests and checks: `uv run pytest`, `npx tsc --noEmit -p .`, `npm run check`.
 
 Set these variables in the FastAPI environment before starting the API:
 
-- `ANTHROPIC_API_KEY` enables live Character replies and free-text decisions.
+- `ANTHROPIC_API_KEY` (or `OPENROUTER_API_KEY`, see above) enables live Character replies and free-text decisions.
 - `ELEVENLABS_API_KEY` enables microphone transcription and spoken replies.
 - `ELEVENLABS_VOICE_GUEST_VIP_LEAD` optionally sets the Wedding party lead's voice. For any Character, uppercase its uid, replace non-alphanumeric characters with underscores, and append it to `ELEVENLABS_VOICE_`. Characters without an override use `ELEVENLABS_VOICE_ID` or the built-in default.
 

@@ -45,7 +45,7 @@ from consequence.engine import (
     WorldView,
 )
 from consequence.graph_store import GraphStore
-from consequence.llm import ClaudeProvider, LLMProvider, ProviderUnavailable
+from consequence.llm import LLMProvider, ProviderUnavailable, default_provider
 from consequence.offers import NotOffered, Offer, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
@@ -154,7 +154,7 @@ def create_app(
     provider: LLMProvider | None = None,
     speech: SpeechProvider | None = None,
 ) -> FastAPI:
-    llm = provider or ClaudeProvider()
+    llm = provider or default_provider()
     translator = Translator(llm)
     characters = CharacterService(llm)
     speech_provider = speech if speech is not None else ElevenLabsSpeechProvider()
