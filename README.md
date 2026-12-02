@@ -408,4 +408,3 @@ conversation=run-1-t1-conv-1 | action=run-1-t1-act-2 | actor=guest-vip-lead | ev
 - `src/consequence/api.py`: the JSON HTTP API. `src/routes/`, `src/components/`: the TanStack Start UI, which only presents.
 - `src/consequence/scripted.py`: scripted mode, which plays a Character's committed script with no LLM. `src/consequence/demo.py`: rebuilds the demo store. `tests/`: pytest suite, run against temporary stores.
 - [GLOSSARY.md](GLOSSARY.md) and [docs/adr](docs/adr): vocabulary and architecture decisions.
-# consensus
