@@ -6,19 +6,27 @@ and actor, or the API refuses it before the engine sees it. Offers are never wri
 when a new line is said, when the call closes, once used, and with the process, so after a restart a
 Proposal must be offered again.
 
-Every exchange commits its Transcript lines first and publishes its offers afterwards, with no lock held in
-between (and none across the LLM call before it). What keeps that safe is the exchange's generation: the
-Transcript length its own append left. A publication older than one already made is ignored, and none is
-accepted once the call or its Timeline has been retired. A redeemed offer carries its generation into the
-engine, which refuses it inside the Turn's transaction if the Transcript has grown since, so an offer can't
-be confirmed once a newer line is in, even one whose offers aren't published yet.
+Every exchange commits its Transcript lines first and publishes its offers afterwards (with no lock held
+across the LLM call before it). What keeps that safe:
 
-The lock here guards only this object's dictionaries. It is never held while the engine runs, so no lock is
-ever taken from inside the GraphStore worker and none is held across a Turn.
+- Generation: the Transcript length the exchange's own append left. A publication older than one already
+  made is ignored. A redeemed offer carries its generation into the engine, which refuses it inside the
+  Turn's transaction if the Transcript has grown since, so an offer can't be confirmed once a newer line is
+  in, even one whose offers aren't published yet.
+- Offer id: each published offer gets a fresh id, which the confirming submit must name. A card from an
+  earlier exchange can't redeem an identical offer made later, whose generation is newer.
+- Closure: the API publishes from a job on the graph writer that first checks the call is still open
+  (`Engine.while_open`), so a publication is ordered after every close that has committed, whatever its
+  route, and none lands on a closed call. Retiring afterwards forgets what was left.
+
+Lock order: this object's lock is a leaf. Nothing is called while it is held but this object's own
+dictionary work: never the engine, the store or another lock. So taking it on the graph writer (as a
+publication does) can't deadlock: no thread holding it ever waits for the writer.
 """
 
 import json
 import threading
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar
@@ -81,7 +89,8 @@ class _Published:
 
     timeline_id: str
     generation: int
-    offers: list[Offer]
+    # Offer id -> the offer, in the order they were made.
+    offers: dict[str, Offer]
 
 
 class ProposalOffers:
@@ -97,23 +106,31 @@ class ProposalOffers:
         self._retired: set[str] = set()
         self._ended: set[str] = set()
 
-    def publish(self, conversation_id: str, timeline_id: str, offers: list[Offer], generation: int) -> bool:
+    def publish(
+        self, conversation_id: str, timeline_id: str, offers: list[Offer], generation: int
+    ) -> list[str] | None:
         """An exchange was saved: the Conversation's earlier offers go, and `offers` (perhaps none) stand instead.
 
-        `generation` is the Transcript length the exchange's own append left. Returns False, changing
-        nothing, if a publication from a later exchange has already been made or the call or its Timeline is
-        over: then `offers` were never offered.
+        `generation` is the Transcript length the exchange's own append left. Returns each offer's new id, in
+        order. Returns None, changing nothing, if a publication from a later exchange has already been made or
+        the call or its Timeline has been retired: then `offers` were never offered.
         """
         with self._lock:
             if conversation_id in self._retired or timeline_id in self._ended:
-                return False
+                return None
             current = self._published.get(conversation_id)
             if current is not None and generation < current.generation:
-                return False
-            self._published[conversation_id] = _Published(timeline_id, generation, list(offers))
-            return True
+                return None
+            ids = [uuid.uuid4().hex for _ in offers]
+            self._published[conversation_id] = _Published(timeline_id, generation, dict(zip(ids, offers, strict=True)))
+            return ids
 
     def offered(self, conversation_id: str) -> list[Offer]:
+        with self._lock:
+            current = self._published.get(conversation_id)
+            return list(current.offers.values()) if current else []
+
+    def offer_ids(self, conversation_id: str) -> list[str]:
         with self._lock:
             current = self._published.get(conversation_id)
             return list(current.offers) if current else []
@@ -135,13 +152,15 @@ class ProposalOffers:
     def redeem(
         self,
         conversation_id: str,
+        offer_id: str | None,
         offer: Offer | None,
         submit: Callable[[int], T],
         keep_on: tuple[type[Exception], ...] = REFUSED_BEFORE_RECORDING,
     ) -> T:
-        """Run `submit(generation)` if `offer` is offered in the Conversation, using the offer up.
+        """Run `submit(generation)` if `offer` is offered in the Conversation as `offer_id`, using the offer up.
 
-        Raises NotOffered otherwise. `submit` gets the generation the offer was published at and must have
+        Raises NotOffered otherwise: an id from an earlier publication is refused even if the same offer was
+        made again since. `submit` gets the generation the offer was published at and must have
         the engine refuse it if the Transcript has grown since (see `Engine.submit`'s `agreed_at`).
         The offer is taken before `submit` runs, so a second confirmation of it meanwhile is NotOffered,
         and no lock is held while the engine works. It is put back only if `submit` raises one of `keep_on`,
@@ -155,16 +174,14 @@ class ProposalOffers:
         """
         with self._lock:
             current = self._published.get(conversation_id)
-            index = next(
-                (i for i, o in enumerate(current.offers) if offer is not None and o._key() == offer._key()), None
-            ) if current else None
-            if current is None or index is None:
+            taken = current.offers.get(offer_id) if current is not None and offer_id is not None else None
+            if current is None or taken is None or offer is None or taken._key() != offer._key():
                 raise NotOffered(conversation_id)
-            taken = current.offers.pop(index)
+            del current.offers[offer_id]
         try:
             return submit(current.generation)
         except keep_on:
             with self._lock:
                 if self._published.get(conversation_id) is current and conversation_id not in self._retired:
-                    current.offers.insert(min(index, len(current.offers)), taken)
+                    current.offers[offer_id] = taken
             raise

@@ -71,3 +71,28 @@ def test_nested_run_is_refused_instead_of_deadlocking(tmp_path):
     with pytest.raises(RuntimeError, match="nested"):
         store.run(lambda tx: store.run(lambda inner: None))
     store.close()
+
+
+def test_run_or_else_records_in_a_second_transaction_after_the_rollback(tmp_path):
+    store = GraphStore(tmp_path / "or-else.rl")
+    try:
+        class Refused(Exception):
+            pass
+
+        def work(tx):
+            tx.execute("CREATE (:Thing {name: 'attempt'})")
+            raise Refused("no")
+
+        def otherwise(tx, err):
+            tx.execute("CREATE (:Thing {name: 'record'})")
+            return str(err)
+
+        assert store.run_or_else(work, Refused, otherwise) == "no"
+        names = store.run(lambda tx: [r["n"] for r in tx.execute("MATCH (t:Thing) RETURN t.name AS n")])
+        assert names == ["record"]
+        # Anything else propagates, and nothing is written.
+        with pytest.raises(ValueError):
+            store.run_or_else(lambda tx: (_ for _ in ()).throw(ValueError("boom")), Refused, otherwise)
+        assert store.run(lambda tx: tx.execute("MATCH (t:Thing) RETURN count(t) AS n")[0]["n"]) == 1
+    finally:
+        store.close()

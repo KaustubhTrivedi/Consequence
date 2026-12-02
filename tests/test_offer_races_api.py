@@ -1,17 +1,20 @@
 """Races between offer publication, confirmation and close, through the HTTP API (Consequence-vxa.18).
 
 An exchange (live `say` or scripted `next`) commits its Transcript lines, then publishes its offer. These
-tests hold one handler between those two steps, run other requests meanwhile, then let it finish. An earlier
-Proposal must never be confirmable once a newer line has committed or the call has closed, and a stale
-publication must never overwrite a newer one or bring offers back after the call ended.
+tests hold one request at a chosen point (before publication, after redemption takes its offer, after a close
+commits, between a refusal and its record), run other requests meanwhile, then let it finish. An earlier
+Proposal must never be confirmable once a newer line has committed or the call has closed, a stale
+publication must never overwrite a newer one or bring a card back after the call ended, and a refusal's late
+note must never make a newer offer stale.
 """
 
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 
 import pytest
 from fastapi.testclient import TestClient
 
+from consequence import actors
 from consequence.api import create_app
 from consequence.llm import ChatReply, ToolCall
 from consequence.offers import Offer
@@ -51,27 +54,38 @@ class Chat:
         raise AssertionError("the Translator is not used in a Conversation")
 
 
-class PauseBeforePublishing:
-    """Holds the next offer publication, made once its exchange is in the Transcript, until released."""
+class Pause:
+    """Holds the next call of `target.name` until released; later calls pass straight through."""
 
-    def __init__(self, offers):
+    def __init__(self, target, name, monkeypatch=None):
         self.reached = threading.Event()
         self.release = threading.Event()
-        self._publish = offers.publish
+        self._real = getattr(target, name)
         self._armed = True
-        offers.publish = self
+        (monkeypatch.setattr if monkeypatch else setattr)(target, name, self)
 
     def __call__(self, *args, **kwargs):
         if self._armed:
             self._armed = False
             self.reached.set()
             assert self.release.wait(WAIT)
-        return self._publish(*args, **kwargs)
+        return self._real(*args, **kwargs)
+
+
+def between_refusal_and_record(monkeypatch):
+    """Holds a refused submit after its Turn has rolled back, at the first step of recording the rejection
+    (naming the Character that would have acted). Nothing else calls it on a refused Turn's way."""
+    return Pause(actors, "character_entity", monkeypatch)
+
+
+def before_publishing(client):
+    """Holds the next publication, made once its exchange is in the Transcript, before it reaches the writer."""
+    return Pause(client.app.state.engine, "while_open")
 
 
 @pytest.fixture
 def background():
-    with ThreadPoolExecutor(max_workers=2) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
         yield pool.submit
 
 
@@ -94,11 +108,22 @@ def scripted_next(client, conversation):
     return client.post(f"/conversations/{conversation}/scripted/next")
 
 
-def confirm(client, timeline, conversation, offer):
-    return client.post(
-        f"/timelines/{timeline}/actions",
-        json={"type": offer.type, "params": offer.params, "actor": offer.actor, "conversation_id": conversation},
-    )
+def confirm(client, timeline, conversation, offer, offer_id):
+    body = {"type": offer.type, "params": offer.params, "actor": offer.actor, "conversation_id": conversation}
+    if offer_id is not None:
+        body["offer_id"] = offer_id
+    return client.post(f"/timelines/{timeline}/actions", json=body)
+
+
+def card(response):
+    """The offer id of the Proposal card a say or scripted next response carries."""
+    assert response.status_code == 200, response.text
+    return response.json()["proposal"]["offer_id"]
+
+
+def current_id(client, conversation):
+    [offer_id] = client.app.state.offers.offer_ids(conversation)
+    return offer_id
 
 
 def offered(client, conversation):
@@ -132,7 +157,7 @@ def test_a_scripted_exchange_wins_over_a_live_offer_published_late(tmp_path, bac
     chat = Chat(proposing(FIRST.character, LIVE))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)
-        pause = PauseBeforePublishing(client.app.state.offers)
+        pause = before_publishing(client)
         live = background(say, client, conversation, FIRST.participant)
         assert pause.reached.wait(WAIT)
 
@@ -140,6 +165,7 @@ def test_a_scripted_exchange_wins_over_a_live_offer_published_late(tmp_path, bac
 
         assert newer.status_code == 200, newer.text
         assert newer.json()["proposal"]["params"] == SCRIPTED.params
+        scripted_card = card(newer)
         assert offered(client, conversation) == [SCRIPTED]
         pause.release.set()
         late = live.result(WAIT)
@@ -148,22 +174,22 @@ def test_a_scripted_exchange_wins_over_a_live_offer_published_late(tmp_path, bac
         assert late.json()["proposal"] is None
         assert offered(client, conversation) == [SCRIPTED]
         before = recorded(client)
-        assert confirm(client, timeline, conversation, LIVE).status_code == 422
+        assert confirm(client, timeline, conversation, LIVE, None).status_code == 422
         assert recorded(client) == before
-        assert confirm(client, timeline, conversation, SCRIPTED).json()["status"] == "accepted"
+        assert confirm(client, timeline, conversation, SCRIPTED, scripted_card).json()["status"] == "accepted"
 
 
 def test_an_old_offer_cant_be_confirmed_once_a_newer_live_line_is_in(tmp_path, background):
     chat = Chat(proposing("Suite 501 works.", SCRIPTED), ChatReply("Fine, I'll wait."))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)
-        assert say(client, conversation, "Suite 501?").json()["proposal"] is not None
-        pause = PauseBeforePublishing(client.app.state.offers)
+        old = card(say(client, conversation, "Suite 501?"))
+        pause = before_publishing(client)
         newer = background(say, client, conversation, "Actually, hold off on that.")
         assert pause.reached.wait(WAIT)
         before = recorded(client)
 
-        stale = confirm(client, timeline, conversation, SCRIPTED)
+        stale = confirm(client, timeline, conversation, SCRIPTED, old)
 
         assert stale.status_code == 422, stale.text
         assert "newer line" in stale.json()["detail"]
@@ -171,7 +197,7 @@ def test_an_old_offer_cant_be_confirmed_once_a_newer_live_line_is_in(tmp_path, b
         pause.release.set()
         assert newer.result(WAIT).status_code == 200
         assert offered(client, conversation) == []
-        assert confirm(client, timeline, conversation, SCRIPTED).status_code == 422
+        assert confirm(client, timeline, conversation, SCRIPTED, old).status_code == 422
         assert recorded(client) == before
 
 
@@ -179,7 +205,7 @@ def test_a_live_offer_published_after_hang_up_is_refused(tmp_path, background):
     chat = Chat(proposing("Suite 501 works.", SCRIPTED))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)
-        pause = PauseBeforePublishing(client.app.state.offers)
+        pause = before_publishing(client)
         live = background(say, client, conversation, "Suite 501?")
         assert pause.reached.wait(WAIT)
 
@@ -191,7 +217,7 @@ def test_a_live_offer_published_after_hang_up_is_refused(tmp_path, background):
         assert late.json()["proposal"] is None
         assert offered(client, conversation) == []
         before = recorded(client)
-        assert confirm(client, timeline, conversation, SCRIPTED).status_code == 409
+        assert confirm(client, timeline, conversation, SCRIPTED, None).status_code == 409
         assert recorded(client) == before
 
 
@@ -199,7 +225,7 @@ def test_a_live_offer_published_after_the_timeline_ended_is_refused(tmp_path, ba
     chat = Chat(proposing("Suite 501 works.", SCRIPTED))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)
-        pause = PauseBeforePublishing(client.app.state.offers)
+        pause = before_publishing(client)
         live = background(say, client, conversation, "Suite 501?")
         assert pause.reached.wait(WAIT)
 
@@ -218,13 +244,13 @@ def test_a_live_exchange_wins_over_a_scripted_offer_published_late(tmp_path, bac
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)
         assert scripted_next(client, conversation).status_code == 200
-        pause = PauseBeforePublishing(client.app.state.offers)
+        pause = before_publishing(client)
         scripted = background(scripted_next, client, conversation)
         assert pause.reached.wait(WAIT)
 
         newer = say(client, conversation, "Dinner is on us tonight.")
 
-        assert newer.status_code == 200, newer.text
+        meal_card = card(newer)
         assert offered(client, conversation) == [MEAL]
         pause.release.set()
         late = scripted.result(WAIT)
@@ -232,9 +258,9 @@ def test_a_live_exchange_wins_over_a_scripted_offer_published_late(tmp_path, bac
         assert late.json()["proposal"] is None
         assert offered(client, conversation) == [MEAL]
         before = recorded(client)
-        assert confirm(client, timeline, conversation, SCRIPTED).status_code == 422
+        assert confirm(client, timeline, conversation, SCRIPTED, None).status_code == 422
         assert recorded(client) == before
-        assert confirm(client, timeline, conversation, MEAL).json()["status"] == "accepted"
+        assert confirm(client, timeline, conversation, MEAL, meal_card).json()["status"] == "accepted"
 
 
 def test_an_old_offer_cant_be_confirmed_once_a_newer_scripted_line_is_in(tmp_path, background):
@@ -242,27 +268,27 @@ def test_an_old_offer_cant_be_confirmed_once_a_newer_scripted_line_is_in(tmp_pat
     chat = Chat(proposing(FIRST.character, MEAL))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)
-        assert say(client, conversation, FIRST.participant).json()["proposal"] is not None
-        pause = PauseBeforePublishing(client.app.state.offers)
+        old = card(say(client, conversation, FIRST.participant))
+        pause = before_publishing(client)
         scripted = background(scripted_next, client, conversation)
         assert pause.reached.wait(WAIT)
         before = recorded(client)
 
-        stale = confirm(client, timeline, conversation, MEAL)
+        stale = confirm(client, timeline, conversation, MEAL, old)
 
         assert stale.status_code == 422, stale.text
         assert recorded(client) == before
         pause.release.set()
-        assert scripted.result(WAIT).status_code == 200
+        scripted_card = card(scripted.result(WAIT))
         assert offered(client, conversation) == [SCRIPTED]
-        assert confirm(client, timeline, conversation, SCRIPTED).json()["status"] == "accepted"
+        assert confirm(client, timeline, conversation, SCRIPTED, scripted_card).json()["status"] == "accepted"
 
 
 def test_a_scripted_offer_published_after_hang_up_is_refused(tmp_path, background):
     with TestClient(create_app(tmp_path / "r.rl", provider=Chat())) as client:
         timeline, conversation = answered(client)
         assert scripted_next(client, conversation).status_code == 200
-        pause = PauseBeforePublishing(client.app.state.offers)
+        pause = before_publishing(client)
         scripted = background(scripted_next, client, conversation)
         assert pause.reached.wait(WAIT)
 
@@ -274,7 +300,7 @@ def test_a_scripted_offer_published_after_hang_up_is_refused(tmp_path, backgroun
         assert late.json()["proposal"] is None
         assert offered(client, conversation) == []
         before = recorded(client)
-        assert confirm(client, timeline, conversation, SCRIPTED).status_code == 409
+        assert confirm(client, timeline, conversation, SCRIPTED, None).status_code == 409
         assert recorded(client) == before
 
 
@@ -301,12 +327,180 @@ def test_an_offer_can_be_confirmed_while_the_next_reply_is_slow(tmp_path, backgr
     chat = Chat(proposing("Suite 501 works.", SCRIPTED), ChatReply("Anything else?"))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)
-        say(client, conversation, "Suite 501?")
+        offer_id = card(say(client, conversation, "Suite 501?"))
         chat.hold.set()
         live = background(say, client, conversation, "Thanks.")
         assert chat.waiting.wait(WAIT)
 
-        assert confirm(client, timeline, conversation, SCRIPTED).json()["status"] == "accepted"
+        assert confirm(client, timeline, conversation, SCRIPTED, offer_id).json()["status"] == "accepted"
         chat.release.set()
 
         assert live.result(WAIT).status_code == 200
+
+
+# An offer is confirmed by its own card (offer_id), never by an identical one made later.
+
+
+def test_an_old_card_cant_confirm_the_same_offer_made_again(tmp_path):
+    chat = Chat(proposing("Suite 501 works.", SCRIPTED), proposing("Suite 501, as I said.", SCRIPTED))
+    with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
+        timeline, conversation = answered(client)
+        old = card(say(client, conversation, "Suite 501?"))
+        new = card(say(client, conversation, "Suite 501, then?"))
+        assert old != new
+        before = recorded(client)
+
+        stale = confirm(client, timeline, conversation, SCRIPTED, old)
+        missing = confirm(client, timeline, conversation, SCRIPTED, None)
+
+        for refused in (stale, missing):
+            assert refused.status_code == 422, refused.text
+            assert "offer_id" in refused.json()["detail"]
+        assert recorded(client) == before
+        assert confirm(client, timeline, conversation, SCRIPTED, new).json()["status"] == "accepted"
+
+
+def test_an_offer_id_needs_its_conversation(tmp_path):
+    with TestClient(create_app(tmp_path / "r.rl", provider=Chat())) as client:
+        timeline, _ = answered(client)
+        before = recorded(client)
+
+        response = client.post(
+            f"/timelines/{timeline}/actions",
+            json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-501"}, "offer_id": "x"},
+        )
+
+        assert response.status_code == 422
+        assert recorded(client) == before
+
+
+def test_a_card_held_after_its_offer_was_taken_is_refused_once_a_newer_line_is_in(tmp_path, background):
+    # Redemption has taken the old card's offer when it is held. A newer exchange then makes the same offer,
+    # which its own card confirms; the old card, let go, is out of date.
+    chat = Chat(proposing("Suite 501 works.", SCRIPTED), proposing("Suite 501, as I said.", SCRIPTED))
+    with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
+        timeline, conversation = answered(client)
+        old = card(say(client, conversation, "Suite 501?"))
+        taken = Pause(client.app.state.engine, "submit")
+        first = background(confirm, client, timeline, conversation, SCRIPTED, old)
+        assert taken.reached.wait(WAIT)
+
+        new = card(say(client, conversation, "Suite 501, then?"))
+        assert confirm(client, timeline, conversation, SCRIPTED, new).json()["status"] == "accepted"
+        after = recorded(client)
+        taken.release.set()
+        late = first.result(WAIT)
+
+        assert late.status_code == 422, late.text
+        assert "newer line" in late.json()["detail"]
+        assert recorded(client) == after
+
+
+# Publication is ordered after every close that has committed, by any route, before its offers are retired.
+
+
+def test_no_card_is_published_once_a_hang_up_has_committed(tmp_path, background):
+    chat = Chat(proposing("Suite 501 works.", SCRIPTED))
+    with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
+        _, conversation = answered(client)
+        publishing = before_publishing(client)
+        live = background(say, client, conversation, "Suite 501?")
+        assert publishing.reached.wait(WAIT)
+        retiring = Pause(client.app.state.offers, "retire")
+        closing = background(client.post, f"/conversations/{conversation}/close")
+        # The close has committed; the handler has yet to retire the call's offers.
+        assert retiring.reached.wait(WAIT)
+
+        publishing.release.set()
+        late = live.result(WAIT)
+
+        assert late.status_code == 200, late.text
+        assert late.json()["proposal"] is None
+        assert offered(client, conversation) == []
+        retiring.release.set()
+        assert closing.result(WAIT).status_code == 200
+
+
+def test_no_card_is_published_once_the_character_ending_the_call_has_committed(tmp_path, background):
+    goodbye = ChatReply("Goodbye.", ToolCall("end_conversation", {}))
+    with TestClient(create_app(tmp_path / "r.rl", provider=Chat(goodbye))) as client:
+        _, conversation = answered(client)
+        assert scripted_next(client, conversation).status_code == 200
+        publishing = before_publishing(client)
+        scripted = background(scripted_next, client, conversation)
+        assert publishing.reached.wait(WAIT)
+        retiring = Pause(client.app.state.offers, "retire")
+        ending = background(say, client, conversation, "That's all, thanks.")
+        assert retiring.reached.wait(WAIT)
+
+        publishing.release.set()
+        late = scripted.result(WAIT)
+
+        assert late.status_code == 200, late.text
+        assert late.json()["proposal"] is None
+        assert offered(client, conversation) == []
+        retiring.release.set()
+        assert ending.result(WAIT).json()["ended"]
+
+
+def test_no_card_is_published_once_the_timelines_ending_turn_has_committed(tmp_path, background):
+    chat = Chat(proposing("Suite 501 works.", SCRIPTED))
+    with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
+        timeline, conversation = answered(client)
+        publishing = before_publishing(client)
+        live = background(say, client, conversation, "Suite 501?")
+        assert publishing.reached.wait(WAIT)
+        retiring = Pause(client.app.state.offers, "retire_timeline")
+        ending = background(end_the_timeline, client, timeline)
+        assert retiring.reached.wait(WAIT)
+
+        publishing.release.set()
+
+        assert live.result(WAIT).json()["proposal"] is None
+        assert offered(client, conversation) == []
+        retiring.release.set()
+        ending.result(WAIT)
+
+
+# A refusal is recorded, with its note in the call, before any other write: no exchange or close gets between.
+
+
+def test_a_late_refusal_note_cant_make_a_newer_offer_stale(tmp_path, background, monkeypatch):
+    # Room 303 is the Lees' after Turn 1, so accepting it is refused.
+    chat = Chat(proposing("Room 303 it is.", LIVE), proposing("Suite 501, then.", SCRIPTED))
+    with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
+        timeline, conversation = answered(client)
+        doomed = card(say(client, conversation, "Room 303?"))
+        recording = between_refusal_and_record(monkeypatch)
+        refused = background(confirm, client, timeline, conversation, LIVE, doomed)
+        # The Turn has been refused and rolled back; its rejection is not recorded yet.
+        assert recording.reached.wait(WAIT)
+
+        newer = background(say, client, conversation, "Suite 501, then?")
+        done, _ = wait([newer], timeout=0.3)
+
+        assert not done, "an exchange committed between a refusal and its record"
+        recording.release.set()
+        assert refused.result(WAIT).json()["status"] == "rejected"
+        new = card(newer.result(WAIT))
+        assert confirm(client, timeline, conversation, SCRIPTED, new).json()["status"] == "accepted"
+
+
+def test_a_hang_up_waits_for_a_refusal_to_be_recorded_so_the_call_keeps_its_note(tmp_path, background, monkeypatch):
+    chat = Chat(proposing("Room 303 it is.", LIVE))
+    with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
+        timeline, conversation = answered(client)
+        doomed = card(say(client, conversation, "Room 303?"))
+        recording = between_refusal_and_record(monkeypatch)
+        refused = background(confirm, client, timeline, conversation, LIVE, doomed)
+        assert recording.reached.wait(WAIT)
+
+        closing = background(client.post, f"/conversations/{conversation}/close")
+        done, _ = wait([closing], timeout=0.3)
+
+        assert not done, "a close committed between a refusal and its record"
+        recording.release.set()
+        assert refused.result(WAIT).json()["status"] == "rejected"
+        closed = closing.result(WAIT).json()
+        assert closed["transcript"][-1]["speaker"] == "system"
+        assert "refused" in closed["transcript"][-1]["text"]

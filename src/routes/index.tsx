@@ -191,13 +191,23 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 			inputText,
 			actor,
 			conversationId,
+			offerId,
 		}: {
 			action: Pick<SuggestedAction, "type" | "params">;
 			inputText?: string | null;
-			// A Proposal confirmed from a call: who performs it, and the Conversation it was agreed in.
+			// A Proposal confirmed from a call: who performs it, the Conversation it was agreed in, and its card.
 			actor?: string;
 			conversationId?: string;
-		}) => submitAction(timelineId, action, inputText, actor, conversationId),
+			offerId?: string;
+		}) =>
+			submitAction(
+				timelineId,
+				action,
+				inputText,
+				actor,
+				conversationId,
+				offerId,
+			),
 		onSuccess: async (result) => {
 			// Rejected attempts are on record too, so history changes either way.
 			await queryClient.invalidateQueries({
@@ -366,6 +376,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							inputText: null,
 							actor: proposal.actor,
 							conversationId,
+							offerId: proposal.offer_id,
 						})
 					}
 				/>

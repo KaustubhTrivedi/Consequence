@@ -118,7 +118,7 @@ def test_closing_a_call_returns_its_recap_and_get_keeps_it(client):
     client.post(f"{url}/answer")
     assert client.get(url).json()["recap"] is None
     # Offered as a Proposal in the call, as the Character service (or a script) would.
-    client.app.state.offers.publish(
+    [offer_id] = client.app.state.offers.publish(
         ringing["id"], timeline, [Offer("accept_room_change", {"reservation": "res-202", "room": "room-501"}, LEAD)], 0
     )
     agreed = client.post(
@@ -128,6 +128,7 @@ def test_closing_a_call_returns_its_recap_and_get_keeps_it(client):
             "params": {"reservation": "res-202", "room": "room-501"},
             "actor": LEAD,
             "conversation_id": ringing["id"],
+            "offer_id": offer_id,
         },
     )
     assert agreed.json()["status"] == "accepted"

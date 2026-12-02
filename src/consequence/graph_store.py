@@ -13,6 +13,8 @@ from typing import Any, TypeVar
 import relate
 
 T = TypeVar("T")
+U = TypeVar("U")
+E = TypeVar("E", bound=BaseException)
 
 
 class Transaction:
@@ -53,6 +55,26 @@ class GraphStore:
         if threading.current_thread() is self._worker:
             raise RuntimeError("nested GraphStore.run: use the Transaction you were given")
         return self._executor.submit(self._in_transaction, work).result()
+
+    def run_or_else(
+        self, work: Callable[[Transaction], T], catch: type[E], otherwise: Callable[[Transaction, E], U]
+    ) -> T | U:
+        """Run `work` in one transaction; if it raises `catch`, it rolls back and `otherwise(tx, error)` runs in
+        a second transaction.
+
+        Both run in one job on the writer thread, back to back, so no other unit of work can commit between
+        the rollback and the second transaction.
+        """
+        if threading.current_thread() is self._worker:
+            raise RuntimeError("nested GraphStore.run: use the Transaction you were given")
+
+        def job() -> T | U:
+            try:
+                return self._in_transaction(work)
+            except catch as err:
+                return self._in_transaction(lambda tx, error=err: otherwise(tx, error))
+
+        return self._executor.submit(job).result()
 
     def _in_transaction(self, work: Callable[[Transaction], T]) -> T:
         try:

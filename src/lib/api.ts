@@ -184,7 +184,8 @@ export function fetchSuggestions(
 
 /**
  * Submit an Action. `actor` defaults to the Participant; a Character's entity uid submits as that Character.
- * `conversationId` links it to the Conversation it was agreed in.
+ * `conversationId` links it to the Conversation it was agreed in, and `offerId` names the Proposal card being
+ * confirmed there.
  */
 export function submitAction(
 	timelineId: string,
@@ -192,6 +193,7 @@ export function submitAction(
 	inputText?: string | null,
 	actor?: string,
 	conversationId?: string,
+	offerId?: string,
 ): Promise<ActionResult> {
 	return request(`/timelines/${encodeURIComponent(timelineId)}/actions`, {
 		method: "POST",
@@ -200,6 +202,7 @@ export function submitAction(
 			input_text: inputText,
 			actor,
 			conversation_id: conversationId,
+			offer_id: offerId,
 		}),
 	});
 }
@@ -462,6 +465,8 @@ export interface ConversationProposal {
 	params: Record<string, PropValue>;
 	actor: string;
 	paraphrase: string;
+	/** This card's own offer. Confirming sends it: a card from an earlier exchange can't confirm a later offer. */
+	offer_id: string;
 }
 
 export interface SayResult {

@@ -57,7 +57,10 @@ def answered(client):
 def confirm(client, timeline, conversation, proposal):
     return client.post(
         f"/timelines/{timeline}/actions",
-        json={"type": proposal["type"], "params": proposal["params"], "actor": proposal["actor"], "conversation_id": conversation},
+        json={
+            "type": proposal["type"], "params": proposal["params"], "actor": proposal["actor"],
+            "conversation_id": conversation, "offer_id": proposal["offer_id"],
+        },
     )
 
 
@@ -95,6 +98,7 @@ def test_next_plays_the_scripted_exchanges_into_the_transcript_and_offers_the_ag
             "params": AGREEMENT,
             "actor": LEAD,
             "paraphrase": "The lead takes Suite 501 for Reservation 202.",
+            "offer_id": second["proposal"]["offer_id"],
         }
         assert second["remaining"] == 0
         assert (second["ended"], second["close_reason"]) == (False, None)
@@ -159,10 +163,11 @@ def test_only_the_offered_proposal_can_be_confirmed(tmp_path):
     with make_client(tmp_path) as client:
         timeline, conversation = answered(client)
         client.post(f"/conversations/{conversation}/scripted/next")
-        proposal = {"type": "accept_room_change", "params": AGREEMENT, "actor": LEAD}
+        proposal = {"type": "accept_room_change", "params": AGREEMENT, "actor": LEAD, "offer_id": "made-up"}
         # Not offered yet: the first exchange has no agreement.
         assert confirm(client, timeline, conversation, proposal).status_code == 422
-        client.post(f"/conversations/{conversation}/scripted/next")
+        offered = client.post(f"/conversations/{conversation}/scripted/next").json()["proposal"]
+        proposal = {**proposal, "offer_id": offered["offer_id"]}
         wrong_room = {**proposal, "params": {**AGREEMENT, "room": "room-303"}}
         assert confirm(client, timeline, conversation, wrong_room).status_code == 422
         assert confirm(client, timeline, conversation, proposal).status_code == 200

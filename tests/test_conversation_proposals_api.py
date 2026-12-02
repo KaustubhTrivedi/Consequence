@@ -103,6 +103,7 @@ def test_a_characters_tool_call_is_a_proposal_performed_by_the_character(tmp_pat
                 "params": ROOM_CHANGE,
                 "actor": LEAD,
                 "paraphrase": "The lead takes Room 303 for Reservation 202.",
+                "offer_id": result["proposal"]["offer_id"],
             },
             "ended": False,
             "close_reason": None,
@@ -119,6 +120,7 @@ def test_a_participant_tool_call_is_a_proposal_performed_by_the_participant(tmp_
 
         assert result["proposal"] == {
             "type": "compensate_guest", "params": params, "actor": "participant", "paraphrase": "You comp dinner.",
+            "offer_id": result["proposal"]["offer_id"],
         }
 
 
@@ -163,11 +165,12 @@ def test_confirming_a_proposal_submits_it_linked_to_the_conversation(tmp_path):
     reply = ChatReply("Room 303 works.", ToolCall("accept_room_change", {**ROOM_CHANGE, "paraphrase": "Room 303."}))
     with TestClient(create_app(tmp_path / "c.rl", provider=ScriptedChat(reply))) as client:
         timeline, conversation = call(client)
-        say(client, conversation, "Room 303?")
+        offer_id = say(client, conversation, "Room 303?")["proposal"]["offer_id"]
 
         result = client.post(
             f"/timelines/{timeline}/actions",
-            json={"type": "accept_room_change", "params": ROOM_CHANGE, "actor": LEAD, "conversation_id": conversation},
+            json={"type": "accept_room_change", "params": ROOM_CHANGE, "actor": LEAD, "conversation_id": conversation,
+                  "offer_id": offer_id},
         ).json()
 
         assert result["status"] == "accepted" and result["actor"] == LEAD
@@ -193,7 +196,7 @@ def test_a_rejection_reason_reaches_the_characters_next_prompt(tmp_path):
         rejected = client.post(
             f"/timelines/{timeline}/actions",
             json={"type": proposal["type"], "params": proposal["params"], "actor": proposal["actor"],
-                  "conversation_id": conversation},
+                  "conversation_id": conversation, "offer_id": proposal["offer_id"]},
         ).json()
         assert rejected["status"] == "rejected"
         assert rejected["reasons"] == ["Room 201 is flooded"]
@@ -292,7 +295,7 @@ def test_the_leads_room_change_agreed_in_a_call_is_honoured_at_t_plus_60(tmp_pat
         confirmed = client.post(
             f"/timelines/{timeline}/actions",
             json={"type": proposal["type"], "params": proposal["params"], "actor": proposal["actor"],
-                  "conversation_id": conversation},
+                  "conversation_id": conversation, "offer_id": proposal["offer_id"]},
         ).json()
         assert confirmed["status"] == "accepted"
         client.post(f"/conversations/{conversation}/close")
