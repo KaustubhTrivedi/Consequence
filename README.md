@@ -76,6 +76,19 @@ Tests and checks: `uv run pytest`, `npx tsc --noEmit -p .`, `npm run check`.
 - Keys are optional and come from your shell or a gitignored `.env` file: `OPENROUTER_API_KEY` or `ANTHROPIC_API_KEY`, `ELEVENLABS_API_KEY`, plus the other variables listed in `docker-compose.yml`.
 - To browse the committed demo Run, start with `CONSEQUENCE_STORE=/app/demo/hotel-crisis.rl docker compose up`. That's a copy inside the image, so the repo's file is never touched.
 
+## Deploy to Dokploy (production)
+
+Production runs `docker-compose.prod.yml`: the API and the web app as two services, each on its own subdomain with HTTPS from Dokploy's Traefik. Voice needs HTTPS, because browsers only grant the microphone to secure pages.
+
+1. **DNS.** Point two `A` records at your Dokploy server, e.g. `consequence.example.com` (app) and `api.consequence.example.com` (API).
+2. **Create the app.** In Dokploy, add a *Compose* service from this GitHub repo, choose the branch, and set the compose path to `docker-compose.prod.yml`.
+3. **Domains.** In the Domains tab, add one domain per service with HTTPS on: `web` on port `3000`, `api` on port `8000`.
+4. **Environment.** In the Environment tab, set:
+   - `APP_URL` (e.g. `https://consequence.example.com`) and `API_URL` (e.g. `https://api.consequence.example.com`). Both are required. `API_URL` is compiled into the web app, so changing it needs a redeploy.
+   - `OPENROUTER_API_KEY` or `ANTHROPIC_API_KEY` for live Characters and free-text decisions, and `ELEVENLABS_API_KEY` for voice. All are optional; without them the app runs on suggestions, the scripted call and text mode.
+   - Optionally the usage limits (defaults in `docker-compose.prod.yml`). The deployment is public and spends your keys, so each visitor is rate-limited on the endpoints that call a provider, and daily caps apply across everyone. When a cap is reached the app falls back to scripted mode and text mode until the next UTC day.
+5. **Deploy.** On first start the store is a copy of the committed demo store, so visitors can open the finished demo Run and start their own. It lives in the named volume `consequence-data`, which Dokploy's volume backups can cover. Deleting the service in Dokploy deletes it too.
+
 ## Voice Conversations
 
 Set these variables in the FastAPI environment before starting the API:
