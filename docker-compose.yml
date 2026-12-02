@@ -1,26 +1,29 @@
-# Consequence: the FastAPI engine (with embedded Relate) and the TanStack Start frontend.
+# Development stack with live reload: web on http://localhost:3100, API on http://localhost:3101.
 #
-#   docker compose up --build        then open http://localhost:3000
+#   docker compose up --build
 #
-# Keys are optional and read from your shell or a local .env file (gitignored). They stay in the
-# API container: the browser only ever gets short-lived speech tokens.
+# Source is bind-mounted, so edits to src/ reload the API (uvicorn --reload) and the UI (Vite HMR).
+# node_modules lives in a container volume, not your checkout: esbuild and lightningcss are built for
+# Linux there. After changing package.json or pyproject.toml, rebuild and renew it: `docker compose up --build -V`.
+#
+# Keys are optional and read from your shell or a gitignored .env file. They stay in the API container.
 #   OPENROUTER_API_KEY or ANTHROPIC_API_KEY   live Character replies and free-text decisions
 #   ELEVENLABS_API_KEY                        voice (push-to-talk and spoken replies)
-# Without them the app still runs: suggestions, scripted calls and text mode.
 
 services:
   api:
     build:
       context: .
       target: api
+    command: ["uvicorn", "consequence.api:app", "--factory", "--host", "0.0.0.0", "--port", "3101",
+              "--reload", "--reload-dir", "/app/src/consequence"]
     ports:
-      - "8000:8000"
+      - "3101:3101"
     environment:
-      # The working store lives in a named volume, so it survives restarts.
-      # To browse the committed demo Run instead, set CONSEQUENCE_STORE=/app/demo/hotel-crisis.rl
-      # (a copy baked into the image; the repo's file is never touched).
+      # The dev store lives in a named volume. To browse the committed demo Run instead, set
+      # CONSEQUENCE_STORE=/app/demo/hotel-crisis.rl (a copy in the image; the repo's file is never touched).
       CONSEQUENCE_STORE: ${CONSEQUENCE_STORE:-/data/working.rl}
-      CONSEQUENCE_FRONTEND_ORIGIN: ${CONSEQUENCE_FRONTEND_ORIGIN:-http://localhost:3000}
+      CONSEQUENCE_FRONTEND_ORIGIN: http://localhost:3100
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       CONSEQUENCE_LLM_MODEL: ${CONSEQUENCE_LLM_MODEL:-}
@@ -28,29 +31,32 @@ services:
       ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-}
       ELEVENLABS_VOICE_GUEST_VIP_LEAD: ${ELEVENLABS_VOICE_GUEST_VIP_LEAD:-}
     volumes:
-      - consequence-data:/data
+      - ./src/consequence:/app/src/consequence
+      - consequence-dev-data:/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/capabilities')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3101/capabilities')"]
       interval: 10s
       timeout: 3s
       retries: 5
       start_period: 10s
-    restart: unless-stopped
 
   web:
     build:
       context: .
-      target: web
-      args:
-        # Where the browser reaches the API. Change it, and CONSEQUENCE_FRONTEND_ORIGIN above, if you
-        # serve the app from another host; it is compiled into the client, so rebuild after changing it.
-        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+      target: web-dev
     ports:
-      - "3000:3000"
+      - "3100:3100"
+    environment:
+      # Read by the Vite dev server, so changing it needs only a restart, not a rebuild.
+      VITE_API_URL: http://localhost:3101
+    volumes:
+      - .:/app
+      # Keep the container's Linux node_modules and build caches instead of the checkout's.
+      - /app/node_modules
+      - /app/.tanstack
     depends_on:
       api:
         condition: service_healthy
-    restart: unless-stopped
 
 volumes:
-  consequence-data:
+  consequence-dev-data:

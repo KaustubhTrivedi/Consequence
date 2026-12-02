@@ -66,13 +66,15 @@ Other settings: `CONSEQUENCE_FRONTEND_ORIGIN` (CORS, default `http://localhost:3
 
 Tests and checks: `uv run pytest`, `npx tsc --noEmit -p .`, `npm run check`.
 
-## Run with Docker
+## Run with Docker (development)
 
-`docker compose up --build`, then open http://localhost:3000. The API runs on port 8000 and keeps its working store in a named volume (`consequence-data`), so Runs survive restarts. `docker compose down -v` deletes it.
+`docker compose up --build`, then open http://localhost:3100. The API is on http://localhost:3101.
 
-Keys are optional and come from your shell or a gitignored `.env` file: `OPENROUTER_API_KEY` or `ANTHROPIC_API_KEY`, `ELEVENLABS_API_KEY`, plus the other variables listed in `docker-compose.yml`. To browse the committed demo Run, start with `CONSEQUENCE_STORE=/app/demo/hotel-crisis.rl docker compose up`; that's a copy inside the image, so the repo's file is never touched.
-
-`VITE_API_URL` is compiled into the frontend. If you serve the app from somewhere other than localhost, set it and `CONSEQUENCE_FRONTEND_ORIGIN`, then rebuild.
+- Live reload: `src/` is bind-mounted, so Python edits restart the API and UI edits reach the browser through Vite.
+- `node_modules` stays inside the container (esbuild and lightningcss are built for Linux there). After changing `package.json` or `pyproject.toml`, run `docker compose up --build -V`.
+- The dev store lives in the `consequence-dev-data` volume, so Runs survive restarts. `docker compose down -v` deletes it.
+- Keys are optional and come from your shell or a gitignored `.env` file: `OPENROUTER_API_KEY` or `ANTHROPIC_API_KEY`, `ELEVENLABS_API_KEY`, plus the other variables listed in `docker-compose.yml`.
+- To browse the committed demo Run, start with `CONSEQUENCE_STORE=/app/demo/hotel-crisis.rl docker compose up`. That's a copy inside the image, so the repo's file is never touched.
 
 ## Voice Conversations
 

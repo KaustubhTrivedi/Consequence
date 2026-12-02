@@ -25,13 +25,21 @@ VOLUME /data
 EXPOSE 8000
 CMD ["uvicorn", "consequence.api:app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
 
-# ---------- Web: build ----------
-FROM node:22-slim AS web-build
+# ---------- Web: dependencies (shared by dev and the production build) ----------
+FROM node:22-slim AS web-deps
 # package-lock.json is written by npm 12; the npm 10 bundled with node:22 reads it as out of sync.
 RUN npm install -g npm@12.0.2
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
+
+# ---------- Web: dev server (docker-compose.yml bind-mounts the source over /app) ----------
+FROM web-deps AS web-dev
+EXPOSE 3100
+CMD ["npx", "vite", "dev", "--host", "0.0.0.0", "--port", "3100", "--strictPort"]
+
+# ---------- Web: build ----------
+FROM web-deps AS web-build
 COPY . .
 # The browser calls the API directly, and Vite compiles this URL into the client bundle.
 ARG VITE_API_URL=http://localhost:8000
