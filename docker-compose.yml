@@ -1,0 +1,56 @@
+# Consequence: the FastAPI engine (with embedded Relate) and the TanStack Start frontend.
+#
+#   docker compose up --build        then open http://localhost:3000
+#
+# Keys are optional and read from your shell or a local .env file (gitignored). They stay in the
+# API container: the browser only ever gets short-lived speech tokens.
+#   OPENROUTER_API_KEY or ANTHROPIC_API_KEY   live Character replies and free-text decisions
+#   ELEVENLABS_API_KEY                        voice (push-to-talk and spoken replies)
+# Without them the app still runs: suggestions, scripted calls and text mode.
+
+services:
+  api:
+    build:
+      context: .
+      target: api
+    ports:
+      - "8000:8000"
+    environment:
+      # The working store lives in a named volume, so it survives restarts.
+      # To browse the committed demo Run instead, set CONSEQUENCE_STORE=/app/demo/hotel-crisis.rl
+      # (a copy baked into the image; the repo's file is never touched).
+      CONSEQUENCE_STORE: ${CONSEQUENCE_STORE:-/data/working.rl}
+      CONSEQUENCE_FRONTEND_ORIGIN: ${CONSEQUENCE_FRONTEND_ORIGIN:-http://localhost:3000}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      CONSEQUENCE_LLM_MODEL: ${CONSEQUENCE_LLM_MODEL:-}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-}
+      ELEVENLABS_VOICE_GUEST_VIP_LEAD: ${ELEVENLABS_VOICE_GUEST_VIP_LEAD:-}
+    volumes:
+      - consequence-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/capabilities')"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      target: web
+      args:
+        # Where the browser reaches the API. Change it, and CONSEQUENCE_FRONTEND_ORIGIN above, if you
+        # serve the app from another host; it is compiled into the client, so rebuild after changing it.
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:8000}
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  consequence-data:

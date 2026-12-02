@@ -66,6 +66,14 @@ Other settings: `CONSEQUENCE_FRONTEND_ORIGIN` (CORS, default `http://localhost:3
 
 Tests and checks: `uv run pytest`, `npx tsc --noEmit -p .`, `npm run check`.
 
+## Run with Docker
+
+`docker compose up --build`, then open http://localhost:3000. The API runs on port 8000 and keeps its working store in a named volume (`consequence-data`), so Runs survive restarts. `docker compose down -v` deletes it.
+
+Keys are optional and come from your shell or a gitignored `.env` file: `OPENROUTER_API_KEY` or `ANTHROPIC_API_KEY`, `ELEVENLABS_API_KEY`, plus the other variables listed in `docker-compose.yml`. To browse the committed demo Run, start with `CONSEQUENCE_STORE=/app/demo/hotel-crisis.rl docker compose up`; that's a copy inside the image, so the repo's file is never touched.
+
+`VITE_API_URL` is compiled into the frontend. If you serve the app from somewhere other than localhost, set it and `CONSEQUENCE_FRONTEND_ORIGIN`, then rebuild.
+
 ## Voice Conversations
 
 Set these variables in the FastAPI environment before starting the API:
