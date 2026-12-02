@@ -508,7 +508,16 @@ def test_the_ending_turn_closes_the_call_in_its_own_transaction(game, store):
         bump_a(engine, main)
 
     # The ending Turn alone, with no follow-up afterwards, leaves no live call on the ended Timeline.
-    store.run(lambda tx: turn.run_turn(tx, BELLS, 50, main, "bump", {"counter": "a"}, None, "participant"))
+    store.run(lambda tx: turn.run_turn(
+            tx,
+            BELLS,
+            cascade_limit=50,
+            timeline_id=main,
+            action_type="bump",
+            params={"counter": "a"},
+            input_text=None,
+            actor="participant",
+        ))
 
     closed = engine.conversation(call.id)
     assert (closed.status, closed.close_reason) == ("closed", "Timeline ended")
