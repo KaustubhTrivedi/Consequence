@@ -138,7 +138,11 @@ export function ConversationPanel({
 	const characters = useCharacters();
 	// The call that just closed, kept with its recap until dismissed or another call comes in.
 	const [endedCall, setEndedCall] = useState<Conversation | null>(null);
-	const live = current.data;
+	// A call dismissed once its recap showed. Until the current-call refetch drops it, the cache still holds
+	// its open copy, which must not bring the panel back.
+	const [dismissedId, setDismissedId] = useState<string | null>(null);
+	const live =
+		current.data && current.data.id !== dismissedId ? current.data : undefined;
 	// The last call seen live. If it stops being current without the panel having kept it (the Timeline
 	// ended, or it closed elsewhere), it is fetched so its recap shows for every close route. A declined or
 	// missed call was never talked in, so it stays hidden.
@@ -216,8 +220,9 @@ export function ConversationPanel({
 			onRetryRecap={() => setFailedId(null)}
 			onDismiss={() => {
 				setEndedCall(null);
-				// It is done with: don't bring it back as a call that vanished.
+				// It is done with: don't bring it back as a call that vanished, or from a stale cached copy.
 				setSettledId(conversation.id);
+				setDismissedId(conversation.id);
 			}}
 		/>
 	);
@@ -472,7 +477,8 @@ function OpenCall({
 						/>
 					),
 				)}
-				{say.isPending && (
+				{/* Once the call is shown closed its final lines are in the list: no pending row for them. */}
+				{say.isPending && !closed && (
 					<>
 						<TranscriptEntry speaker="You" text={say.variables} mine />
 						<li className="text-gray-500">{name} is replying…</li>

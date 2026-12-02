@@ -9,7 +9,7 @@ note must never make a newer offer stale.
 """
 
 import threading
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
@@ -81,6 +81,25 @@ def between_refusal_and_record(monkeypatch):
 def before_publishing(client):
     """Holds the next publication, made once its exchange is in the Transcript, before it reaches the writer."""
     return Pause(client.app.state.engine, "while_open")
+
+
+class Enqueued:
+    """Set once the first unit of work submitted after this was made has been queued for the graph writer.
+
+    A request that is blocked behind a held writer job has reached the queue by then, so a test can check
+    it hasn't committed without waiting for time to pass."""
+
+    def __init__(self, client):
+        self.reached = threading.Event()
+        executor = client.app.state.engine._store._executor
+        real = executor.submit
+
+        def submit(*args, **kwargs):
+            future = real(*args, **kwargs)
+            self.reached.set()
+            return future
+
+        executor.submit = submit
 
 
 @pytest.fixture
@@ -177,6 +196,30 @@ def test_a_scripted_exchange_wins_over_a_live_offer_published_late(tmp_path, bac
         assert confirm(client, timeline, conversation, LIVE, None).status_code == 422
         assert recorded(client) == before
         assert confirm(client, timeline, conversation, SCRIPTED, scripted_card).json()["status"] == "accepted"
+
+
+def test_an_exchange_a_newer_one_has_overtaken_gets_no_card_even_before_the_newer_one_publishes(tmp_path, background):
+    chat = Chat(proposing("Suite 501 works.", SCRIPTED), proposing("Room 303, then.", LIVE))
+    with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
+        timeline, conversation = answered(client)
+        older_pause = before_publishing(client)
+        older = background(say, client, conversation, "Suite 501?")
+        assert older_pause.reached.wait(WAIT)
+        # The newer exchange saves its lines, then waits to publish: both are in the Transcript, none published.
+        newer_pause = before_publishing(client)
+        newer = background(say, client, conversation, "Room 303 instead?")
+        assert newer_pause.reached.wait(WAIT)
+
+        older_pause.release.set()
+        late = older.result(WAIT)
+
+        assert late.status_code == 200, late.text
+        assert late.json()["proposal"] is None
+        assert offered(client, conversation) == []
+        newer_pause.release.set()
+        new = card(newer.result(WAIT))
+        assert offered(client, conversation) == [LIVE]
+        assert confirm(client, timeline, conversation, LIVE, new).status_code == 200
 
 
 def test_an_old_offer_cant_be_confirmed_once_a_newer_live_line_is_in(tmp_path, background):
@@ -476,10 +519,11 @@ def test_a_late_refusal_note_cant_make_a_newer_offer_stale(tmp_path, background,
         # The Turn has been refused and rolled back; its rejection is not recorded yet.
         assert recording.reached.wait(WAIT)
 
+        queued = Enqueued(client)
         newer = background(say, client, conversation, "Suite 501, then?")
-        done, _ = wait([newer], timeout=0.3)
+        assert queued.reached.wait(WAIT)
 
-        assert not done, "an exchange committed between a refusal and its record"
+        assert not newer.done(), "an exchange committed between a refusal and its record"
         recording.release.set()
         assert refused.result(WAIT).json()["status"] == "rejected"
         new = card(newer.result(WAIT))
@@ -495,10 +539,11 @@ def test_a_hang_up_waits_for_a_refusal_to_be_recorded_so_the_call_keeps_its_note
         refused = background(confirm, client, timeline, conversation, LIVE, doomed)
         assert recording.reached.wait(WAIT)
 
+        queued = Enqueued(client)
         closing = background(client.post, f"/conversations/{conversation}/close")
-        done, _ = wait([closing], timeout=0.3)
+        assert queued.reached.wait(WAIT)
 
-        assert not done, "a close committed between a refusal and its record"
+        assert not closing.done(), "a close committed between a refusal and its record"
         recording.release.set()
         assert refused.result(WAIT).json()["status"] == "rejected"
         closed = closing.result(WAIT).json()
