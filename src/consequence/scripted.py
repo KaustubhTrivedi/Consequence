@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from consequence import conversations
 from consequence.engine import ConversationClosed, Engine, TranscriptLine
+from consequence.conversations import SYSTEM
 from consequence.scenario import PARTICIPANT, ScriptedProposal
 
 
@@ -19,6 +20,10 @@ class NoScript(LookupError):
 
 class ScriptExhausted(Exception):
     """Every exchange of the script has been played."""
+
+
+class ScriptDiverged(Exception):
+    """The Transcript holds lines the script didn't write, so its position can't be read from it any more."""
 
 
 @dataclass(frozen=True)
@@ -33,7 +38,7 @@ class ScriptedStep:
 def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
     """Play the Conversation's next scripted exchange into its Transcript.
 
-    Raises UnknownConversation, ConversationClosed (not open), NoScript, ScriptExhausted, and
+    Raises UnknownConversation, ConversationClosed (not open), NoScript, ScriptExhausted, ScriptDiverged, and
     ConversationChanged if another line got in first.
     """
     conversation = engine.conversation(conversation_id)
@@ -43,6 +48,18 @@ def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
     if not script:
         raise NoScript(f"{conversation.character} has no scripted call")
     played = conversations.exchanges(conversation)
+    # The position is read from the Transcript, so it must be exactly the script's own lines (the engine's
+    # system notes aside). A live exchange would shift it and replay or skip lines.
+    spoken = [(x.speaker, x.text) for x in conversation.transcript if x.speaker != SYSTEM]
+    wrote = [
+        (speaker, text)
+        for step in script[:played]
+        for speaker, text in ((PARTICIPANT, step.participant), (conversation.character, step.character))
+    ]
+    if spoken != wrote:
+        raise ScriptDiverged(
+            f"conversation {conversation_id} has lines the script didn't write, so scripted mode can't continue it"
+        )
     if played >= len(script):
         raise ScriptExhausted(f"the script of conversation {conversation_id} has been played in full")
     step = script[played]

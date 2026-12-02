@@ -2,6 +2,8 @@
 
 from typing import get_args
 
+from pydantic import ValidationError
+
 from consequence.conversations import SYSTEM
 from consequence.scenario import PARTICIPANT, Performer, Scenario
 
@@ -31,6 +33,16 @@ def check_registration(scenario: Scenario) -> None:
                 raise ValueError(f"Character {character.name!r} is allowed unknown action type {name!r}")
             if kinds[name].performer != "character":
                 raise ValueError(f"Character {character.name!r} is allowed {name!r}, but {name!r} is not a character action type")
+        for step in character.script:
+            offered = step.proposal
+            if offered is None:
+                continue
+            if offered.type not in character.action_types:
+                raise ValueError(f"Character {character.name!r} script offers {offered.type!r}, which {character.name} may not perform")
+            try:
+                kinds[offered.type].params.model_validate(offered.params)
+            except ValidationError as err:
+                raise ValueError(f"Character {character.name!r} script offers {offered.type!r} with params that don't fit: {err}") from err
 
 
 def refusal(scenario: Scenario, actor: str, action_type: str) -> str | None:

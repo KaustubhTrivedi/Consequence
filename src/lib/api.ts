@@ -520,7 +520,7 @@ export function sayToCharacter(
 	});
 }
 
-/** Scripted mode: play the Character's next scripted exchange. Never calls the LLM. A 409 means the script is done. */
+/** Scripted mode: play the Character's next scripted exchange. Never calls the LLM. A 409 means the call closed or moved on, or the script is done or no longer matches the Transcript. */
 export function playScriptedNext(
 	conversationId: string,
 ): Promise<ScriptedResult> {

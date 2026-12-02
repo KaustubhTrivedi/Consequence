@@ -345,21 +345,27 @@ function OpenCall({
 		staleTime: 30_000,
 	});
 	const scripted = capabilities.data?.character_llm === false || unavailable;
+	// Exchanges of the script left after the last one played, for this call. Unknown until one plays.
+	const [remaining, setRemaining] = useState<{
+		id: string;
+		count: number;
+	} | null>(null);
 	const next = useMutation({
 		mutationFn: () => playScriptedNext(conversation.id),
-		onMutate: () => setProposal(null),
+		// The card stays until a played exchange replaces it: a refused Next (script done, call moved on)
+		// must not lose an agreement that was never confirmed.
 		onSuccess: async (result) => {
 			setProposal(result.proposal);
+			setRemaining({ id: conversation.id, count: result.remaining });
 			void voice.playReply(result.reply);
 			await refetch();
 		},
-		// A 409: the script is done, or the call closed elsewhere.
+		// A 409: the call closed or moved on elsewhere. Reload it; the error's own words are shown.
 		onError: (error) => {
 			if (error instanceof ApiError && error.status === 409) refetch();
 		},
 	});
-	const scriptDone =
-		next.error instanceof ApiError && next.error.status === 409;
+	const scriptDone = remaining?.id === conversation.id && remaining.count === 0;
 	const movedOn = say.error instanceof ApiError && say.error.status === 409;
 	const end = useRef<HTMLLIElement>(null);
 	const lines = conversation.transcript.length;
@@ -481,7 +487,7 @@ function OpenCall({
 							The script has finished. Hang up when ready.
 						</p>
 					)}
-					{next.isError && !scriptDone && (
+					{next.isError && (
 						<p className="text-red-600">
 							{next.error instanceof ApiError && next.error.detail
 								? next.error.detail

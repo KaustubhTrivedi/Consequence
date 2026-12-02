@@ -9,8 +9,8 @@ from consequence.scenario import ScriptedExchange, ScriptedProposal
 
 LEAD_SCRIPT = (
     ScriptedExchange(
-        "Thanks for calling back. I know Reservation 202's room is flooded. What would work for your party?",
-        "We must stay together, and we won't be sent to another hotel. A room on floor 3 or the suite would do.",
+        "Front desk here. I know Reservation 202's room is flooded. What would work for your party?",
+        "We must stay together, and we won't be sent to another hotel. A suite would do.",
     ),
     ScriptedExchange(
         "I can put Reservation 202 in Suite 501.",
