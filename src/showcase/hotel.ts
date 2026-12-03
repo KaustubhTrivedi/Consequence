@@ -24,12 +24,16 @@ export const HOTEL_BANDS: BandSpec[] = [
 	{ band: "Reservation", row: 7 },
 	// A Character's Action, drawn only while its Cascade or causal chain is highlighted.
 	{ band: "Action", row: 8 },
+	// The Conversation an Action was agreed in, drawn with the Action in judge mode.
+	{ band: "Conversation", row: 9 },
 ];
 
 const COLORS = {
 	flooded: "#3b82f6",
 	vip: "#f59e0b",
-	characterAction: "#10b981",
+	characterAction: "#ec4899",
+	participantAction: "#8b5cf6",
+	conversation: "#64748b",
 };
 
 function bandOf(entity: EntityView): string {
@@ -91,6 +95,51 @@ export function performedBy(
 	};
 }
 
+/**
+ * The decision as the graph holds it, for judge mode: the `:Action` node, its PERFORMED_BY edge to the
+ * Character when a Character performed it, and the Conversation it was agreed in
+ * (`(:Action)-[:AGREED_IN]->(:Conversation)-[:WITH]->(character)`). An Action made outside a call
+ * has no Conversation, so it draws as a lone Action node.
+ */
+export function decisionOverlay(
+	action: Pick<ActionRecord, "id" | "type" | "params" | "actor"> &
+		Partial<Pick<ActionRecord, "conversation_id">>,
+	conversation: { id: string; character: string } | null,
+	world: WorldView,
+): { nodes: WorldNode[]; edges: WorldEdge[] } {
+	const byCharacter = performedBy(action, world);
+	const node: WorldNode = byCharacter?.node ?? {
+		id: action.id,
+		band: "Action",
+		label: describeAction(action, world),
+		fill: COLORS.participantAction,
+	};
+	const nodes = [node];
+	const edges: WorldEdge[] = byCharacter ? [byCharacter.edge] : [];
+	if (conversation && conversation.id === action.conversation_id) {
+		nodes.push({
+			id: conversation.id,
+			band: "Conversation",
+			label: `Call with ${entityName(conversation.character, world) ?? "a Character"}`,
+			fill: COLORS.conversation,
+		});
+		edges.push({
+			id: `${action.id}:AGREED_IN`,
+			source: action.id,
+			target: conversation.id,
+			label: "AGREED_IN",
+		});
+		if (world.entities.some((e) => e.id === conversation.character))
+			edges.push({
+				id: `${conversation.id}:WITH`,
+				source: conversation.id,
+				target: conversation.character,
+				label: "WITH",
+			});
+	}
+	return { nodes, edges };
+}
+
 /** "You" for the Participant, otherwise the Character's entity name. */
 export function actorName(actor: string, world: WorldView): string {
 	if (actor === PARTICIPANT) return "You";
@@ -101,6 +150,13 @@ export const HOTEL_LEGEND = [
 	{ label: "Flooded room", color: COLORS.flooded },
 	{ label: "VIP wedding party", color: COLORS.vip },
 	{ label: "Character's action", color: COLORS.characterAction },
+];
+
+/** The extra node kinds judge mode draws for the latest decision. */
+export const JUDGE_LEGEND = [
+	{ label: "Your decision (Action)", color: COLORS.participantAction },
+	{ label: "Character's decision", color: COLORS.characterAction },
+	{ label: "Call (Conversation)", color: COLORS.conversation },
 ];
 
 /** The name of the entity with this id, or undefined when the value is not an entity id. */
