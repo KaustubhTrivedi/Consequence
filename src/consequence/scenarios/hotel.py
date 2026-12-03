@@ -63,7 +63,7 @@ CONTRACTOR_COST = {"standard": 500, "emergency": 1500}
 CONTRACTOR_REPAIR_MINUTES = {"standard": 120, "emergency": 20}
 # Every assignment adds this many hours to the staff member's day.
 HOURS_PER_ASSIGNMENT = 4
-# Hours over the overtime cap are paid at this rate, and tire the staff member.
+# Hours over the overtime cap's value (even once the cap is lifted) are paid at this rate, and tire the staff member.
 OVERTIME_PAY_PER_HOUR = 50
 FATIGUE_PER_OVERTIME_HOUR = 5
 # Each time fatigue grows by this much, every guest the staff member serves loses one satisfaction.
@@ -517,9 +517,11 @@ def assign_staff(world: WorldReader, params: AssignStaff) -> list[EventSpec]:
 
 
 def _overtime_hours_between(world: WorldReader, hours_before: int, hours_after: int) -> int:
-    """Hours a shift from `hours_before` to `hours_after` goes past the overtime cap; 0 while the cap policy is overridden."""
+    """Hours a shift from `hours_before` to `hours_after` goes past the overtime cap's value.
+
+    Overriding the cap policy only permits overtime: those hours still cost pay and cause fatigue."""
     cap = world.entity("policy-overtime")
-    if not cap or not cap["active"]:
+    if not cap:
         return 0
     return max(0, hours_after - max(hours_before, cap["max_hours"]))
 
@@ -1025,7 +1027,8 @@ HOUSEKEEPER_PERSONA = (
     "You are the housekeeper at The Linden Hotel, on the phone with the hotel's trainee duty manager. You are "
     "warm and hard-working, but firm about your hours. You agree to prepare a room or look after a guest yourself, "
     "and you speak only for your own work, never for other staff. If a job would take you past the overtime cap "
-    "while it stands, you push back and won't take it on unless the duty manager lifts the overtime cap."
+    "while it stands, you push back and won't take it on unless the duty manager lifts the overtime cap. Once lifted "
+    "you will work past it, but overtime still costs the hotel pay and tires you, and you say so."
 )
 LEAD_PERSONA = (
     "You lead a wedding party of three VIP guests due to check in at The Linden Hotel within the hour, "
@@ -1060,10 +1063,14 @@ def _hours_line(world: WorldReader, staff: str) -> str:
     hours = world.entity(staff)["hours_worked"]  # type: ignore[index]
     cap = world.entity("policy-overtime")
     line = f"You have worked {hours} hours today. Each job adds {HOURS_PER_ASSIGNMENT} hours."
-    if not cap or not cap["active"]:
-        return f"{line} The overtime cap [id policy-overtime] is lifted for today."
     after = hours + HOURS_PER_ASSIGNMENT
     over = _overtime_hours_between(world, hours, after)
+    if not cap["active"]:
+        return (
+            f"{line} The overtime cap of {cap['max_hours']} hours [id policy-overtime] is lifted for today, so you may "
+            f"work past it, but hours over {cap['max_hours']} are still overtime that costs the hotel pay and tires you: "
+            f"one more job takes you to {after} hours, {over} of them overtime."
+        )
     verdict = f": {over} hours over your cap" if over else ", within your cap"
     return (
         f"{line} The hotel has an overtime cap of {cap['max_hours']} hours [id policy-overtime]: one more job "

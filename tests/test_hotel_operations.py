@@ -116,16 +116,33 @@ def test_good_service_raises_satisfaction(game):
     assert prop(engine, timeline, "guest-ana", "satisfaction") == 70  # +5 service, -5 for the Turn stranded
 
 
-def test_overtime_is_free_once_the_cap_policy_is_overridden(game):
+def test_lifting_the_overtime_cap_only_permits_overtime_which_still_costs_pay_and_fatigue(game):
     engine, timeline = game
     engine.submit(timeline, "override_policy", {"policy": "policy-overtime"})
+    assert prop(engine, timeline, "hotel", "reputation") == 68  # 70, less 2 for the override
 
-    for _ in range(2):
-        engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "prepare_room", "room-303"))
+    first = engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "prepare_room", "room-303"))
+    second = engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "prepare_room", "room-501"))
 
+    assert "overtime_incurred" not in [e.type for e in first.cascade]  # 6 -> 10: within the cap's value
+    assert [e.type for e in second.cascade[:3]] == ["staff_assigned", "overtime_incurred", "staff_fatigued"]
+    assert second.cascade[1].summary == (
+        "Housekeeper worked 4 hours over the 10 hour cap, so overtime pay cost 200: hotel budget 5000 -> 4800"
+    )
     assert prop(engine, timeline, "staff-housekeeper", "hours_worked") == 14
-    assert prop(engine, timeline, "staff-housekeeper", "fatigue") == 0
-    assert prop(engine, timeline, "hotel", "budget") == 5000
+    assert prop(engine, timeline, "staff-housekeeper", "fatigue") == 20
+    assert prop(engine, timeline, "hotel", "budget") == 4800
+
+
+def test_overtime_past_the_cap_costs_the_same_before_and_after_the_override(game):
+    engine, timeline = game
+    engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "prepare_room", "room-303"))
+    before = engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "prepare_room", "room-501"))
+    engine.submit(timeline, "override_policy", {"policy": "policy-overtime"})
+    after = engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "guest_services", "guest-lee"))
+
+    assert [e.type for e in before.cascade[:3]] == [e.type for e in after.cascade[:3]]
+    assert after.cascade[1].type == "overtime_incurred"
 
 
 def test_maintenance_assists_the_repair_only_after_a_contractor_is_called(game):
