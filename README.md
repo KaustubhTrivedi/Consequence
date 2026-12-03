@@ -108,6 +108,7 @@ A public deployment spends the owner's LLM and ElevenLabs credits, so the API ca
 | Variable | Limits | Default |
 | --- | --- | --- |
 | `CONSEQUENCE_RATE_LIMIT_PER_MINUTE` | Calls per client IP in any 60 seconds, across the four endpoints together | unlimited |
+| `CONSEQUENCE_RATE_LIMIT_MAX_CLIENTS` | Client IPs tracked at once for the per-client limit. At capacity a new IP is refused with the same `429` (active IPs keep their buckets) until an idle one ages out of its window. Only applies when the per-client limit is on; `0` means unbounded | 10000 |
 | `CONSEQUENCE_DAILY_LLM_CALLS` | LLM calls per UTC day, all clients together (translate and say) | unlimited |
 | `CONSEQUENCE_DAILY_SPEECH_CHARS` | Characters synthesized per UTC day, all clients together | unlimited |
 | `CONSEQUENCE_DAILY_SPEECH_TOKENS` | Scribe tokens minted per UTC day, all clients together | unlimited |

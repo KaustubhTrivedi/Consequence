@@ -333,6 +333,9 @@ function OpenCall({
 	const queryClient = useQueryClient();
 	const refetch = () =>
 		queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) });
+	// True while capabilities are being re-read after a say 503, so the panel falls back to scripted mode
+	// at once and leaves it only if the server reports the Character LLM available again.
+	const [recheck, setRecheck] = useState(false);
 	const say = useMutation({
 		mutationFn: (line: string) => sayToCharacter(conversation.id, line),
 		onMutate: () => setProposal(null),
@@ -360,7 +363,23 @@ function OpenCall({
 		// A 409 means the call closed elsewhere, or moved on (a refused agreement's note, or another exchange)
 		// while this line was in flight; a 429, too many requests from this client. Either way the line wasn't
 		// saved: give it back (it may have been spoken) to say again.
-		onError: (error, line) => {
+		onError: async (error, line) => {
+			if (error instanceof ApiError && error.status === 503) {
+				// The cap may have been reached (or the key removed) since capabilities were read: read them again.
+				setRecheck(true);
+				try {
+					await queryClient.fetchQuery({
+						queryKey: ["capabilities"],
+						queryFn: ({ signal }) => fetchCapabilities(signal),
+						staleTime: 0,
+					});
+				} catch {
+					// Unreachable: stay in scripted mode until capabilities can be read.
+				} finally {
+					setRecheck(false);
+				}
+				return;
+			}
 			if (!(error instanceof ApiError && [409, 429].includes(error.status)))
 				return;
 			setText((draft) => (draft.trim() ? draft : line));
@@ -381,7 +400,18 @@ function OpenCall({
 		queryFn: ({ signal }) => fetchCapabilities(signal),
 		staleTime: 30_000,
 	});
-	const scripted = capabilities.data?.character_llm === false || unavailable;
+	const scripted = capabilities.data?.character_llm === false || recheck;
+	// Once capabilities report the Character LLM back after it was off, the old 503 no longer applies.
+	const llmUp = capabilities.data?.character_llm;
+	const wasDown = useRef(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: react only to the capability flipping.
+	useEffect(() => {
+		if (llmUp === false) wasDown.current = true;
+		else if (llmUp === true && wasDown.current) {
+			wasDown.current = false;
+			if (unavailable) say.reset();
+		}
+	}, [llmUp]);
 	// Exchanges of the script left after the last one played, for this call. Unknown until one plays.
 	const [remaining, setRemaining] = useState<{
 		id: string;

@@ -1,12 +1,23 @@
 """Usage limits on the endpoints that spend money: per-client rate limits and daily caps, with fake providers."""
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
 from consequence.api import create_app
-from consequence.limits import DAY_SECONDS, LimitSettings, UsageLimits
-from consequence.llm import ChatReply, TextReply
+from consequence.limits import (
+    DAY_SECONDS,
+    LLM_CALLS,
+    SWEEP_BATCH,
+    WINDOW_SECONDS,
+    LimitSettings,
+    RateLimited,
+    UsageLimits,
+)
+from consequence.llm import ChatReply, ProviderUnavailable, TextReply
 from consequence.speech import ElevenLabsSpeechProvider
 
 LEAD = "guest-vip-lead"
@@ -302,3 +313,213 @@ def test_scribe_tokens_carry_the_session_duration_limit(monkeypatch, tmp_path, s
     with TestClient(create_app(tmp_path / "api.rl", provider=CountingLLM(), speech=provider)) as client:
         assert client.post("/speech/token").status_code == 200
     assert seen == [expected]
+
+
+def limits_at(clock, **settings):
+    return UsageLimits(LimitSettings(**settings), clock=clock)
+
+
+def test_max_clients_defaults_on_and_reads_from_the_environment():
+    assert LimitSettings().max_clients == 10_000
+    assert LimitSettings.from_env({}).max_clients == 10_000
+    assert LimitSettings.from_env({"CONSEQUENCE_RATE_LIMIT_MAX_CLIENTS": "50"}).max_clients == 50
+    assert LimitSettings.from_env({"CONSEQUENCE_RATE_LIMIT_MAX_CLIENTS": "0"}).max_clients == 0
+    with pytest.raises(ValueError, match="CONSEQUENCE_RATE_LIMIT_MAX_CLIENTS"):
+        LimitSettings.from_env({"CONSEQUENCE_RATE_LIMIT_MAX_CLIENTS": "many"})
+
+
+def test_at_capacity_a_new_client_is_refused_and_active_buckets_survive():
+    clock = Clock()
+    limits = limits_at(clock, rate_per_minute=2, max_clients=3)
+    for ip in ["a", "b", "c"]:
+        limits.spend(ip, LLM_CALLS)
+    clock.now += 10
+
+    with pytest.raises(RateLimited) as refused:
+        limits.spend("d", LLM_CALLS)
+    # The oldest active identity leaves the window 50 seconds from now.
+    assert refused.value.retry_after == 50
+    # The refusal spent nothing and tracked nothing.
+    assert limits._used[LLM_CALLS] == 3
+    assert set(limits._calls) == {"a", "b", "c"}
+    # Known clients still keep their own buckets: a second call, then their own limit.
+    limits.spend("a", LLM_CALLS)
+    with pytest.raises(RateLimited):
+        limits.spend("a", LLM_CALLS)
+
+
+def test_a_slot_frees_when_a_clients_window_empties():
+    clock = Clock()
+    limits = limits_at(clock, rate_per_minute=5, max_clients=2)
+    limits.spend("a", LLM_CALLS)
+    clock.now += 30
+    limits.spend("b", LLM_CALLS)
+    clock.now += 31  # "a" is out of the window, "b" is not
+    limits.spend("c", LLM_CALLS)
+    assert set(limits._calls) == {"b", "c"}
+    with pytest.raises(RateLimited):
+        limits.spend("a", LLM_CALLS)
+
+
+def test_a_refused_new_client_does_not_spend_the_daily_cap():
+    clock = Clock()
+    limits = limits_at(clock, rate_per_minute=5, max_clients=1, daily_llm_calls=10)
+    limits.spend("a", LLM_CALLS)
+    for ip in ["b", "c"]:
+        with pytest.raises(RateLimited):
+            limits.spend(ip, LLM_CALLS)
+    assert limits._used[LLM_CALLS] == 1
+
+
+def test_zero_max_clients_tracks_without_a_bound():
+    limits = limits_at(Clock(), rate_per_minute=5, max_clients=0)
+    for n in range(200):
+        limits.spend(f"ip{n}", LLM_CALLS)
+    assert len(limits._calls) == 200
+
+
+def test_max_clients_does_nothing_without_a_rate_limit():
+    limits = limits_at(Clock(), max_clients=1)
+    for n in range(5):
+        limits.spend(f"ip{n}", LLM_CALLS)
+    assert limits._calls == {}
+
+
+def test_each_call_forgets_a_bounded_number_of_idle_clients():
+    clock = Clock()
+    total = SWEEP_BATCH * 3
+    limits = limits_at(clock, rate_per_minute=5, max_clients=total)
+    for n in range(total):
+        limits.spend(f"ip{n}", LLM_CALLS)
+    clock.now += WINDOW_SECONDS + 1
+
+    # At capacity, with every identity idle: the newcomer is admitted after a bounded sweep, not a full scan.
+    limits.spend("new", LLM_CALLS)
+    assert len(limits._calls) == total - SWEEP_BATCH + 1
+    limits.spend("new", LLM_CALLS)
+    assert len(limits._calls) == total - 2 * SWEEP_BATCH + 1
+    # Recent activity is never swept: the oldest entry is the first one not yet forgotten.
+    assert "new" in limits._calls
+
+
+def test_a_returning_client_moves_behind_idle_ones():
+    clock = Clock()
+    limits = limits_at(clock, rate_per_minute=5, max_clients=10)
+    limits.spend("a", LLM_CALLS)
+    clock.now += 1
+    limits.spend("b", LLM_CALLS)
+    clock.now += 1
+    limits.spend("a", LLM_CALLS)
+    assert list(limits._calls) == ["b", "a"]
+
+
+# Concurrency and spent quota (Consequence-76j.4).
+
+WAIT = 10
+
+
+def app_client(tmp_path, llm=None, speech=None, **settings):
+    limits = UsageLimits(LimitSettings(**settings), clock=Clock())
+    app = create_app(tmp_path / "api.rl", provider=llm or CountingLLM(), speech=speech or CountingSpeech(), limits=limits)
+    return TestClient(by_ip(app), raise_server_exceptions=False)
+
+
+def in_parallel(count, request):
+    """Runs `request(n)` on `count` threads released together, and returns their responses."""
+    gate = threading.Barrier(count, timeout=WAIT)
+
+    def go(n):
+        gate.wait()
+        return request(n)
+
+    with ThreadPoolExecutor(count) as pool:
+        return list(pool.map(go, range(count)))
+
+
+def test_two_concurrent_requests_for_the_last_rate_slot_admit_exactly_one(tmp_path):
+    llm = CountingLLM()
+    with app_client(tmp_path, llm=llm, rate_per_minute=1) as client:
+        t = timeline(client)
+        responses = in_parallel(2, lambda _: translate(client, t))
+    assert sorted(r.status_code for r in responses) == [200, 429]
+    assert llm.calls == 1
+
+
+def test_two_concurrent_requests_for_the_last_daily_slot_admit_exactly_one(tmp_path):
+    speech = CountingSpeech()
+    with app_client(tmp_path, speech=speech, daily_speech_tokens=1) as client:
+        responses = in_parallel(2, lambda n: token(client, ip=f"10.0.0.{n + 1}"))
+    assert sorted(r.status_code for r in responses) == [200, 503]
+    assert speech.tokens == 1
+
+
+def test_many_concurrent_requests_never_pass_the_rate_limit(tmp_path):
+    llm = CountingLLM()
+    with app_client(tmp_path, llm=llm, rate_per_minute=3) as client:
+        t = timeline(client)
+        responses = in_parallel(8, lambda _: translate(client, t))
+    assert sorted(r.status_code for r in responses) == [200] * 3 + [429] * 5
+    assert llm.calls == 3
+
+
+class FailingLLM(CountingLLM):
+    def __init__(self, error) -> None:
+        super().__init__()
+        self.error = error
+
+    def complete(self, system, user_text, tools):
+        self.calls += 1
+        raise self.error
+
+    def converse(self, system, messages, tools):
+        self.calls += 1
+        raise self.error
+
+
+@pytest.mark.parametrize(("error", "status"), [(ProviderUnavailable("down"), 503), (RuntimeError("boom"), 500)])
+def test_a_failed_provider_call_still_uses_up_quota(tmp_path, error, status):
+    llm = FailingLLM(error)
+    with app_client(tmp_path, llm=llm, rate_per_minute=1) as client:
+        t = timeline(client)
+        assert translate(client, t).status_code == status
+        # The call was dispatched, so its rate slot is gone: the retry is refused before the provider.
+        assert translate(client, t).status_code == 429
+        assert translate(client, t, ip="10.0.0.2").status_code == status
+    assert llm.calls == 2
+
+
+def test_a_failed_provider_call_still_uses_up_the_daily_cap(tmp_path):
+    llm = FailingLLM(RuntimeError("boom"))
+    with app_client(tmp_path, llm=llm, daily_llm_calls=1) as client:
+        t = timeline(client)
+        assert translate(client, t).status_code == 500
+        assert translate(client, t, ip="10.0.0.2").status_code == 503
+    assert llm.calls == 1
+
+
+class MeetingLLM(CountingLLM):
+    """A Character's reply that waits for every concurrent exchange to be in the provider before returning."""
+
+    def __init__(self, parties) -> None:
+        super().__init__()
+        self.meeting = threading.Barrier(parties, timeout=WAIT)
+
+    def converse(self, system, messages, tools):
+        self.calls += 1
+        self.meeting.wait()
+        return ChatReply(REPLY)
+
+
+def test_a_transcript_conflict_after_the_provider_was_called_still_uses_up_quota(tmp_path):
+    llm = MeetingLLM(2)
+    with app_client(tmp_path, llm=llm, rate_per_minute=2) as client:
+        call = open_call(client, timeline(client))
+        # Both exchanges are built on the same Transcript and call the provider before either commits.
+        responses = in_parallel(2, lambda _: say(client, call))
+        assert sorted(r.status_code for r in responses) == [200, 409]
+        assert llm.calls == 2
+        assert len(client.get(f"/conversations/{call}").json()["transcript"]) == 2
+
+        # The loser's call was spent too: no slot is left for a third line.
+        assert say(client, call).status_code == 429
+    assert llm.calls == 2
