@@ -1,5 +1,5 @@
-// The current conversation on the play screen. A ringing call (Answer or Decline), an open call (speak,
-// or type; scripted mode when no Character model is available) and, once it ends, the call's recap.
+// The calls on the play screen. A ringing call (Answer or Decline), the open call (speak, or type; scripted
+// mode when no Character model is available) and, once a call ends, its card with the recap until dismissed.
 // An agreement is never a card here: in live play the server commits it from the trainee's words, and in
 // scripted mode it is confirmed for them (a proposal: the script is fixed, so there is nothing to weigh).
 
@@ -18,10 +18,13 @@ import {
 	declineConversation,
 	fetchCapabilities,
 	MAX_LINE_CHARS,
+	openConversation,
 	PARTICIPANT,
 	playScriptedNext,
+	type ScriptedStop,
 	SYSTEM,
 	sayToCharacter,
+	scriptedStop,
 	submitAction,
 } from "#/lib/api";
 
@@ -34,49 +37,58 @@ function errorText(error: unknown): string {
 export interface StageProps {
 	timelineId: string;
 	/** The Timeline's open or ringing call, as the server last said (undefined while loading). */
-	ringing: Conversation | null;
-	/** The call shown in the card: open, or closed with its recap until dismissed. */
-	card: Conversation | null;
+	ringing: Conversation | null | undefined;
+	/** The calls shown as cards, newest first: the open one, then closed ones with their recaps until dismissed. */
+	cards: Conversation[];
 	nameOf: (uid: string) => string;
 	/** Re-read everything the light view shows. Resolves once it has. */
 	onChanged: () => Promise<unknown>;
 	/** A Turn was committed: `sentence` is its line for the decisions list. */
 	onDecision: (actionId: string, sentence: string) => void;
-	/** The call was hung up: show it closed, with its recap. */
-	onHungUp: (closed: Conversation) => void;
-	onDismiss: () => void;
+	/** This call is over (hung up, or the response said it ended): show it closed, whatever a refresh says. */
+	onClosed: (closed: Conversation) => void;
+	onDismiss: (id: string) => void;
+	/** A call was just answered or placed by the trainee: move focus into it. */
+	onFocusCall: (id: string) => void;
+	/** The call to move focus into once its card shows. */
+	focusId: string | null;
 	ended: boolean;
 }
 
 export function CallStage(props: StageProps) {
-	const { ringing, card, ended } = props;
+	const { ringing, cards, ended } = props;
+	const ring = ringing?.status === "ringing" ? ringing : null;
+	const onLine = cards.some((card) => card.status === "open");
 	return (
-		<div className="flex flex-col gap-4">
-			{ringing?.status === "ringing" && (
+		<div className="flex min-w-0 flex-col gap-4">
+			{/* Always mounted, so a new ring is announced. */}
+			<output className="sr-only">
+				{ring ? `${props.nameOf(ring.character)} is calling.` : ""}
+			</output>
+			{ring && (
 				<IncomingCall
-					key={ringing.id}
-					conversation={ringing}
-					name={props.nameOf(ringing.character)}
+					key={ring.id}
+					conversation={ring}
+					name={props.nameOf(ring.character)}
 					onChanged={props.onChanged}
+					onAnswered={props.onFocusCall}
 				/>
 			)}
-			{card ? (
+			{cards.map((card) => (
 				<CallCard
 					key={card.id}
 					{...props}
 					conversation={card}
 					name={props.nameOf(card.character)}
 				/>
-			) : (
-				ringing?.status !== "ringing" &&
-				!ended && (
-					<section
-						aria-label="No call"
-						className="rounded border border-dashed bg-white p-6 text-center text-gray-600"
-					>
-						No one is on the line. Call someone from the list.
-					</section>
-				)
+			))}
+			{!ring && !onLine && !ended && (
+				<section
+					aria-label="No call"
+					className="rounded border border-dashed bg-white p-6 text-center text-gray-600"
+				>
+					No one is on the line. Call someone from the list.
+				</section>
 			)}
 		</div>
 	);
@@ -86,18 +98,23 @@ function IncomingCall({
 	conversation,
 	name,
 	onChanged,
+	onAnswered,
 }: {
 	conversation: Conversation;
 	name: string;
 	onChanged: () => Promise<unknown>;
+	onAnswered: (id: string) => void;
 }) {
 	const pickUp = useMutation({
 		mutationFn: (answer: boolean) =>
 			answer
 				? answerConversation(conversation.id)
 				: declineConversation(conversation.id),
-		// Stay pending until the screen has re-read: a decline may bring the next waiting call at once.
-		onSuccess: () => onChanged(),
+		onSuccess: async (call, answer) => {
+			if (answer) onAnswered(call.id);
+			// Stay pending until the screen has re-read: a decline may bring the next waiting call at once.
+			await onChanged();
+		},
 		// A 409 means the call stopped ringing elsewhere.
 		onError: () => onChanged(),
 	});
@@ -109,9 +126,13 @@ function IncomingCall({
 			<p className="text-xs font-semibold uppercase tracking-wide text-gray-600">
 				Incoming call
 			</p>
-			<h2 className="mt-1 text-xl font-semibold">{name} is calling</h2>
+			<h2 className="wrap-anywhere mt-1 text-xl font-semibold">
+				{name} is calling
+			</h2>
 			{conversation.opening_reason && (
-				<p className="mt-1 text-gray-700">{conversation.opening_reason}</p>
+				<p className="wrap-anywhere mt-1 text-gray-700">
+					{conversation.opening_reason}
+				</p>
 			)}
 			<div className="mt-4 flex gap-2">
 				<button
@@ -138,37 +159,87 @@ function IncomingCall({
 	);
 }
 
+/** A line the trainee said that never reached the Character. It is kept until sent, or dropped. */
+interface Unsent {
+	line: string;
+	message: string;
+}
+
+/** The call as it stands once an exchange ended it: shown closed at once, its final lines and recap fetched next. */
+function closedAfter(
+	call: Conversation,
+	lines: Conversation["transcript"],
+): Conversation {
+	return {
+		...call,
+		status: "closed",
+		recap: null,
+		close_reason: null,
+		transcript: [...call.transcript, ...lines],
+	};
+}
+
 function CallCard({
 	timelineId,
 	conversation,
 	name,
+	focusId,
 	onChanged,
 	onDecision,
-	onHungUp,
+	onClosed,
 	onDismiss,
+	onFocusCall,
 }: StageProps & { conversation: Conversation; name: string }) {
 	const closed = conversation.status === "closed";
 	const [text, setText] = useState("");
+	// A line that failed to send, kept apart from the draft so a spoken line (or a draft typed since) isn't lost.
+	const [unsent, setUnsent] = useState<Unsent | null>(null);
 	// The engine's refusal of something just agreed, for a scripted agreement (a spoken one is in the Transcript).
 	const [notice, setNotice] = useState("");
+	// The transcript line of a scripted agreement the world refused: shown, but not as something that happened.
+	const [notCarriedOut, setNotCarriedOut] = useState<number | null>(null);
 	// The microphone closes with the call; the last reply stays playable.
 	const voice = useConversationVoice(conversation.id, !closed);
 	const queryClient = useQueryClient();
+	const section = useRef<HTMLElement>(null);
 
+	// After an outage the model may come back: read capabilities now and then until it does.
+	const [outage, setOutage] = useState(false);
 	const capabilities = useQuery({
 		queryKey: ["capabilities"],
 		queryFn: ({ signal }) => fetchCapabilities(signal),
 		staleTime: 30_000,
+		refetchInterval: (query) =>
+			outage && !closed && query.state.data?.character_llm === false
+				? 10_000
+				: false,
 	});
 	const scripted = capabilities.data?.character_llm === false;
+
+	useEffect(() => {
+		if (focusId === conversation.id && !closed) section.current?.focus();
+	}, [focusId, conversation.id, closed]);
 
 	const say = useMutation({
 		mutationFn: (line: string) =>
 			sayToCharacter(conversation.id, line, "implicit"),
-		onMutate: () => setNotice(""),
+		onMutate: () => {
+			setNotice("");
+			setUnsent(null);
+		},
 		onSuccess: async (result, line) => {
+			setOutage(false);
 			// Keep a draft typed while the reply was pending.
 			setText((draft) => (draft.trim() === line ? "" : draft));
+			// A call this exchange ended (the Character ended it, or the Turn it committed ended the shift) shows
+			// closed at once, with no controls, and the same card keeps the closing reply playing.
+			if (result.ended)
+				onClosed(
+					closedAfter(conversation, [
+						{ speaker: PARTICIPANT, text: line },
+						{ speaker: conversation.character, text: result.reply },
+					]),
+				);
 			void voice.playReply(result.reply);
 			const commitment = result.commitment;
 			if (commitment?.result?.status === "accepted" && commitment.sentence)
@@ -177,27 +248,45 @@ function CallCard({
 		},
 		onError: async (error, line) => {
 			if (error instanceof ApiError && error.status === 503) {
-				// The Character model went away since capabilities were read: read them again, so the card
-				// falls back to scripted mode if it is.
+				setUnsent({
+					line,
+					message: `${name} can't answer right now, so your line wasn't sent.`,
+				});
+				// The Character model went away: read capabilities again, so the card falls back to scripted
+				// mode if it is, and keeps checking until it is back.
+				setOutage(true);
 				await queryClient.invalidateQueries({ queryKey: ["capabilities"] });
 				return;
 			}
-			if (error instanceof ApiError && [409, 429].includes(error.status)) {
-				// The line wasn't saved: give it back to say again.
-				setText((draft) => (draft.trim() ? draft : line));
-				if (error.status === 409) await onChanged();
+			if (error instanceof ApiError && error.status === 409) {
+				setUnsent({
+					line,
+					message:
+						"The call moved on while you were speaking, so your line wasn't sent.",
+				});
+				await onChanged();
+				return;
 			}
+			setUnsent({
+				line,
+				message: `${errorText(error)} Your line wasn't sent.`,
+			});
 		},
 	});
 
 	// Scripted mode: the next scripted exchange, and its agreement (if any) confirmed through the same
 	// validated submit a Proposal card would use.
 	const [remaining, setRemaining] = useState<number | null>(null);
+	const [stopped, setStopped] = useState<{
+		kind: ScriptedStop | "other";
+		detail: string;
+	} | null>(null);
 	const next = useMutation({
 		mutationFn: async () => {
+			const before = conversation.transcript.length;
 			const step = await playScriptedNext(conversation.id);
 			const offer = step.proposal;
-			if (!offer) return { step, result: null, failure: null };
+			if (!offer) return { step, before, result: null, failure: null };
 			try {
 				const result = await submitAction(
 					timelineId,
@@ -207,39 +296,69 @@ function CallCard({
 					conversation.id,
 					offer.offer_id,
 				);
-				return { step, result, failure: null };
+				return { step, before, result, failure: null };
 			} catch (error) {
-				return { step, result: null, failure: errorText(error) };
+				return { step, before, result: null, failure: errorText(error) };
 			}
 		},
-		onMutate: () => setNotice(""),
-		onSuccess: async ({ step, result, failure }) => {
+		onMutate: () => {
+			setNotice("");
+			setNotCarriedOut(null);
+			setStopped(null);
+		},
+		onSuccess: async ({ step, before, result, failure }) => {
 			setRemaining(step.remaining);
-			void voice.playReply(step.reply);
-			if (result?.status === "accepted" && step.proposal)
+			const accepted = result?.status === "accepted";
+			if (accepted && step.proposal)
 				onDecision(result.action_id, `Agreed: ${step.proposal.paraphrase}`);
-			else if (result?.status === "rejected")
-				setNotice(`Not possible: ${result.reasons.join("; ")}.`);
-			else if (failure) setNotice(failure);
+			if (!step.proposal || accepted) {
+				// Only an agreement that went through is spoken as agreed.
+				if (accepted && result.ended)
+					onClosed(
+						closedAfter(conversation, [
+							{ speaker: PARTICIPANT, text: step.participant },
+							{ speaker: conversation.character, text: step.reply },
+						]),
+					);
+				void voice.playReply(step.reply, true);
+			} else {
+				setNotCarriedOut(before + 1);
+				setNotice(
+					result?.status === "rejected"
+						? `Not possible: ${result.reasons.join("; ")}.`
+						: `That wasn't agreed: ${failure ?? "it couldn't be confirmed"}`,
+				);
+			}
 			await onChanged();
 		},
-		// A 409: the call closed or moved on, or the script is done. The error's own words are shown.
+		// A 409 is the call closing, the script ending, or the script no longer fitting. The kind says which.
 		onError: async (error) => {
-			if (error instanceof ApiError && error.status === 409) {
-				setRemaining(0);
-				await onChanged();
-			}
+			const kind = error instanceof ApiError ? scriptedStop(error) : null;
+			setStopped({ kind: kind ?? "other", detail: errorText(error) });
+			if (kind === "exhausted") setRemaining(0);
+			if (kind) await onChanged();
 		},
 	});
-	const scriptDone = remaining === 0;
+	const scriptDone = remaining === 0 || stopped?.kind === "exhausted";
 
 	const hangUp = useMutation({
 		mutationFn: () => closeConversation(conversation.id),
 		onSuccess: async (call) => {
-			onHungUp(call);
+			onClosed(call);
 			await onChanged();
 		},
 		onError: () => onChanged(),
+	});
+
+	// A call that can't go on (its script can't take over after live lines): end it and ring the same
+	// Character again for a fresh scripted call, if the world allows.
+	const redial = useMutation({
+		mutationFn: async () => {
+			onClosed(await closeConversation(conversation.id));
+			return openConversation(timelineId, conversation.character);
+		},
+		onSuccess: (call) => onFocusCall(call.id),
+		onSettled: () => onChanged(),
 	});
 
 	const end = useRef<HTMLLIElement>(null);
@@ -251,27 +370,37 @@ function CallCard({
 
 	const send = (input: string) => {
 		const line = input.trim();
-		if (!line || say.isPending || hangUp.isPending) return;
+		if (!line || say.isPending || hangUp.isPending || closed) return;
 		voice.cancelRecording();
 		say.mutate(line);
 	};
 
-	const busy = say.isPending || next.isPending || hangUp.isPending;
-	const unavailable = say.error instanceof ApiError && say.error.status === 503;
+	const retry = async () => {
+		if (!unsent) return;
+		// Re-read capabilities first: if the model is still away the card stays on the script, line kept.
+		const caps = await capabilities.refetch();
+		if (caps.data?.character_llm === false) return;
+		send(unsent.line);
+	};
+
+	const busy =
+		say.isPending || next.isPending || hangUp.isPending || redial.isPending;
 
 	return (
 		<section
+			ref={section}
+			tabIndex={-1}
 			aria-label={`Call with ${name}`}
-			className="flex flex-col rounded border bg-white"
+			className="flex min-w-0 flex-col rounded border bg-white focus-visible:outline-2 focus-visible:outline-gray-900"
 		>
 			<header className="flex items-center gap-3 border-b px-4 py-3">
-				<h2 className="font-semibold">
+				<h2 className="wrap-anywhere min-w-0 font-semibold">
 					{closed ? `Call with ${name} ended` : `On a call with ${name}`}
 				</h2>
 				{closed ? (
 					<button
 						type="button"
-						onClick={onDismiss}
+						onClick={() => onDismiss(conversation.id)}
 						className="ml-auto rounded border px-3 py-1 hover:bg-gray-100"
 					>
 						Done
@@ -279,7 +408,7 @@ function CallCard({
 				) : (
 					<button
 						type="button"
-						disabled={hangUp.isPending}
+						disabled={hangUp.isPending || redial.isPending}
 						onClick={() => {
 							voice.cancelRecording();
 							hangUp.mutate();
@@ -291,6 +420,8 @@ function CallCard({
 				)}
 			</header>
 			<ol
+				// A log: each new line is announced as it arrives.
+				role="log"
 				aria-label="Conversation"
 				className="max-h-96 min-h-32 space-y-3 overflow-y-auto p-4"
 			>
@@ -303,8 +434,11 @@ function CallCard({
 				)}
 				{conversation.transcript.map((line, i) =>
 					line.speaker === SYSTEM ? (
-						// biome-ignore lint/suspicious/noArrayIndexKey: append-only list
-						<li key={i} className="text-center text-xs italic text-gray-500">
+						<li
+							// biome-ignore lint/suspicious/noArrayIndexKey: append-only list
+							key={i}
+							className="wrap-anywhere text-center text-xs italic text-gray-500"
+						>
 							{line.text}
 						</li>
 					) : (
@@ -314,6 +448,7 @@ function CallCard({
 							speaker={line.speaker === PARTICIPANT ? "You" : name}
 							text={line.text}
 							mine={line.speaker === PARTICIPANT}
+							notCarriedOut={i === notCarriedOut}
 						/>
 					),
 				)}
@@ -323,12 +458,16 @@ function CallCard({
 						<li className="text-gray-500">{name} is replying…</li>
 					</>
 				)}
+				{notice && !closed && (
+					<li>
+						<output className="wrap-anywhere block text-amber-800">
+							{notice}
+						</output>
+					</li>
+				)}
 				<li ref={end} />
 			</ol>
 			<ConversationReplyAudio voice={voice} />
-			{notice && (
-				<output className="block px-4 pb-3 text-amber-800">{notice}</output>
-			)}
 			{closed && (
 				<div className="border-t p-4">
 					{conversation.recap ? (
@@ -336,7 +475,9 @@ function CallCard({
 							<p className="text-xs font-semibold uppercase tracking-wide text-gray-600">
 								Recap
 							</p>
-							<p className="mt-1 whitespace-pre-line">{conversation.recap}</p>
+							<p className="wrap-anywhere mt-1 whitespace-pre-line">
+								{conversation.recap}
+							</p>
 						</section>
 					) : conversation.close_reason !== null ? (
 						<p className="text-gray-600">The call has ended.</p>
@@ -345,18 +486,75 @@ function CallCard({
 					)}
 				</div>
 			)}
+			{!closed && unsent && (
+				<div className="flex flex-col gap-2 border-t p-4">
+					<p className="wrap-anywhere text-amber-800">{unsent.message}</p>
+					{unsent.line !== text.trim() && (
+						<p className="wrap-anywhere rounded bg-gray-100 px-3 py-2 text-gray-700">
+							Your line: “{unsent.line}”
+						</p>
+					)}
+					<div className="flex flex-wrap items-center gap-2">
+						{scripted ? (
+							<p className="text-gray-600">
+								Your line is kept until the live model is back.
+							</p>
+						) : (
+							<button
+								type="button"
+								disabled={busy || capabilities.isFetching}
+								onClick={() => void retry()}
+								className="rounded bg-gray-900 px-3 py-1.5 text-white hover:bg-gray-700 disabled:opacity-50"
+							>
+								{capabilities.isFetching ? "Checking…" : "Send again"}
+							</button>
+						)}
+						<button
+							type="button"
+							onClick={() => setUnsent(null)}
+							className="rounded border px-3 py-1.5 hover:bg-gray-100"
+						>
+							Drop it
+						</button>
+					</div>
+				</div>
+			)}
 			{!closed && scripted && (
 				<div className="flex flex-col gap-2 border-t p-4">
 					<p className="text-gray-600">
-						No live model is available, so this call is played from a script.
+						{outage
+							? `${name}'s live model is unavailable, so this call goes on from a script if it can.`
+							: "No live model is available, so this call is played from a script."}
 					</p>
+					{voice.note && <output className="block">{voice.note}</output>}
 					{scriptDone && (
 						<p className="text-gray-600">
 							That's everything {name} had to say. Hang up when you're ready.
 						</p>
 					)}
-					{next.isError && (
-						<p className="text-red-700">{errorText(next.error)}</p>
+					{stopped && stopped.kind !== "exhausted" && (
+						<div className="flex flex-col gap-2">
+							<p className="wrap-anywhere text-gray-700">
+								{stoppedText(stopped.kind, stopped.detail, name)}
+							</p>
+							{stopped.kind === "diverged" && (
+								<button
+									type="button"
+									disabled={busy}
+									onClick={() => redial.mutate()}
+									className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
+								>
+									{redial.isPending
+										? "Calling…"
+										: `Hang up and call ${name} again`}
+								</button>
+							)}
+						</div>
+					)}
+					{redial.isError && (
+						<p className="wrap-anywhere text-red-700">
+							Couldn't call again: {errorText(redial.error)}
+						</p>
 					)}
 					{hangUp.isError && (
 						<p className="text-red-700">
@@ -381,25 +579,6 @@ function CallCard({
 						send(text);
 					}}
 				>
-					{unavailable && (
-						<p className="text-gray-700">{errorText(say.error)}</p>
-					)}
-					{say.error instanceof ApiError && say.error.status === 409 && (
-						<p className="text-gray-700">
-							The call moved on while you were speaking, so your line wasn't
-							sent. It's back in the box.
-						</p>
-					)}
-					{say.error instanceof ApiError && say.error.status === 429 && (
-						<p className="text-amber-800">
-							{errorText(say.error)} Your line is back in the box.
-						</p>
-					)}
-					{say.isError &&
-						!(
-							say.error instanceof ApiError &&
-							[409, 429, 503].includes(say.error.status)
-						) && <p className="text-red-700">{errorText(say.error)}</p>}
 					{hangUp.isError && (
 						<p className="text-red-700">
 							Couldn't hang up: {errorText(hangUp.error)}
@@ -443,23 +622,44 @@ function CallCard({
 	);
 }
 
+/** What a stopped scripted exchange means for the trainee. */
+function stoppedText(
+	kind: ScriptedStop | "other",
+	detail: string,
+	name: string,
+): string {
+	switch (kind) {
+		case "diverged":
+			return `This call already went live, so ${name}'s script can't pick it up. You can hang up, or hang up and ring ${name} for a fresh scripted call.`;
+		case "stale":
+			return "Something else was said on this call just now. Press Next to carry on.";
+		case "closed":
+			return "This call is no longer open.";
+		default:
+			return detail;
+	}
+}
+
 function Line({
 	speaker,
 	text,
 	mine,
+	notCarriedOut,
 }: {
 	speaker: string;
 	text: string;
 	mine: boolean;
+	notCarriedOut?: boolean;
 }) {
 	return (
 		<li className={mine ? "text-right" : ""}>
 			<p className="text-xs uppercase tracking-wide text-gray-500">{speaker}</p>
 			<p
-				className={`inline-block rounded px-3 py-2 text-left ${mine ? "bg-gray-900 text-white" : "bg-gray-100"}`}
+				className={`wrap-anywhere inline-block max-w-full rounded px-3 py-2 text-left ${mine ? "bg-gray-900 text-white" : "bg-gray-100"} ${notCarriedOut ? "text-gray-500 line-through decoration-gray-400" : ""}`}
 			>
 				{text}
 			</p>
+			{notCarriedOut && <p className="text-xs text-amber-800">Not agreed.</p>}
 		</li>
 	);
 }

@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { startRun } from "#/lib/api";
+import { PLAY_COPY } from "#/showcase/hotel";
 import { PlayView } from "./PlayView";
 
 /** The play screen at `/`: the title, then the shift. The Timeline is in the URL so a reload keeps playing. */
@@ -14,9 +15,7 @@ export function PlayScreen({ timeline }: { timeline?: string }) {
 	if (timeline)
 		return (
 			<main className="mx-auto max-w-5xl">
-				{/* Keyed so a new shift starts with a clean screen. */}
 				<PlayView
-					key={timeline}
 					timelineId={timeline}
 					onPlayAgain={() => start.mutate()}
 					playingAgain={start.isPending}
@@ -31,19 +30,15 @@ export function PlayScreen({ timeline }: { timeline?: string }) {
 
 	return (
 		<main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-5 p-8">
-			<h1 className="text-3xl font-semibold">The Linden Hotel</h1>
-			<p className="text-gray-700">
-				A pipe has burst above floor 2, and a VIP wedding party checks in within
-				the hour. You're the trainee manager on duty. People will ring you with
-				problems. Talk to them, and decide.
-			</p>
+			<h1 className="text-3xl font-semibold">{PLAY_COPY.title}</h1>
+			<p className="text-gray-700">{PLAY_COPY.intro}</p>
 			<button
 				type="button"
 				onClick={() => start.mutate()}
 				disabled={start.isPending}
 				className="self-start rounded bg-gray-900 px-5 py-2.5 text-white hover:bg-gray-700 disabled:opacity-50"
 			>
-				{start.isPending ? "Starting…" : "Start your shift"}
+				{start.isPending ? "Starting…" : PLAY_COPY.start}
 			</button>
 			{start.isError && (
 				<p className="text-red-700">Couldn't start: {start.error.message}</p>

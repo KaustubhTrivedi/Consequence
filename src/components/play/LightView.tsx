@@ -6,7 +6,7 @@ import type {
 	TimelineStatus,
 	WaitingCharacter,
 } from "#/lib/api";
-import { type KeyFacts, PARTY_ARRIVES_AT } from "#/showcase/hotel";
+import { type KeyFacts, PARTY_ARRIVES_AT, PLAY_COPY } from "#/showcase/hotel";
 
 export function Clock({ status }: { status: TimelineStatus }) {
 	const left = Math.max(0, PARTY_ARRIVES_AT - status.sim_time);
@@ -19,12 +19,10 @@ export function Clock({ status }: { status: TimelineStatus }) {
 				<span className="text-3xl font-semibold tabular-nums">
 					{status.sim_time}
 				</span>{" "}
-				<span className="text-gray-600">min since the pipe burst</span>
+				<span className="text-gray-600">{PLAY_COPY.clockUnit}</span>
 			</p>
 			<p className="text-gray-700">
-				{left > 0
-					? `The wedding party arrives in ${left} min`
-					: "The wedding party has arrived"}
+				{left > 0 ? PLAY_COPY.partyIn(left) : PLAY_COPY.partyArrived}
 			</p>
 			{status.status === "active" && (
 				<p className="text-gray-500">
@@ -38,10 +36,13 @@ export function Clock({ status }: { status: TimelineStatus }) {
 
 export function Facts({ facts }: { facts: KeyFacts | undefined }) {
 	const items: [string, string][] = [
-		["Budget", facts ? facts.budget.toLocaleString("en-US") : "–"],
-		["Rooms out of service", facts ? String(facts.roomsOut) : "–"],
 		[
-			"Guests stranded in flooded rooms",
+			PLAY_COPY.factLabels.budget,
+			facts ? facts.budget.toLocaleString("en-US") : "–",
+		],
+		[PLAY_COPY.factLabels.roomsOut, facts ? String(facts.roomsOut) : "–"],
+		[
+			PLAY_COPY.factLabels.guestsStranded,
 			facts ? String(facts.guestsStranded) : "–",
 		],
 	];
@@ -52,7 +53,7 @@ export function Facts({ facts }: { facts: KeyFacts | undefined }) {
 		>
 			{items.map(([label, value]) => (
 				<div key={label} className="rounded border bg-white px-3 py-2">
-					<dt className="text-xs text-gray-600">{label}</dt>
+					<dt className="wrap-anywhere text-xs text-gray-600">{label}</dt>
 					<dd className="text-xl font-semibold tabular-nums">{value}</dd>
 				</div>
 			))}
@@ -71,7 +72,7 @@ export function Waiting({ waiting }: { waiting: WaitingCharacter[] }) {
 			) : (
 				<ul className="mt-1 space-y-1">
 					{waiting.map((w) => (
-						<li key={w.uid}>
+						<li key={w.uid} className="wrap-anywhere">
 							<span className="font-medium">{w.name}</span>
 							{w.opening_reason && (
 								<span className="text-gray-600">: {w.opening_reason}</span>
@@ -129,7 +130,9 @@ export function Decisions({ sentences }: { sentences: string[] }) {
 				<ol className="mt-1 list-decimal space-y-1 pl-5">
 					{sentences.map((s, i) => (
 						// biome-ignore lint/suspicious/noArrayIndexKey: append-only list, one entry per Turn
-						<li key={i}>{s}</li>
+						<li key={i} className="wrap-anywhere">
+							{s}
+						</li>
 					))}
 				</ol>
 			)}

@@ -45,6 +45,9 @@ function clearPlayback(player: Playback) {
 	player.url = undefined;
 }
 
+// The reply element now speaking. A new reply, from this call or the next, cuts the one before it off.
+let speaking: HTMLAudioElement | null = null;
+
 // Scribe commits on its own after about 36 s, so a hold is released before then.
 const MAX_HOLD_MS = 30_000;
 
@@ -215,14 +218,18 @@ export function useConversationVoice(conversationId: string, live: boolean) {
 		setPhase("committing");
 	}
 
-	async function playReply(text: string) {
+	/**
+	 * Speak a reply. In live play it needs the microphone enabled (speaking back is part of talking). A scripted
+	 * call has no microphone, so it passes `withoutMicrophone`: the trainee's click on Next allows the sound.
+	 */
+	async function playReply(text: string, withoutMicrophone = false) {
 		const player = playback.current;
 		const element = audio.current;
 		// The stored stand-in for a silent reply ("…") is never spoken.
 		const spoken = text.trim();
 		if (
 			!available ||
-			!capture.current.mic ||
+			(!capture.current.mic && !withoutMicrophone) ||
 			!element ||
 			!spoken ||
 			spoken === "…"
@@ -408,7 +415,9 @@ export function ConversationReplyAudio({
 				className="w-full px-4 pb-2"
 				controls
 				aria-label="Character reply"
-				onPlay={() => {
+				onPlay={(event) => {
+					if (speaking && speaking !== event.currentTarget) speaking.pause();
+					speaking = event.currentTarget;
 					voice.cancelRecording();
 					voice.setPlaying(true);
 				}}

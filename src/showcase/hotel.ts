@@ -220,6 +220,22 @@ export function describeChance(outcome: ChanceOutcome): string {
 /** Simulated minutes after the pipe burst at which the VIP wedding party checks in. The Hotel Scenario's own number. */
 export const PARTY_ARRIVES_AT = 60;
 
+/** The wording of the play screen: the title page, the clock and the key facts. Hotel words stay out of the components. */
+export const PLAY_COPY = {
+	title: "The Linden Hotel",
+	intro:
+		"A pipe has burst above floor 2, and a VIP wedding party checks in within the hour. You're the trainee manager on duty. People will ring you with problems. Talk to them, and decide.",
+	start: "Start your shift",
+	clockUnit: "min since the pipe burst",
+	partyIn: (minutes: number) => `The wedding party arrives in ${minutes} min`,
+	partyArrived: "The wedding party has arrived",
+	factLabels: {
+		budget: "Budget",
+		roomsOut: "Rooms out of service",
+		guestsStranded: "Guests stranded in flooded rooms",
+	},
+} as const;
+
 export interface KeyFacts {
 	budget: number;
 	/** Rooms out of service. */
