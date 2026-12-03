@@ -6,10 +6,12 @@ import type { WorldEdge, WorldNode } from "#/components/graph/WorldGraph";
 import {
 	type ActionRecord,
 	type AppliedChange,
+	type CascadeEvent,
 	type ChanceOutcome,
 	type EntityView,
 	PARTICIPANT,
 	type PropValue,
+	type TurnRecord,
 	type WorldView,
 } from "#/lib/api";
 
@@ -28,12 +30,38 @@ export const HOTEL_BANDS: BandSpec[] = [
 	{ band: "Conversation", row: 9 },
 ];
 
+/**
+ * The bands judge mode draws: the hotel as above, then the causal path below it. Events sit between the
+ * world they changed and the Action that caused them, and the Conversation the Action was agreed in
+ * hangs under the Action.
+ */
+export const JUDGE_BANDS: BandSpec[] = [
+	...HOTEL_BANDS.filter((b) => b.row <= 7),
+	// Fractional rows: the causal path gets more room than the packed rows of the hotel above it.
+	// Events alternate between two rows so neighbouring labels don't run into each other.
+	{ band: "Event", row: 8.5 },
+	{ band: "Event 2", row: 10 },
+	{ band: "Action", row: 11.4 },
+	{ band: "Conversation", row: 12.4 },
+];
+
 const COLORS = {
 	flooded: "#3b82f6",
 	vip: "#f59e0b",
 	characterAction: "#ec4899",
 	participantAction: "#8b5cf6",
 	conversation: "#64748b",
+	event: "#0d9488",
+};
+
+/** Judge mode colours each kind of entity, so a lit node can be told from its neighbours without reading it. */
+const KIND_FILLS: Record<string, string> = {
+	Guest: "#f97316",
+	Room: "#0ea5e9",
+	Staff: "#84cc16",
+	Reservation: "#a16207",
+	Policy: "#be123c",
+	Hotel: "#1e293b",
 };
 
 function bandOf(entity: EntityView): string {
@@ -47,7 +75,10 @@ function fillOf(entity: EntityView): string | undefined {
 	return undefined;
 }
 
-export function toGraph(world: WorldView): {
+export function toGraph(
+	world: WorldView,
+	{ byKind = false }: { byKind?: boolean } = {},
+): {
 	nodes: WorldNode[];
 	edges: WorldEdge[];
 } {
@@ -56,7 +87,8 @@ export function toGraph(world: WorldView): {
 			id: e.id,
 			band: bandOf(e),
 			label: typeof e.props.name === "string" ? e.props.name : e.id,
-			fill: fillOf(e),
+			kind: e.label,
+			fill: fillOf(e) ?? (byKind ? KIND_FILLS[e.label] : undefined),
 		})),
 		edges: world.relationships.map((r) => ({
 			id: r.id,
@@ -84,6 +116,7 @@ export function performedBy(
 			id: action.id,
 			band: "Action",
 			label: describeAction(action, world),
+			kind: "Decision",
 			fill: COLORS.characterAction,
 		},
 		edge: {
@@ -112,6 +145,7 @@ export function decisionOverlay(
 		id: action.id,
 		band: "Action",
 		label: describeAction(action, world),
+		kind: "Decision",
 		fill: COLORS.participantAction,
 	};
 	const nodes = [node];
@@ -121,6 +155,7 @@ export function decisionOverlay(
 			id: conversation.id,
 			band: "Conversation",
 			label: `Call with ${entityName(conversation.character, world) ?? "a Character"}`,
+			kind: "Call",
 			fill: COLORS.conversation,
 		});
 		edges.push({
@@ -140,23 +175,161 @@ export function decisionOverlay(
 	return { nodes, edges };
 }
 
+/** Longest Event label drawn on the canvas; the caption beside it carries the full summary. */
+const EVENT_LABEL_MAX = 30;
+
+function shortSummary(summary: string): string {
+	return summary.length > EVENT_LABEL_MAX
+		? `${summary.slice(0, EVENT_LABEL_MAX - 1).trimEnd()}…`
+		: summary;
+}
+
+/** Entity ids an Event's changes affected (both ends of a link), in order of first appearance. */
+export function affectedEntities(event: CascadeEvent): string[] {
+	const ids: string[] = [];
+	for (const c of event.changes) {
+		const ends = [
+			c.entity,
+			c.kind === "link" ? c.after : c.kind === "unlink" ? c.before : undefined,
+		];
+		for (const id of ends)
+			if (typeof id === "string" && !ids.includes(id)) ids.push(id);
+	}
+	return ids;
+}
+
+/**
+ * The causal path of one Turn as the graph holds it: the decision (with its Character and call, see
+ * decisionOverlay), then each Event of its Cascade as `(:Event)-[:CAUSED_BY]->(its cause)` and
+ * `(:Event)-[:AFFECTED]->(each entity it changed)`. Drawn for the selected Turn only. Events are labelled by
+ * their summary, shortened; effects on entities not in this graph are left out.
+ */
+export function causalOverlay(
+	turn: Pick<TurnRecord, "action" | "cascade">,
+	conversation: { id: string; character: string } | null,
+	world: WorldView,
+): { nodes: WorldNode[]; edges: WorldEdge[] } {
+	const { nodes, edges } = decisionOverlay(turn.action, conversation, world);
+	const known = new Set(world.entities.map((e) => e.id));
+	const eventIds = new Set(turn.cascade.map((e) => e.id));
+	for (const [i, event] of turn.cascade.entries()) {
+		nodes.push({
+			id: event.id,
+			band: i % 2 === 0 ? "Event" : "Event 2",
+			label: shortSummary(event.summary),
+			kind: "Event",
+			fill: COLORS.event,
+		});
+		// A cause is the decision itself or an earlier Event of this Turn.
+		if (event.cause === turn.action.id || eventIds.has(event.cause))
+			edges.push({
+				id: `${event.id}:CAUSED_BY`,
+				source: event.id,
+				target: event.cause,
+				label: "CAUSED_BY",
+			});
+		for (const uid of affectedEntities(event))
+			if (known.has(uid))
+				edges.push({
+					id: `${event.id}:AFFECTED:${uid}`,
+					source: event.id,
+					target: uid,
+					label: "AFFECTED",
+				});
+	}
+	return { nodes, edges };
+}
+
+/**
+ * Link changes of a Turn whose relationship the Timeline's world no longer holds (a later Turn removed
+ * it), so the caption can say the canvas shows the hotel as it is now.
+ */
+export function goneLinks(
+	cascade: CascadeEvent[],
+	world: WorldView,
+): AppliedChange[] {
+	const now = new Set(
+		world.relationships.map((r) => `${r.type}|${r.source}|${r.target}`),
+	);
+	return cascade
+		.flatMap((e) => e.changes)
+		.filter(
+			(c) =>
+				c.kind === "link" && !now.has(`${c.property}|${c.entity}|${c.after}`),
+		);
+}
+
+/** How deep an Event sits in its Turn's causal chain: 0 when the decision itself caused it. */
+export function causalDepth(
+	event: CascadeEvent,
+	cascade: CascadeEvent[],
+): number {
+	const byId = new Map(cascade.map((e) => [e.id, e]));
+	let depth = 0;
+	for (
+		let cause = byId.get(event.cause);
+		cause && depth < cascade.length;
+		cause = byId.get(cause.cause)
+	)
+		depth += 1;
+	return depth;
+}
+
+/**
+ * The first effect worth saying out loud: the first Event that isn't the clock moving on, or the first
+ * Event when that is all there is.
+ */
+export function firstMaterialEffect(
+	cascade: CascadeEvent[],
+): CascadeEvent | undefined {
+	return cascade.find((e) => e.type !== "clock_advanced") ?? cascade[0];
+}
+
 /** "You" for the Participant, otherwise the Character's entity name. */
 export function actorName(actor: string, world: WorldView): string {
 	if (actor === PARTICIPANT) return "You";
 	return entityName(actor, world) ?? actor;
 }
 
+/** Every kind of node judge mode can draw, with its colour. */
+export const JUDGE_LEGEND = [
+	{ label: "Guest", color: KIND_FILLS.Guest },
+	{ label: "Room", color: KIND_FILLS.Room },
+	{ label: "Staff", color: KIND_FILLS.Staff },
+	{ label: "Reservation", color: KIND_FILLS.Reservation },
+	{ label: "Policy", color: KIND_FILLS.Policy },
+	{ label: "Hotel", color: KIND_FILLS.Hotel },
+	{ label: "Flooded room", color: COLORS.flooded },
+	{ label: "VIP wedding party", color: COLORS.vip },
+	{ label: "Your decision (Action)", color: COLORS.participantAction },
+	{ label: "Character's decision (Action)", color: COLORS.characterAction },
+	{ label: "Consequence (Event)", color: COLORS.event },
+	{ label: "Call (Conversation)", color: COLORS.conversation },
+];
+
+/** What judge mode says, in the showcase's words. The engine's own terms stay in the components. */
+export const JUDGE_COPY = {
+	hotelName: "The Linden Hotel",
+	title: "The Linden Hotel · judge mode",
+	intro:
+		"The shift on the left, the graph that runs it on the right. Every decision lights up its Cascade as a path through the hotel's graph: the decision, the consequences it caused, and the people and rooms they changed.",
+	start: "Start a shift",
+	scenarioPane: "The shift",
+	graphPane: "The hotel graph",
+	empty:
+		"No decision yet. When one is made on the left, its consequences light up here.",
+	loadingWorld: "Loading the hotel graph…",
+	legendNote:
+		"Lit (green) nodes name their kind and, with their edges, are the selected decision's causal path; everything else is dimmed.",
+	staleWorld:
+		"The graph shows the hotel as it is now, so this link no longer appears:",
+	callWith: "agreed in a call with",
+};
+
 export const HOTEL_LEGEND = [
 	{ label: "Flooded room", color: COLORS.flooded },
 	{ label: "VIP wedding party", color: COLORS.vip },
 	{ label: "Character's action", color: COLORS.characterAction },
-];
-
-/** The extra node kinds judge mode draws for the latest decision. */
-export const JUDGE_LEGEND = [
-	{ label: "Your decision (Action)", color: COLORS.participantAction },
-	{ label: "Character's decision", color: COLORS.characterAction },
-	{ label: "Call (Conversation)", color: COLORS.conversation },
 ];
 
 /** The name of the entity with this id, or undefined when the value is not an entity id. */

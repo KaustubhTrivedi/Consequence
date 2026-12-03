@@ -77,8 +77,21 @@ def read_history(tx: Transaction, timeline_id: str) -> History:
             )
             for row in turn_rows
         )
+    # Relationship ids differ between a Branch's copies and its parent's, so each Turn is lit through this
+    # Timeline's own relationships.
+    current = {
+        (r["type"], r["s"], r["d"]): r["id"]
+        for r in tx.execute(
+            "MATCH (s:Entity {timeline_id: $t})-[r]->(d:Entity {timeline_id: $t}) "
+            "RETURN elementId(r) AS id, s.uid AS s, type(r) AS type, d.uid AS d ORDER BY s, type, d, id",
+            {"t": timeline_id},
+        )
+    }
     turns = [
-        TurnRecord(t.number, t.sim_time, t.action, t.cascade, rejected_after_turn.pop(t.number - 1, []))
+        TurnRecord(
+            t.number, t.sim_time, t.action, t.cascade, rejected_after_turn.pop(t.number - 1, []),
+            highlight(t.cascade, current),
+        )
         for t in turns
     ]
     trailing = [r for _, group in sorted(rejected_after_turn.items()) for r in group]

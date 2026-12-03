@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef } from "react";
 import {
 	GraphCanvas,
 	type GraphCanvasRef,
+	type GraphEdge,
 	type GraphNode,
 	type InternalGraphPosition,
 	lightTheme,
@@ -14,6 +15,8 @@ import { type BandSpec, computeLayout, type LayoutNode } from "./layout";
 export interface WorldNode extends LayoutNode {
 	label: string;
 	fill?: string;
+	/** What kind of thing this is ("Guest", "Event"…), for views that label lit nodes by kind. */
+	kind?: string;
 }
 
 /** Structurally a reagraph GraphEdge, so it is passed through as is. */
@@ -37,6 +40,13 @@ export interface WorldGraphProps {
 	focus?: string[];
 	/** Distance between the rows of the layout. Smaller packs the graph into a short pane. */
 	rowGap?: number;
+	/** Distance between the columns of a row. Smaller makes the labels larger once the graph is fitted to the pane. */
+	columnGap?: number;
+	/**
+	 * Hide the labels of everything off the highlighted path while a path is highlighted, so the path
+	 * reads on its own. Omitted: every label stays.
+	 */
+	dimUnlit?: boolean;
 	onNodeClick?: (id: string) => void;
 }
 
@@ -47,6 +57,8 @@ export default function WorldGraph({
 	highlighted,
 	focus,
 	rowGap,
+	columnGap,
+	dimUnlit,
 	onNodeClick,
 }: WorldGraphProps) {
 	const graphRef = useRef<GraphCanvasRef>(null);
@@ -67,13 +79,28 @@ export default function WorldGraph({
 	}, [focusKey, nodeIds]);
 
 	const positions = useMemo(
-		() => computeLayout(nodes, bands, rowGap),
-		[nodes, bands, rowGap],
+		() => computeLayout(nodes, bands, rowGap, columnGap),
+		[nodes, bands, rowGap, columnGap],
 	);
 
+	const hideUnlit = dimUnlit === true && highlighted.length > 0;
+	const lit = useMemo(() => new Set(highlighted), [highlighted]);
 	const graphNodes: GraphNode[] = useMemo(
-		() => nodes.map((n) => ({ id: n.id, label: n.label, fill: n.fill })),
-		[nodes],
+		() =>
+			nodes.map((n) => ({
+				id: n.id,
+				// reagraph decides label visibility itself, so an unlit label is blanked instead.
+				label: hideUnlit && !lit.has(n.id) ? "" : n.label,
+				fill: n.fill,
+			})),
+		[nodes, hideUnlit, lit],
+	);
+	const graphEdges: GraphEdge[] = useMemo(
+		() =>
+			hideUnlit
+				? edges.map((e) => (lit.has(e.id) ? e : { ...e, label: "" }))
+				: edges,
+		[edges, hideUnlit, lit],
 	);
 	const layoutOverrides = useMemo(
 		() => ({
@@ -91,7 +118,7 @@ export default function WorldGraph({
 		<GraphCanvas
 			ref={graphRef}
 			nodes={graphNodes}
-			edges={edges}
+			edges={graphEdges}
 			layoutType="custom"
 			layoutOverrides={layoutOverrides}
 			theme={lightTheme}

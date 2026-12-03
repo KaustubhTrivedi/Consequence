@@ -228,6 +228,8 @@ export interface TurnRecord {
 	cascade: CascadeEvent[];
 	/** Rejected Actions attempted after the previous Turn and before this one. */
 	rejected_before: RejectedRecord[];
+	/** Entity and relationship ids on this Turn's Cascade, in causal order, as this Timeline's world has them. */
+	highlight: string[];
 }
 
 export interface History {
