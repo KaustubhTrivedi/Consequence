@@ -25,7 +25,12 @@ from consequence.scenario import (
     World,
     WorldReader,
 )
-from consequence.scenarios.hotel_script import LEAD_SCRIPT
+from consequence.scenarios.hotel_script import (
+    HOUSEKEEPER_SCRIPT,
+    LEAD_SCRIPT,
+    LEES_SCRIPT,
+    TECHNICIAN_SCRIPT,
+)
 
 if TYPE_CHECKING:
     from consequence.results import History
@@ -995,7 +1000,33 @@ def suggest(world: WorldReader) -> list[SuggestedAction]:
     return suggestions
 
 
+TECHNICIAN = "staff-maintenance"
+LEES = "guest-lee"
+HOUSEKEEPER = "staff-housekeeper"
 LEAD = "guest-vip-lead"
+
+# Personas say who each Character is, never who placed the call (the Conversation's opened_by says that).
+# A concession scope names Action types only. Which staff member or policy a Character may agree to is held by
+# the persona and briefing below, and by the scripts (tested), not by validation.
+TECHNICIAN_PERSONA = (
+    "You are the maintenance technician at The Linden Hotel, on the phone with the hotel's trainee duty manager "
+    "about the pipe that burst above floor 2. You are practical, calm and blunt about what a repair takes. You "
+    "explain the contractor options and their cost, and you can agree to call a contractor, or to help with the "
+    "repair yourself once a contractor is on site. You only commit to work you do yourself: you never assign other "
+    "staff, and you leave guests to the duty manager."
+)
+LEES_PERSONA = (
+    "You speak for the Lee family, guests at The Linden Hotel, on the phone with the hotel's trainee duty manager. "
+    "Your room on floor 2 has flooded with your children's things in it. You are upset and tired, but fair. You "
+    "want a dry room now and something to make up for the evening. You would like your money back, but you know "
+    "the hotel has a no-refunds policy unless it is waived. You speak only for your own family."
+)
+HOUSEKEEPER_PERSONA = (
+    "You are the housekeeper at The Linden Hotel, on the phone with the hotel's trainee duty manager. You are "
+    "warm and hard-working, but firm about your hours. You agree to prepare a room or look after a guest yourself, "
+    "and you speak only for your own work, never for other staff. If a job would take you past the overtime cap "
+    "while it stands, you push back and won't take it on unless the duty manager lifts the overtime cap."
+)
 LEAD_PERSONA = (
     "You lead a wedding party of three VIP guests due to check in at The Linden Hotel within the hour, "
     "and you are on the phone with The Linden Hotel about a problem with your rooms. You are stressed but reasonable. "
@@ -1008,6 +1039,172 @@ def _room_state(room: dict) -> str:
     if room["flooded"]:
         return "flooded and out of service"
     return "ready" if room["in_service"] else "out of service"
+
+
+def _room_line(world: WorldReader, uid: str) -> str:
+    room = world.entity(uid)
+    return f"{room['name']} [id {uid}]"  # type: ignore[index]
+
+
+def _arrival(world: WorldReader, whose: str) -> str:
+    minutes_left = VIP_ARRIVAL_MINUTES - world.sim_time
+    return f"{whose} arrives in {minutes_left} minutes." if minutes_left > 0 else f"{whose} has arrived."
+
+
+def _flooded_rooms(world: WorldReader) -> list[str]:
+    return [uid for uid, room in world.entities("Room").items() if room["flooded"]]
+
+
+def _hours_line(world: WorldReader, staff: str) -> str:
+    """The staff member's day so far, and whether one more job keeps them within the overtime cap."""
+    hours = world.entity(staff)["hours_worked"]  # type: ignore[index]
+    cap = world.entity("policy-overtime")
+    line = f"You have worked {hours} hours today. Each job adds {HOURS_PER_ASSIGNMENT} hours."
+    if not cap or not cap["active"]:
+        return f"{line} The overtime cap [id policy-overtime] is lifted for today."
+    after = hours + HOURS_PER_ASSIGNMENT
+    over = _overtime_hours_between(world, hours, after)
+    verdict = f": {over} hours over your cap" if over else ", within your cap"
+    return (
+        f"{line} The hotel has an overtime cap of {cap['max_hours']} hours [id policy-overtime]: one more job "
+        f"takes you to {after} hours{verdict}."
+    )
+
+
+def technician_briefing(world: WorldReader) -> str:
+    """What the maintenance technician knows: the flooded rooms, how the repair stands, the contractors and what
+    they cost, his own hours and how he can help. Never the guests, reservations or the hotel's budget."""
+    hotel = world.entity("hotel")
+    assert hotel is not None
+    flooded = ", ".join(_room_line(world, r) for r in _flooded_rooms(world))
+    lines = [
+        f"The pipe above floor {FLOODED_FLOOR} has burst. Flooded and out of service: {flooded}."
+        if flooded
+        else f"Floor {FLOODED_FLOOR} is dry again."
+    ]
+    if hotel["repaired"]:
+        lines.append("The repair is finished.")
+    elif hotel["contractor_called"]:
+        lines.append(f"A contractor is on the job: {hotel['repair_minutes_needed']} minutes of work left.")
+    else:
+        lines.append("No contractor has been called yet. The duty manager can call one:")
+        lines += [
+            f"- a {urgency} contractor costs {CONTRACTOR_COST[urgency]} and needs "
+            f"{CONTRACTOR_REPAIR_MINUTES[urgency]} minutes"
+            for urgency in ("standard", "emergency")
+        ]
+    lines += [
+        (
+            f"You are the maintenance technician [id {TECHNICIAN}]. Once a contractor is on site you can assist the "
+            f"repair (task assist_repair, target hotel), which takes {REPAIR_ASSIST_MINUTES} minutes off it."
+        ),
+        _hours_line(world, TECHNICIAN),
+        _arrival(world, "The VIP wedding party"),
+    ]
+    return "\n".join(lines)
+
+
+def technician_rings(world: WorldReader) -> str | None:
+    """The technician phones as soon as the Run starts: the pipe has burst and nobody has called a contractor."""
+    flooded = _flooded_rooms(world)
+    if not flooded or world.entity("hotel")["contractor_called"]:  # type: ignore[index]
+        return None
+    names = [_name(world, r) for r in flooded]
+    listed = ", ".join(names[:-1]) + f" and {names[-1]}" if len(names) > 1 else names[0]
+    return f"A pipe has burst on floor {FLOODED_FLOOR}: {listed} {'are' if len(names) > 1 else 'is'} flooded"
+
+
+def _repair_open(world: WorldReader) -> list[str]:
+    hotel = world.entity("hotel")
+    assert hotel is not None
+    if hotel["repaired"]:
+        return []
+    if not hotel["contractor_called"]:
+        return ["- No contractor has been called."]
+    return [f"- The repair needs {hotel['repair_minutes_needed']} more minutes."]
+
+
+def technician_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
+    """After a call with the technician: what the Participant agreed, and how far the repair still has to go."""
+    return _recap(world, agreed, _repair_open(world))
+
+
+def _lees_rooms(world: WorldReader) -> list[str]:
+    return world.related(LEES, "STAYS_IN")
+
+
+def lees_briefing(world: WorldReader) -> str:
+    """What the Lee family know: their room and its state, what the hotel has given them, who is looking after
+    them, and the no-refunds policy. Never other guests, the budget, staff hours or the repair."""
+    lees = world.entity(LEES)
+    assert lees is not None
+    rooms = world.entities("Room")
+    lines = [f"You are the {lees['name']} [id {LEES}]."]
+    for uid in _lees_rooms(world):
+        state = "flooded: you are stranded in it" if rooms[uid]["flooded"] else "dry"
+        lines.append(f"You are staying in {_room_line(world, uid)} on floor {rooms[uid]['floor']}, which is {state}.")
+    lines.append("A room's id follows its number: Room 303 is room-303.")
+    # Compensation given while they are stranded is banked as credit until they move (see the Rules above).
+    credit = lees["relocation_credit"]
+    offered = []
+    if credit:
+        offered.append(f"Compensation worth {credit * COMPENSATION_PER_SATISFACTION_POINT} while you wait to be moved.")
+    offered +=[f"{_name(world, s)} is looking after you." for s in world.related(LEES, "ASSIGNED_TO", incoming=True)]
+    if offered:
+        lines += ["What the hotel has offered you:", *(f"- {o}" for o in offered)]
+    else:
+        lines.append("Nothing has been offered to you yet.")
+    policy = world.entity("policy-no-refunds")
+    if policy:
+        stands = "stands: no money back" if policy["active"] else "has been waived for today"
+        lines.append(f"The hotel's {policy['name']} [id policy-no-refunds] policy {stands}.")
+    return "\n".join(lines)
+
+
+def _lees_stranded_in(world: WorldReader) -> list[str]:
+    rooms = world.entities("Room")
+    return [rooms[r]["name"] for r in _lees_rooms(world) if rooms[r]["flooded"]]
+
+
+def lees_ring(world: WorldReader) -> str | None:
+    """The Lees phone to complain while they are still in a flooded room. The technician rings first at Turn 0
+    and takes priority, so their complaint comes once his call has ended."""
+    stranded = _lees_stranded_in(world)
+    if not stranded:
+        return None
+    return f"The {_name(world, LEES)} are still in flooded {stranded[0]}"
+
+
+def lees_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
+    """After a call with the Lees: what the Participant agreed, and whether they are still stranded."""
+    open_lines = [f"- The {_name(world, LEES)} are still in flooded {room}." for room in _lees_stranded_in(world)]
+    return _recap(world, agreed, open_lines)
+
+
+def housekeeper_briefing(world: WorldReader) -> str:
+    """What the housekeeper knows: her hours against the overtime cap, the rooms and which can be prepared, and
+    the guests she might look after. Never the budget, contractors, reservations or how guests feel."""
+    rooms = world.entities("Room")
+    lines = [f"You are the housekeeper [id {HOUSEKEEPER}].", _hours_line(world, HOUSEKEEPER)]
+    if world.entity(HOUSEKEEPER)["fatigue"]:  # type: ignore[index]
+        lines.append("You are tired from the overtime.")
+    lines.append("Rooms (prepare_room only for a room in service):")
+    for uid, room in rooms.items():
+        guests = [_name(world, g) for g in world.related(uid, "STAYS_IN", incoming=True)]
+        notes = [
+            _room_state(room),
+            *(["prepared"] if room.get("prepared") else []),
+            *([f"occupied by {', '.join(guests)}"] if guests else []),
+            *(["booked for the wedding party"] if world.related(uid, "RESERVED", incoming=True) else []),
+        ]
+        lines.append(f"- {_room_line(world, uid)} ({', '.join(notes)})")
+    lines.append("Guests staying (guest_services to look after one):")
+    lines += [
+        f"- {g['name']} [id {uid}] in {', '.join(rooms[r]['name'] for r in world.related(uid, 'STAYS_IN'))}"
+        for uid, g in world.entities("Guest").items()
+        if world.related(uid, "STAYS_IN")
+    ]
+    return "\n".join(lines)
 
 
 def lead_briefing(world: WorldReader) -> str:
@@ -1068,23 +1265,19 @@ def lead_rings(world: WorldReader) -> str | None:
     return "The wedding party's reserved rooms are out of service: " + ", ".join(out)
 
 
-def lead_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
-    """After a call with the lead: the room changes it accepted, what the Participant conceded, and which of the
-    party's reservations still point at a room that is out of service. Refused agreements are not listed."""
+def _recap(world: WorldReader, agreed: list[AgreedAction], open_lines: list[str]) -> str:
+    """A call's recap: the accepted agreements (a room change by its summary, a concession as "You agreed"), then
+    what is still open. Refused agreements are not listed."""
     agreed_lines = []
     for action in agreed:
         if action.status != "accepted":
             continue
         if action.type == "accept_room_change":
-            reservation = world.entity(action.params["reservation"])["name"]
-            room = world.entity(action.params["room"])["name"]
+            reservation = world.entity(action.params["reservation"])["name"]  # type: ignore[index]
+            room = world.entity(action.params["room"])["name"]  # type: ignore[index]
             agreed_lines.append(f"- {reservation} moved to {room}.")
         elif action.actor == PARTICIPANT:
             agreed_lines.append(f"- You agreed: {action.summary or action.type}.")
-    open_lines = [
-        f"- {reservation['name']} is still booked into {room['name']} ({_room_state(room)})."
-        for reservation, room in _party_rooms_out_of_service(world)
-    ]
     return "\n".join(
         [
             "Agreed:" if agreed_lines else "Nothing was agreed.",
@@ -1093,6 +1286,16 @@ def lead_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
             *open_lines,
         ]
     )
+
+
+def lead_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
+    """After a call with the lead: the room changes it accepted, what the Participant conceded, and which of the
+    party's reservations still point at a room that is out of service. Refused agreements are not listed."""
+    open_lines = [
+        f"- {reservation['name']} is still booked into {room['name']} ({_room_state(room)})."
+        for reservation, room in _party_rooms_out_of_service(world)
+    ]
+    return _recap(world, agreed, open_lines)
 
 
 HOTEL = Scenario(
@@ -1175,7 +1378,37 @@ HOTEL = Scenario(
         Objective("Staff wellbeing", STAFF_WELLBEING_POINTS, staff_wellbeing),
         Objective("Reputation", REPUTATION_POINTS, reputation),
     ),
+    # In priority order: when several triggers are ready, the first rings and the others wait.
     characters=(
+        Character(
+            TECHNICIAN,
+            "Maintenance technician",
+            persona=TECHNICIAN_PERSONA,
+            briefing=technician_briefing,
+            opening_trigger=technician_rings,
+            recap=technician_recap,
+            script=TECHNICIAN_SCRIPT,
+            participant_action_types=("call_contractor", "assign_staff"),
+        ),
+        Character(
+            LEES,
+            "Lee family",
+            persona=LEES_PERSONA,
+            briefing=lees_briefing,
+            opening_trigger=lees_ring,
+            recap=lees_recap,
+            script=LEES_SCRIPT,
+            participant_action_types=("relocate_guest", "compensate_guest", "override_policy"),
+        ),
+        # The housekeeper never rings: the trainee reaches her. Her recap is the engine's default.
+        Character(
+            HOUSEKEEPER,
+            "Housekeeper",
+            persona=HOUSEKEEPER_PERSONA,
+            briefing=housekeeper_briefing,
+            script=HOUSEKEEPER_SCRIPT,
+            participant_action_types=("assign_staff", "override_policy"),
+        ),
         Character(
             LEAD,
             "Wedding party lead",
@@ -1185,6 +1418,7 @@ HOTEL = Scenario(
             opening_trigger=lead_rings,
             recap=lead_recap,
             script=LEAD_SCRIPT,
+            participant_action_types=("compensate_guest",),
         ),
     ),
 )

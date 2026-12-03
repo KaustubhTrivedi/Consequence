@@ -18,9 +18,16 @@ def store(tmp_path):
     s.close()
 
 
+def quiet(engine, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := engine.current_conversation(timeline)) is not None and call.status == "ringing":
+        engine.decline_conversation(call.id)
+    return timeline
+
+
 def started(store, world=build_world):
     engine = Engine(store, replace(HOTEL, build_world=world))
-    return engine, engine.start_run(seed=1).timeline_id
+    return engine, quiet(engine, engine.start_run(seed=1).timeline_id)
 
 
 def move_lees(engine, timeline):

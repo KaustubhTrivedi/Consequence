@@ -31,6 +31,9 @@ class ScriptedStep:
     participant: str
     reply: str
     proposal: ScriptedProposal | None
+    # Who performs the agreement: the call's Character for its own Action type, the Participant for a
+    # concession (a Participant Action type). None when the exchange reaches no agreement.
+    actor: str | None
     # How many exchanges of the script are left after this one.
     remaining: int
     # The Transcript's length once this exchange joined it: orders the offers of concurrent exchanges.
@@ -46,7 +49,8 @@ def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
     conversation = engine.conversation(conversation_id)
     if conversation.status != "open":
         raise ConversationClosed(f"conversation {conversation_id} is {conversation.status}")
-    script = conversations.character(engine.scenario, conversation.character).script
+    spec = conversations.character(engine.scenario, conversation.character)
+    script = spec.script
     if not script:
         raise NoScript(f"{conversation.character} has no scripted call")
     played = conversations.exchanges(conversation)
@@ -70,6 +74,11 @@ def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
         [TranscriptLine(PARTICIPANT, step.participant), TranscriptLine(conversation.character, step.character)],
         after=len(conversation.transcript),
     )
+    actor = None
+    if step.proposal is not None:
+        # Registration checked that a type the Character may not perform is an in-scope concession.
+        actor = conversation.character if step.proposal.type in spec.action_types else PARTICIPANT
     return ScriptedStep(
-        step.participant, step.character, step.proposal, len(script) - played - 1, len(conversation.transcript) + 2
+        step.participant, step.character, step.proposal, actor, len(script) - played - 1,
+        len(conversation.transcript) + 2,
     )

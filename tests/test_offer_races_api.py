@@ -28,6 +28,12 @@ SCRIPTED = Offer("accept_room_change", {"reservation": "res-202", "room": "room-
 LIVE = Offer("accept_room_change", {"reservation": "res-202", "room": "room-303"}, LEAD)
 MEAL = Offer("compensate_guest", {"guest": LEAD, "kind": "meal", "amount": 200}, "participant")
 
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
+
 
 def proposing(text, offer):
     return ChatReply(text, ToolCall(offer.type, {**offer.params, "paraphrase": "Agreed."}))
@@ -110,7 +116,7 @@ def background():
 
 def answered(client):
     """A Run one Turn in, with the lead's call answered and its Transcript empty."""
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     client.post(
         f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
     )

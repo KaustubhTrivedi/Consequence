@@ -14,6 +14,12 @@ LEAD = "guest-vip-lead"
 REPLY = "Floor 3 works for us."
 AUDIO = b"fake mp3 bytes"
 
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
+
 
 class FakeSpeech:
     available = True
@@ -43,7 +49,7 @@ def client(tmp_path):
 
 
 def open_call(client):
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     response = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD})
     assert response.status_code == 201
     return response.json()["id"]

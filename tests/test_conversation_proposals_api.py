@@ -12,6 +12,12 @@ from consequence.llm import ChatReply, ToolCall
 LEAD = "guest-vip-lead"
 ROOM_CHANGE = {"reservation": "res-202", "room": "room-303"}
 
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
+
 
 class ScriptedChat:
     """Replies from a script, one per exchange (then plain text), and records every request."""
@@ -29,7 +35,7 @@ class ScriptedChat:
 
 
 def call(client):
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     conversation = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()
     return timeline, conversation["id"]
 
@@ -66,12 +72,8 @@ def test_the_character_is_offered_its_own_and_the_participants_action_types_and_
         say(client, conversation)
 
     system, _, tools = provider.calls[0]
-    names = [t.name for t in tools]
-    assert names[0] == "accept_room_change"
-    assert set(names[1:-1]) == {
-        "relocate_guest", "compensate_guest", "assign_staff", "call_contractor", "override_policy",
-    }
-    assert names[-1] == "end_conversation"
+    # The lead's concession scope is compensation only.
+    assert [t.name for t in tools] == ["accept_room_change", "compensate_guest", "end_conversation"]
     by_name = {t.name: t for t in tools}
     # Tool schemas come from the Action types' params, with a paraphrase, as for the Translator.
     accept = by_name["accept_room_change"].input_schema
@@ -324,7 +326,7 @@ def test_the_character_is_told_who_placed_the_call(tmp_path):
         client.post(f"/conversations/{conversation}/close")
 
         # The lead rings after Turn 1 because the party's rooms are flooded.
-        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
         client.post(f"/timelines/{timeline}/actions",
                     json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}})
         ringing = client.get(f"/timelines/{timeline}/conversation").json()
