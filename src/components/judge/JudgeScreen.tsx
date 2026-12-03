@@ -4,8 +4,10 @@
 import { useMutation } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
+import { readSavedSentences } from "#/components/play/decisionSentences";
 import { PlayView } from "#/components/play/PlayView";
 import { startRun } from "#/lib/api";
+import { JUDGE_COPY } from "#/showcase/hotel";
 import { JudgeGraph } from "./JudgeGraph";
 
 export function JudgeScreen({ timeline }: { timeline?: string }) {
@@ -18,20 +20,15 @@ export function JudgeScreen({ timeline }: { timeline?: string }) {
 	if (!timeline)
 		return (
 			<main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-5 p-8">
-				<h1 className="text-3xl font-semibold">
-					The Linden Hotel · judge mode
-				</h1>
-				<p className="text-gray-700">
-					The shift on the left, the graph that runs it on the right. Every
-					decision lights up its Cascade as a path through the hotel's graph.
-				</p>
+				<h1 className="text-3xl font-semibold">{JUDGE_COPY.title}</h1>
+				<p className="text-gray-700">{JUDGE_COPY.intro}</p>
 				<button
 					type="button"
 					onClick={() => start.mutate()}
 					disabled={start.isPending}
 					className="self-start rounded bg-gray-900 px-5 py-2.5 text-white hover:bg-gray-700 disabled:opacity-50"
 				>
-					{start.isPending ? "Starting…" : "Start a shift"}
+					{start.isPending ? "Starting…" : JUDGE_COPY.start}
 				</button>
 				{start.isError && (
 					<p className="text-red-700">Couldn't start: {start.error.message}</p>
@@ -62,13 +59,16 @@ function Split({
 	playingAgain: boolean;
 	error: string | null;
 }) {
-	// The decisions' own sentences, so the caption on the right reads as the trainee heard it.
-	const [sentences, setSentences] = useState<Record<string, string>>({});
+	// The decisions' own sentences, so the caption on the right reads as the trainee heard it. Saved ones
+	// come back after a reload, like on the left; new ones arrive as decisions commit.
+	const [sentences, setSentences] = useState<Record<string, string>>(() =>
+		readSavedSentences(timeline),
+	);
 	return (
 		<div className="flex flex-col lg:h-screen">
 			<header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b bg-gray-900 px-4 py-2 text-sm text-white">
 				<span className="font-semibold">Judge mode</span>
-				<span className="text-gray-300">The Linden Hotel</span>
+				<span className="text-gray-300">{JUDGE_COPY.hotelName}</span>
 				<span className="ml-auto flex gap-4 text-gray-300">
 					<Link
 						to="/"
@@ -88,7 +88,7 @@ function Split({
 			</header>
 			<div className="grid min-h-0 flex-1 lg:grid-cols-2">
 				<section
-					aria-label="The Scenario"
+					aria-label={JUDGE_COPY.scenarioPane}
 					className="min-w-0 border-b lg:overflow-y-auto lg:border-r lg:border-b-0"
 				>
 					<PlayView
@@ -105,7 +105,7 @@ function Split({
 						</p>
 					)}
 				</section>
-				<section aria-label="The graph" className="min-h-0 min-w-0">
+				<section aria-label={JUDGE_COPY.graphPane} className="min-h-0 min-w-0">
 					<JudgeGraph timelineId={timeline} sentences={sentences} />
 				</section>
 			</div>

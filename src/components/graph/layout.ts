@@ -26,6 +26,7 @@ export function computeLayout(
 	nodes: LayoutNode[],
 	bands: BandSpec[],
 	rowGap = ROW_GAP,
+	columnGap = COLUMN_GAP,
 ): Map<string, Point> {
 	const rowOf = new Map(bands.map((b) => [b.band, b.row]));
 	const byBand = new Map<string, string[]>();
@@ -42,9 +43,9 @@ export function computeLayout(
 	for (const [band, ids] of byBand) {
 		const row = rowOf.get(band) as number;
 		const sorted = [...ids].sort();
-		const width = (sorted.length - 1) * COLUMN_GAP;
+		const width = (sorted.length - 1) * columnGap;
 		sorted.forEach((id, i) => {
-			positions.set(id, { x: i * COLUMN_GAP - width / 2, y: -row * rowGap });
+			positions.set(id, { x: i * columnGap - width / 2, y: -row * rowGap });
 		});
 	}
 	return positions;

@@ -12,6 +12,7 @@ import {
 } from "#/lib/api";
 import { actorName, describeAction, keyFacts } from "#/showcase/hotel";
 import { CallStage } from "./CallStage";
+import { decisionsStoreKey } from "./decisionSentences";
 import { Clock, Decisions, Facts, Reachable, Waiting } from "./LightView";
 import { ShiftSummary } from "./ShiftSummary";
 import { useCallCard } from "./useCallCard";
@@ -63,7 +64,7 @@ export function PlayView({
 	// reads from the history instead.
 	const [sentences, setSentences] = useState<Record<string, string>>({});
 	// Kept for the tab's session, so a reload doesn't swap them for the dry fallback below.
-	const storeKey = `consequence:decisions:${timelineId}`;
+	const storeKey = decisionsStoreKey(timelineId);
 	useEffect(() => {
 		try {
 			const saved = sessionStorage.getItem(storeKey);

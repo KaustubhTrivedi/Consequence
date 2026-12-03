@@ -232,6 +232,9 @@ class TurnRecord:
     cascade: list[CascadeEvent]
     # Rejected Actions attempted after the previous Turn and before this one.
     rejected_before: list[RejectedRecord]
+    # Entity uids and relationship ids to light for this Turn's Cascade, in causal order. Relationship ids are
+    # this Timeline's own (a Branch's copies for inherited Turns); a link since removed is left out.
+    highlight: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -435,15 +438,27 @@ class Calls:
     reachable: list[CharacterAvailability]
 
 
-def highlight(events: list[CascadeEvent]) -> list[str]:
-    """Entity uids and relationship ids touched by `events`, in causal order, without repeats."""
+def highlight(
+    events: list[CascadeEvent], current_relationships: dict[tuple[str, str, str], str] | None = None
+) -> list[str]:
+    """Entity uids and relationship ids touched by `events`, in causal order, without repeats.
+
+    A link's relationship id is the one recorded with the change, unless `current_relationships` (a
+    Timeline's relationship ids by (type, source, target)) is given: then it is that Timeline's own
+    relationship, and left out when the Timeline no longer has it.
+    """
     ids_seen: list[str] = []
     for event in events:
         for c in event.changes:
             if c.kind == "set":
                 ids = [c.entity]
             elif c.kind == "link":
-                ids = [c.entity, c.relationship_id, c.after]
+                rel = (
+                    c.relationship_id
+                    if current_relationships is None
+                    else current_relationships.get((c.property, c.entity, c.after))
+                )
+                ids = [c.entity, rel, c.after]
             else:
                 ids = [c.entity, c.before]
             ids_seen.extend(i for i in ids if i is not None and i not in ids_seen)
