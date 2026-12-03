@@ -35,8 +35,8 @@ RUN npm ci
 
 # ---------- Web: dev server (docker-compose.yml bind-mounts the source over /app) ----------
 FROM web-deps AS web-dev
-EXPOSE 3100
-CMD ["npx", "vite", "dev", "--host", "0.0.0.0", "--port", "3100", "--strictPort"]
+EXPOSE 3101
+CMD ["npx", "vite", "dev", "--host", "0.0.0.0", "--port", "3101", "--strictPort"]
 
 # ---------- Web: build ----------
 FROM web-deps AS web-build

@@ -1,4 +1,4 @@
-# Development stack with live reload: web on http://localhost:3100, API on http://localhost:3101.
+# Development stack with live reload: web on http://localhost:3101, API on http://localhost:3102.
 #
 #   docker compose up --build
 #
@@ -15,15 +15,15 @@ services:
     build:
       context: .
       target: api
-    command: ["uvicorn", "consequence.api:app", "--factory", "--host", "0.0.0.0", "--port", "3101",
+    command: ["uvicorn", "consequence.api:app", "--factory", "--host", "0.0.0.0", "--port", "3102",
               "--reload", "--reload-dir", "/app/src/consequence"]
     ports:
-      - "3101:3101"
+      - "3102:3102"
     environment:
       # The dev store lives in a named volume. To browse the committed demo Run instead, set
       # CONSEQUENCE_STORE=/app/demo/hotel-crisis.rl (a copy in the image; the repo's file is never touched).
       CONSEQUENCE_STORE: ${CONSEQUENCE_STORE:-/data/working.rl}
-      CONSEQUENCE_FRONTEND_ORIGIN: http://localhost:3100
+      CONSEQUENCE_FRONTEND_ORIGIN: http://localhost:3101
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       CONSEQUENCE_LLM_MODEL: ${CONSEQUENCE_LLM_MODEL:-}
@@ -34,7 +34,7 @@ services:
       - ./src/consequence:/app/src/consequence
       - consequence-dev-data:/data
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3101/capabilities')"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3102/capabilities')"]
       interval: 10s
       timeout: 3s
       retries: 5
@@ -45,10 +45,10 @@ services:
       context: .
       target: web-dev
     ports:
-      - "3100:3100"
+      - "3101:3101"
     environment:
       # Read by the Vite dev server, so changing it needs only a restart, not a rebuild.
-      VITE_API_URL: http://localhost:3101
+      VITE_API_URL: http://localhost:3102
     volumes:
       - .:/app
       # Keep the container's Linux node_modules and build caches instead of the checkout's.
