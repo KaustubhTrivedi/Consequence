@@ -93,6 +93,8 @@ class _Published:
     generation: int
     # Offer id -> the offer, in the order they were made.
     offers: dict[str, Offer]
+    # A follow-up attached to one of these offers (offer id, data): it stands only while that offer does.
+    follow_up: tuple[str, Any] | None = None
 
 
 class ProposalOffers:
@@ -136,6 +138,27 @@ class ProposalOffers:
         with self._lock:
             current = self._published.get(conversation_id)
             return list(current.offers) if current else []
+
+    def attach(self, conversation_id: str, offer_id: str, generation: int, data: Any) -> bool:
+        """Attach `data` to the offer `offer_id`, if it is still offered in the publication made at `generation`.
+
+        Returns whether it was attached. It goes whenever the offer does: used, replaced by a newer publication,
+        or retired with the call or its Timeline. Callers order it after closes as for a publication
+        (`Engine.while_open`)."""
+        with self._lock:
+            current = self._published.get(conversation_id)
+            if current is None or current.generation != generation or offer_id not in current.offers:
+                return False
+            current.follow_up = (offer_id, data)
+            return True
+
+    def attached(self, conversation_id: str) -> Any:
+        """What is attached to a still-offered offer in the Conversation, or None."""
+        with self._lock:
+            current = self._published.get(conversation_id)
+            if current is None or current.follow_up is None or current.follow_up[0] not in current.offers:
+                return None
+            return current.follow_up[1]
 
     def retire(self, conversation_id: str) -> None:
         """The call is over: forget its offers, and refuse any publication that lands late."""

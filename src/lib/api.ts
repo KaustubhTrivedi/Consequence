@@ -472,7 +472,7 @@ export interface ConversationProposal {
 /** How an agreement in a reply is committed: confirmed by the Participant ("confirm", the developer view), or judged from their words and submitted by the server ("implicit", voice play). */
 export type CommitMode = "confirm" | "implicit";
 
-/** The commitment judge's verdict on the Proposal a reply offered (implicit mode). "unjudged": the judge was unavailable. */
+/** The commitment judge's verdict on the Proposal a reply offered (implicit mode). "unjudged": the judge was unavailable or its verdict malformed. */
 export interface Commitment {
 	verdict: "committed" | "unsure" | "not_committed" | "unjudged";
 	reason: string;
@@ -484,6 +484,8 @@ export interface Commitment {
 	result: ActionResult | null;
 	/** The committed decision as one plain sentence for the light view. */
 	sentence: string | null;
+	/** What the Character says next, made by the server and saved to the Transcript: the outcome, the refusal, or a read-back to confirm. Speak it after `reply`. Null when there is nothing to say. */
+	line: string | null;
 }
 
 export interface SayResult {
