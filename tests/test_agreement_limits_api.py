@@ -155,3 +155,20 @@ def test_a_scripted_callback_after_the_lees_were_moved_is_not_played(tmp_path):
         assert response.status_code == 409
         assert "The Lee family are no longer in a flooded room" in response.json()["detail"]
         assert transcript(client, conversation) == []
+
+
+def test_scripted_next_is_409_and_plays_nothing_once_no_refunds_is_waived_between_the_lees_exchanges(tmp_path):
+    with TestClient(create_app(tmp_path / "l.rl", provider=NoLLM())) as client:
+        timeline, conversation = answered(client, LEES)
+        assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 200
+        waived = client.post(
+            f"/timelines/{timeline}/actions", json={"type": "override_policy", "params": {"policy": "policy-no-refunds"}}
+        )
+        assert waived.json()["status"] == "accepted"
+        before = transcript(client, conversation)
+
+        response = client.post(f"/conversations/{conversation}/scripted/next")
+
+        assert response.status_code == 409
+        assert "no-refunds policy has been waived" in response.json()["detail"]
+        assert transcript(client, conversation) == before
