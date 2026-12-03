@@ -20,7 +20,7 @@ from consequence.engine import (
     HUNG_UP,
     Accepted,
     BranchCreated,
-    CharacterRef,
+    Calls,
     Comparison,
     ConversationChanged,
     ConversationClosed,
@@ -44,7 +44,6 @@ from consequence.engine import (
     UnknownEvent,
     UnknownRun,
     UnknownTimeline,
-    WaitingCharacter,
     WorldView,
 )
 from consequence.graph_store import GraphStore
@@ -425,21 +424,13 @@ def create_app(
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
-    @app.get("/timelines/{timeline_id}/waiting")
-    def waiting_characters(timeline_id: str, request: Request) -> list[WaitingCharacter]:
-        """Characters whose opening trigger is ready but who can't ring yet because a call is going, in the
-        Scenario's priority order, each with its opening reason. The next rings when the call ends."""
+    @app.get("/timelines/{timeline_id}/calls")
+    def calls(timeline_id: str, request: Request) -> Calls:
+        """The light view's calls in one read: `current` (the open or ringing call, or null), `waiting` (the
+        Characters whose trigger is ready but who can't ring yet, in priority order) and `reachable` (every
+        Character, with `available` false while a call is going or once the Timeline has ended)."""
         try:
-            return engine(request).waiting(timeline_id)
-        except UnknownTimeline as err:
-            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
-
-    @app.get("/timelines/{timeline_id}/reachable")
-    def reachable_characters(timeline_id: str, request: Request) -> list[CharacterRef]:
-        """Characters the Participant may call now: all while no call is open or ringing; none during one, or
-        once the Timeline has ended."""
-        try:
-            return engine(request).reachable(timeline_id)
+            return engine(request).calls(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
@@ -469,13 +460,14 @@ def create_app(
     def decline_conversation(conversation_id: str, request: Request) -> ConversationView:
         """The Participant refuses a ringing call. The declined call stays recorded. 409 as for answering."""
         try:
-            declined = engine(request).decline_conversation(conversation_id)
+            return engine(request).decline_conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationNotRinging, TimelineEnded) as err:
             raise HTTPException(409, str(err)) from err
-        offers.retire(conversation_id)
-        return declined
+        finally:
+            # Whatever happened after the decline committed, no offer outlives the call.
+            offers.retire(conversation_id)
 
     @app.post("/conversations/{conversation_id}/say")
     def say(conversation_id: str, body: SayRequest, request: Request) -> SayResult:
@@ -564,14 +556,15 @@ def create_app(
     def close_conversation(conversation_id: str, request: Request) -> ConversationView:
         """The Participant hangs up. The call's offered Proposals go with it, and none can be offered after."""
         try:
-            closed = engine(request).close_conversation(conversation_id, HUNG_UP)
+            return engine(request).close_conversation(conversation_id, HUNG_UP)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except ConversationClosed as err:
             # It isn't open: still ringing, or closed by a route that retired it already.
             raise HTTPException(409, str(err)) from err
-        offers.retire(conversation_id)
-        return closed
+        finally:
+            # Whatever happened after the close committed, no offer outlives the call.
+            offers.retire(conversation_id)
 
     @app.get("/events/{event_id}/explain")
     def explain(event_id: str, request: Request) -> Explanation:

@@ -406,6 +406,16 @@ class CharacterRef:
 
 
 @dataclass(frozen=True)
+class CharacterAvailability:
+    """A Character the Participant may be able to call: `available` is false while a call is open or ringing,
+    or once the Timeline has ended, so a client can grey them out."""
+
+    uid: str
+    name: str
+    available: bool
+
+
+@dataclass(frozen=True)
 class WaitingCharacter:
     """A Character whose opening trigger is ready but who can't ring yet, because a call is going."""
 
@@ -413,6 +423,16 @@ class WaitingCharacter:
     name: str
     # Why the Scenario would ring, as its trigger gives it now.
     opening_reason: str
+
+
+@dataclass(frozen=True)
+class Calls:
+    """The Timeline's calls in one read: the open or ringing call, the Characters waiting to ring, and every
+    Character with whether they can be called now."""
+
+    current: ConversationView | None
+    waiting: list[WaitingCharacter]
+    reachable: list[CharacterAvailability]
 
 
 def highlight(events: list[CascadeEvent]) -> list[str]:
