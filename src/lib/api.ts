@@ -555,6 +555,29 @@ export function playScriptedNext(
 	);
 }
 
+/**
+ * Why a scripted exchange wasn't played (a 409), read from the server's detail (see `scripted.py` and the
+ * `scripted/next` route). "exhausted": the script is played in full. "diverged": the call holds lines the
+ * script didn't write (it went live), so the script can't take over. "outdated": the next lines no longer fit
+ * the world. "stale": another line got in first, so trying again may work. "closed": the call isn't open.
+ */
+export type ScriptedStop =
+	| "exhausted"
+	| "diverged"
+	| "outdated"
+	| "stale"
+	| "closed";
+
+export function scriptedStop(error: ApiError): ScriptedStop | null {
+	if (error.status !== 409) return null;
+	const detail = error.detail ?? "";
+	if (detail.includes("played in full")) return "exhausted";
+	if (detail.includes("script didn't write")) return "diverged";
+	if (detail.includes("scripted call can't go on")) return "outdated";
+	if (detail.includes("changed while")) return "stale";
+	return "closed";
+}
+
 /** Pick up a ringing call. */
 export function answerConversation(
 	conversationId: string,
