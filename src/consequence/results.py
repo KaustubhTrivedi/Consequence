@@ -397,6 +397,24 @@ class ConversationView:
     transcript: list[TranscriptLine]
 
 
+@dataclass(frozen=True)
+class CharacterRef:
+    """A Character the Participant may call: its entity uid and display name."""
+
+    uid: str
+    name: str
+
+
+@dataclass(frozen=True)
+class WaitingCharacter:
+    """A Character whose opening trigger is ready but who can't ring yet, because a call is going."""
+
+    uid: str
+    name: str
+    # Why the Scenario would ring, as its trigger gives it now.
+    opening_reason: str
+
+
 def highlight(events: list[CascadeEvent]) -> list[str]:
     """Entity uids and relationship ids touched by `events`, in causal order, without repeats."""
     ids_seen: list[str] = []

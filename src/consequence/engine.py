@@ -33,6 +33,7 @@ from consequence.results import (
     CascadeEvent,
     CascadeLimitExceeded,
     ChanceOutcome,
+    CharacterRef,
     Comparison,
     ConversationChanged,
     ConversationClosed,
@@ -68,6 +69,7 @@ from consequence.results import (
     UnknownEvent,
     UnknownRun,
     UnknownTimeline,
+    WaitingCharacter,
     WorldView,
 )
 from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction
@@ -96,6 +98,7 @@ __all__ = [
     "ConversationMismatch",
     "ConversationNotRinging",
     "ConversationOpen",
+    "CharacterRef",
     "ConversationView",
     "DivergingEvent",
     "Engine",
@@ -126,6 +129,7 @@ __all__ = [
     "UnknownEvent",
     "UnknownRun",
     "UnknownTimeline",
+    "WaitingCharacter",
     "WorldView",
 ]
 
@@ -258,7 +262,9 @@ class Engine:
         the Timeline's open or ringing call in its own transaction.
 
         Once an accepted Turn has committed, the Timeline's calls follow it in their own small
-        transaction: a Character's opening trigger may ring.
+        transaction: a Character's opening trigger may ring. Likewise after a call ends by any route
+        (decline, hang-up, a Character ending it, the exchange cap): the next ready Character rings, in the
+        Scenario's order, with no Turn. An ended Timeline rings nothing.
         """
         def attempt(tx: Transaction) -> Accepted:
             return turn.run_turn(
@@ -288,6 +294,16 @@ class Engine:
 
     def _update_calls(self, timeline_id: str) -> None:
         self._store.run(lambda tx: conversations.update_calls(tx, self._scenario, timeline_id))
+
+    def waiting(self, timeline_id: str) -> list[WaitingCharacter]:
+        """The Characters whose opening trigger is ready but who can't ring yet (a call is going), in the
+        Scenario's priority order, each with its opening reason. Raises UnknownTimeline."""
+        return self._store.run(lambda tx: conversations.waiting(tx, self._scenario, timeline_id))
+
+    def reachable(self, timeline_id: str) -> list[CharacterRef]:
+        """The Characters the Participant may call now: all of them while no call is open or ringing, and
+        none while one is going or the Timeline has ended. Raises UnknownTimeline."""
+        return self._store.run(lambda tx: conversations.reachable(tx, self._scenario, timeline_id))
 
     def open_conversation(self, timeline_id: str, character: str) -> ConversationView:
         """The Participant opens a Conversation with the Character speaking for entity `character`.
@@ -322,7 +338,9 @@ class Engine:
     def decline_conversation(self, conversation_id: str) -> ConversationView:
         """Refuse a ringing call: it closes, declined, and stays recorded. Raises ConversationNotRinging
         otherwise, and TimelineEnded if its Timeline has ended."""
-        return self._store.run(lambda tx: conversations.decline(tx, self._scenario, conversation_id))
+        declined = self._store.run(lambda tx: conversations.decline(tx, self._scenario, conversation_id))
+        self._update_calls(declined.timeline_id)
+        return declined
 
     def append_exchange(
         self, conversation_id: str, lines: list[TranscriptLine], after: int | None = None, close: str | None = None
@@ -332,9 +350,12 @@ class Engine:
         `after` is the Transcript length the exchange was built on; if it has changed, ConversationChanged.
         With `close`, the call also closes for that reason in the same transaction.
         """
-        return self._store.run(
+        result = self._store.run(
             lambda tx: conversations.append(tx, conversation_id, lines, after, close, self._scenario)
         )
+        if close is not None:
+            self._update_calls(result.timeline_id)
+        return result
 
     def while_open(self, conversation_id: str, then: Callable[[], T], generation: int | None = None) -> T | None:
         """Run `then` on the graph writer if the Conversation is open there, else return None.
@@ -357,7 +378,9 @@ class Engine:
 
     def close_conversation(self, conversation_id: str, reason: str) -> ConversationView:
         """Close an open Conversation, recording why. Raises ConversationClosed if it already has."""
-        return self._store.run(lambda tx: conversations.close(tx, self._scenario, conversation_id, reason))
+        closed = self._store.run(lambda tx: conversations.close(tx, self._scenario, conversation_id, reason))
+        self._update_calls(closed.timeline_id)
+        return closed
 
     def character_briefing(self, timeline_id: str, character: str) -> str:
         """What the Character knows of the Timeline's world right now, as the Scenario writes it.

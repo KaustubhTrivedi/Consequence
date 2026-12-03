@@ -143,3 +143,36 @@ def test_closing_a_call_returns_its_recap_and_get_keeps_it(client):
     )
     assert closed.json()["recap"] == recap
     assert client.get(url).json()["recap"] == recap
+
+
+def test_reachable_and_waiting_lists_follow_the_call(client):
+    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    # No call is going: the lead can be called, and nobody waits.
+    assert client.get(f"/timelines/{timeline}/reachable").json() == [{"uid": LEAD, "name": "Wedding party lead"}]
+    assert client.get(f"/timelines/{timeline}/waiting").json() == []
+
+    _, ringing = rung_from(client, timeline)
+
+    # The lead's call rings: no one else can be called now, and nobody else waits.
+    assert ringing["status"] == "ringing"
+    assert client.get(f"/timelines/{timeline}/reachable").json() == []
+    assert client.get(f"/timelines/{timeline}/waiting").json() == []
+
+    client.post(f"/conversations/{ringing['id']}/decline")
+
+    assert client.get(f"/timelines/{timeline}/conversation").json() is None
+    assert client.get(f"/timelines/{timeline}/reachable").json() == [{"uid": LEAD, "name": "Wedding party lead"}]
+    assert client.get(f"/timelines/{timeline}/waiting").json() == []
+
+
+def test_reachable_and_waiting_lists_of_an_unknown_timeline_are_404(client):
+    assert client.get("/timelines/nope/reachable").status_code == 404
+    assert client.get("/timelines/nope/waiting").status_code == 404
+
+
+def rung_from(client, timeline):
+    turn = client.post(
+        f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
+    )
+    assert turn.json()["status"] == "accepted"
+    return timeline, client.get(f"/timelines/{timeline}/conversation").json()

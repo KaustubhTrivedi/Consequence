@@ -217,7 +217,7 @@ def test_a_participant_call_does_not_use_up_the_trigger(game):
     assert ringing is not None and ringing.opened_by == "scenario"
 
 
-def test_a_trigger_never_rings_while_another_call_is_open_and_rings_after_the_next_turn(game):
+def test_a_trigger_never_rings_while_another_call_is_open_and_rings_when_it_ends(game):
     engine, timeline = game
     placed = engine.open_conversation(timeline, "porter")
 
@@ -225,14 +225,11 @@ def test_a_trigger_never_rings_while_another_call_is_open_and_rings_after_the_ne
 
     assert engine.current_conversation(timeline) == placed
     engine.close_conversation(placed.id, "hung up")
-    # Triggers are checked after Turns, not when a call closes.
-    assert engine.current_conversation(timeline) is None
-
-    engine.submit(timeline, "bump", {"counter": "b"})
+    # Triggers are checked after Turns and when a call ends, with no Turn between.
 
     ringing = engine.current_conversation(timeline)
-    assert (ringing.character, ringing.status, ringing.after_turn) == ("keeper", "ringing", 2)
-    assert ringing.opening_reason == "Counter a reads 2 at T+10"
+    assert (ringing.character, ringing.status, ringing.after_turn) == ("keeper", "ringing", 1)
+    assert ringing.opening_reason == "Counter a reads 2 at T+5"
 
 
 def test_the_participant_cannot_place_a_call_while_one_is_ringing(game):
@@ -265,11 +262,11 @@ def test_only_one_character_rings_at_a_time_in_scenario_order(store):
 
     engine.submit(timeline, "bump", {"counter": "b"})  # Now the porter's holds too, but the keeper is ringing.
     assert engine.current_conversation(timeline) == keeper
+    # Declining ends the call, so the porter's ready trigger rings at once, with no Turn.
     engine.decline_conversation(keeper.id)
-    engine.submit(timeline, "bump", {"counter": "b"})
 
     porter = engine.current_conversation(timeline)
-    assert (porter.character, porter.after_turn) == ("porter", 3)
+    assert (porter.character, porter.after_turn) == ("porter", 2)
 
 
 def test_the_timeline_ending_closes_an_open_call(game):

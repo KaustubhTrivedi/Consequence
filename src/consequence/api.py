@@ -20,6 +20,7 @@ from consequence.engine import (
     HUNG_UP,
     Accepted,
     BranchCreated,
+    CharacterRef,
     Comparison,
     ConversationChanged,
     ConversationClosed,
@@ -43,6 +44,7 @@ from consequence.engine import (
     UnknownEvent,
     UnknownRun,
     UnknownTimeline,
+    WaitingCharacter,
     WorldView,
 )
 from consequence.graph_store import GraphStore
@@ -420,6 +422,24 @@ def create_app(
         """The Timeline's open or ringing Conversation, or null. Refetch it after every Turn: a Character may ring."""
         try:
             return engine(request).current_conversation(timeline_id)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+
+    @app.get("/timelines/{timeline_id}/waiting")
+    def waiting_characters(timeline_id: str, request: Request) -> list[WaitingCharacter]:
+        """Characters whose opening trigger is ready but who can't ring yet because a call is going, in the
+        Scenario's priority order, each with its opening reason. The next rings when the call ends."""
+        try:
+            return engine(request).waiting(timeline_id)
+        except UnknownTimeline as err:
+            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
+
+    @app.get("/timelines/{timeline_id}/reachable")
+    def reachable_characters(timeline_id: str, request: Request) -> list[CharacterRef]:
+        """Characters the Participant may call now: all while no call is open or ringing; none during one, or
+        once the Timeline has ended."""
+        try:
+            return engine(request).reachable(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
