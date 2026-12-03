@@ -5,6 +5,7 @@ thread pool instead of on the event loop.
 """
 
 import os
+from dataclasses import replace
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from os import PathLike
@@ -584,7 +585,8 @@ def create_app(
         offer_terms = commitments.terms(sim, timeline_id, offer)
         try:
             judgement = commitments.judge(
-                metered_llm(request), offer, offer_terms, draft.line, pending is not None and pending.offer == offer
+                metered_llm(request), offer, offer_terms, draft.line, pending is not None and pending.offer == offer,
+                draft.character,
             )
         except (ProviderUnavailable, RateLimited):
             judgement = None
@@ -606,7 +608,9 @@ def create_app(
             def publish_and_attach() -> list[str] | None:
                 ids = offers.publish(conversation_id, timeline_id, [offer], generation)
                 if ids:
-                    offers.attach(conversation_id, ids[0], generation, commitments.ReadBack(offer, question, generation))
+                    offers.attach(
+                        conversation_id, ids[0], generation, commitments.ReadBack(offer, question, generation, ids[0])
+                    )
                 return ids
 
             ids = sim.append_then(
@@ -618,14 +622,29 @@ def create_app(
                 commitment=verdict,
             )
 
-        ids = publish(sim, conversation_id, timeline_id, [offer], draft.after)
-        if not ids:
-            raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
+        # A commitment to exactly the offer just read back redeems the read-back's own offer: one read-back is used
+        # once, whether by its confirmed card or by this line (aa8.16). Anything else is published as a new offer.
+        read_back = pending if pending is not None and pending.offer == offer else None
+        if read_back is not None:
+            offer_id = read_back.offer_id
+        else:
+            ids = publish(sim, conversation_id, timeline_id, [offer], draft.after)
+            if not ids:
+                raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
+            offer_id = ids[0]
         spoken = SpokenOutcome((participant,), draft.character, commitments.done(offer, said), commitments.refused)
         try:
-            result = redeem(sim, timeline_id, conversation_id, ids[0], offer, offer.params, spoken=spoken)
+            result = redeem(sim, timeline_id, conversation_id, offer_id, offer, offer.params, spoken=spoken)
         except NotOffered:
-            raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress") from None
+            if read_back is None:
+                raise ConversationChanged(
+                    f"conversation {conversation_id} changed while this exchange was in progress"
+                ) from None
+            # The read-back was used meanwhile (its card confirmed): this line records nothing more. The Character's
+            # own reply stands, offering no card, so the same agreement can't be made twice from one read-back.
+            used = verdict.model_copy(update={"reason": "Its read-back was already used: nothing more was recorded."})
+            reply = save_exchange(sim, draft)
+            return finish(sim, conversation_id, timeline_id, replace(reply, proposal=None), used)
         if isinstance(result, Rejected):
             line, reasons = commitments.refused(result.reasons), result.reasons
         else:
