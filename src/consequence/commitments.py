@@ -12,8 +12,9 @@ checks those quotes: a committed verdict whose evidence is missing, not in the l
 unsure. The one exception is a bare assent right after the server's own read-back of exactly this offer.
 
 The Character's reply before the verdict is tentative. The server then says the outcome in the Character's voice,
-built from the offer alone (no LLM): done, refused and why, or a read-back to confirm. A read-back stays attached to
-the offer it read back (`ProposalOffers.attach`), so it goes with that offer.
+built from the offer alone (no LLM), in the Scenario's plain words for it (`Engine.describe_action`): done, refused
+and why, a read-back to confirm (unsure), or a plain question (not committed). A read-back or question stays attached
+to the offer it is about (`ProposalOffers.attach`), so it goes with that offer.
 
 Domain-free: the criteria, the prompt and the lines name no Scenario's people, things or Action types. Entity names
 come from the world's `name` property.
@@ -97,10 +98,14 @@ READ_BACK = (
 )
 NO_READ_BACK = "There was no read-back of these terms just before this line."
 
-# What the Character says, in its voice, once the verdict is in. `read_back` is the offer in words.
-DONE = "That's done: {read_back}."
+# What the Character says, in its voice, once the verdict is in. `action` is the offer in plain words, a phrase without
+# its subject (`Engine.describe_action`), and `will` puts its subject in front: "you'll" or "I'll".
+DONE = "All right, that's settled: {will} {action}."
 REFUSED = "I'm sorry, that can't be done: {reasons}."
-CLARIFY = "Just so I have it exactly: {read_back}. Is that right?"
+CLARIFY = "Just so I have it exactly: {will} {action}. Is that right?"
+# Not committed (aa8.13, proposal): the Character's tentative reply would be left hanging, so it asks plainly.
+ASK_PARTICIPANT = "Do you want to {action}?"
+ASK_CHARACTER = "Do you want me to {action}?"
 # What the Character is told before the Participant answers a read-back. It quotes nothing a model wrote, since the
 # Character takes a system note as true.
 READ_BACK_NOTE = (
@@ -116,11 +121,6 @@ class Term:
     name: str
     value: Any
     entity_name: str | None = None
-
-    def spoken(self) -> str:
-        if self.entity_name:
-            return self.entity_name
-        return _spoken_value(self.value)
 
 
 @dataclass(frozen=True)
@@ -147,11 +147,28 @@ def terms(engine: Engine, timeline_id: str, offer: Offer) -> list[Term]:
     return [Term(k, v, names.get(v) if isinstance(v, str) else None) for k, v in offer.params.items()]
 
 
-def read_back(offer: Offer, offer_terms: list[Term]) -> str:
-    """The offer in words, as the Character says it: who acts, the Action, then every term."""
-    who = "you" if offer.actor == PARTICIPANT else "I"
-    said = ", ".join(f"{t.name.replace('_', ' ')} {t.spoken()}" for t in offer_terms)
-    return f"{who} {offer.type.replace('_', ' ')}" + (f", {said}" if said else "")
+def _will(offer: Offer) -> str:
+    return "you'll" if offer.actor == PARTICIPANT else "I'll"
+
+
+def done(offer: Offer, action: str) -> str:
+    """The Character's line once the offer was accepted."""
+    return DONE.format(will=_will(offer), action=action)
+
+
+def refused(reasons: list[str]) -> str:
+    """The Character's line once the offer was refused, with the simulation's reasons."""
+    return REFUSED.format(reasons="; ".join(reasons))
+
+
+def clarify(offer: Offer, action: str) -> str:
+    """The Character's read-back of exactly the offer, asking the Participant to confirm it (unsure)."""
+    return CLARIFY.format(will=_will(offer), action=action)
+
+
+def ask(offer: Offer, action: str) -> str:
+    """The Character's plain question about exactly the offer (not committed). Also a read-back: a yes confirms it."""
+    return (ASK_PARTICIPANT if offer.actor == PARTICIPANT else ASK_CHARACTER).format(action=action)
 
 
 def judge(
@@ -233,19 +250,10 @@ def _states_number(text: str, value: int | float) -> bool:
     return re.search(rf"(?<![\d.]){number}(?![\d]|\.\d)", digits) is not None
 
 
-def _spoken_value(value: Any) -> str:
-    if isinstance(value, bool):
-        return "yes" if value else "no"
-    if _is_number(value):
-        return f"{value:g}"
-    if isinstance(value, list):
-        return ", ".join(_spoken_value(v) for v in value)
-    return str(value).replace("_", " ")
-
-
-def sentence(said: str, reasons: list[str] | None) -> str:
-    """A committed decision as one plain sentence for the light view: agreed, or not possible and why."""
-    said = said[:1].upper() + said[1:]
+def sentence(offer: Offer, action: str, performer: str, reasons: list[str] | None) -> str:
+    """A committed decision as one plain sentence for the light view, where "you" is the Participant: agreed, or not
+    possible and why. `performer` names whoever performs a Character's Action."""
     if reasons is None:
-        return f"Agreed: {said}."
-    return f"Not possible: {said} ({'; '.join(reasons)})."
+        return f"Agreed: you'll {action}." if offer.actor == PARTICIPANT else f"Agreed: {performer} will {action}."
+    who = "you" if offer.actor == PARTICIPANT else performer
+    return f"Not possible: {who} can't {action} ({'; '.join(reasons)})."
