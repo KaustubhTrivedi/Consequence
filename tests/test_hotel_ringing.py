@@ -102,8 +102,10 @@ def party_of_one() -> World:
     )
 
 
-@pytest.mark.parametrize(("lead_accepts", "rings"), [(True, False), (False, True)])
-def test_the_lead_does_not_ring_once_the_party_was_resolved_first(store, lead_accepts, rings):
+@pytest.mark.parametrize("lead_accepts", [True, False])
+def test_the_lead_does_not_ring_back_after_a_call_with_them(store, lead_accepts):
+    # Either the party was resolved in the call, or the trigger became ready during it: a call with the lead
+    # covers the lead's trigger (AGENTS.md, owner decision 2026-12-03), so they don't ring back afterwards.
     engine, timeline = started(store, party_of_one)
     call = engine.open_conversation(timeline, LEAD)
     if lead_accepts:
@@ -118,7 +120,4 @@ def test_the_lead_does_not_ring_once_the_party_was_resolved_first(store, lead_ac
 
     engine.submit(timeline, "call_contractor", {"urgency": "standard"})
 
-    ringing = engine.current_conversation(timeline)
-    assert (ringing is not None) is rings
-    if rings:
-        assert ringing.opening_reason == "The wedding party's reserved rooms are out of service: Room 202 (Reservation 202)"
+    assert engine.current_conversation(timeline) is None

@@ -145,29 +145,66 @@ def test_closing_a_call_returns_its_recap_and_get_keeps_it(client):
     assert client.get(url).json()["recap"] == recap
 
 
-def test_reachable_and_waiting_lists_follow_the_call(client):
+def calls(client, timeline):
+    response = client.get(f"/timelines/{timeline}/calls")
+    assert response.status_code == 200
+    return response.json()
+
+
+def test_calls_gives_current_waiting_and_reachable_in_one_read(client):
     timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
     # No call is going: the lead can be called, and nobody waits.
-    assert client.get(f"/timelines/{timeline}/reachable").json() == [{"uid": LEAD, "name": "Wedding party lead"}]
-    assert client.get(f"/timelines/{timeline}/waiting").json() == []
+    assert calls(client, timeline) == {
+        "current": None,
+        "waiting": [],
+        "reachable": [{"uid": LEAD, "name": "Wedding party lead", "available": True}],
+    }
 
     _, ringing = rung_from(client, timeline)
 
-    # The lead's call rings: no one else can be called now, and nobody else waits.
-    assert ringing["status"] == "ringing"
-    assert client.get(f"/timelines/{timeline}/reachable").json() == []
-    assert client.get(f"/timelines/{timeline}/waiting").json() == []
+    # The lead's call rings: it is the current call, nobody else waits, and the lead can't be called now.
+    assert calls(client, timeline) == {
+        "current": ringing,
+        "waiting": [],
+        "reachable": [{"uid": LEAD, "name": "Wedding party lead", "available": False}],
+    }
 
     client.post(f"/conversations/{ringing['id']}/decline")
 
-    assert client.get(f"/timelines/{timeline}/conversation").json() is None
-    assert client.get(f"/timelines/{timeline}/reachable").json() == [{"uid": LEAD, "name": "Wedding party lead"}]
-    assert client.get(f"/timelines/{timeline}/waiting").json() == []
+    assert calls(client, timeline) == {
+        "current": None,
+        "waiting": [],
+        "reachable": [{"uid": LEAD, "name": "Wedding party lead", "available": True}],
+    }
 
 
-def test_reachable_and_waiting_lists_of_an_unknown_timeline_are_404(client):
-    assert client.get("/timelines/nope/reachable").status_code == 404
-    assert client.get("/timelines/nope/waiting").status_code == 404
+def test_calls_of_an_unknown_timeline_is_404(client):
+    assert client.get("/timelines/nope/calls").status_code == 404
+
+
+def test_a_failing_trigger_check_after_a_close_or_decline_is_not_a_500_and_the_offers_are_retired(client, monkeypatch):
+    timeline, ringing = rung(client)
+    url = f"/conversations/{ringing['id']}"
+    client.post(f"{url}/answer")
+    offers = client.app.state.offers
+    offers.publish(ringing["id"], timeline, [Offer("accept_room_change", {"reservation": "res-202", "room": "room-501"}, LEAD)], 0)
+    assert offers.offered(ringing["id"])
+
+    def broken(*args):
+        raise RuntimeError("a trigger blew up")
+
+    monkeypatch.setattr("consequence.conversations.update_calls", broken)
+
+    closed = client.post(f"{url}/close")
+
+    assert closed.status_code == 200
+    assert closed.json()["status"] == "closed"
+    assert offers.offered(ringing["id"]) == []
+    # Declining a ringing call goes the same way.
+    other = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    assert client.post(f"/timelines/{other}/conversations", json={"character": LEAD}).status_code == 201
+    [call] = [c for c in [client.get(f"/timelines/{other}/conversation").json()] if c]
+    assert client.post(f"/conversations/{call['id']}/close").status_code == 200
 
 
 def rung_from(client, timeline):

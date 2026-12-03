@@ -244,12 +244,18 @@ function IncomingCall({
 			answer
 				? answerConversation(conversation.id)
 				: declineConversation(conversation.id),
-		onSuccess: (updated) =>
+		onSuccess: (updated) => {
 			// Answered: the panel becomes the open call. Declined: it closes and the panel goes away.
 			queryClient.setQueryData(
 				conversationKey(timelineId),
 				updated.status === "closed" ? null : updated,
-			),
+			);
+			// A decline ends a call, so the next waiting Character may ring at once: read it again.
+			if (updated.status === "closed")
+				queryClient.invalidateQueries({
+					queryKey: conversationKey(timelineId),
+				});
+		},
 		// A 409 means the call stopped ringing elsewhere.
 		onError: () =>
 			queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) }),
