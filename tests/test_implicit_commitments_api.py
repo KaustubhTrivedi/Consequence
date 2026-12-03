@@ -30,7 +30,9 @@ MEAL_SAID = "give the wedding party lead a meal worth 200"
 MEAL_SAID_BY_LEAD = "give me a meal worth 200"
 CLARIFY_MEAL = f"Just so I have it exactly: you'll {MEAL_SAID_BY_LEAD}. Is that right?"
 DONE_MEAL = f"All right, that's settled: you'll {MEAL_SAID_BY_LEAD}."
-MEAL_EVIDENCE = {"guest": "for you", "kind": "Dinner", "amount": "$200"}
+# Each string term is quoted by its canonical words (the lead in the call is "you"), and the amount exactly.
+MEAL_EVIDENCE = {"guest": "for you", "kind": "A meal", "amount": "$200"}
+MEAL_LINE = "A meal is on us for you, $200."
 
 
 def verdict(value, reason="Because.", evidence=None):
@@ -128,9 +130,9 @@ def read_back_meal(client, conversation, provider, amount=200):
     """Get the server's read-back of the meal at `amount` said, as the last line of the call."""
     provider.replies.insert(0, meal(amount))
     provider.verdicts.insert(0, verdict("unsure", "No terms said."))
-    question = say(client, conversation, "Something about dinner.")["reply"]
-    assert question.startswith("Just so I have it exactly")
-    return question
+    result = say(client, conversation, "Something about dinner.")
+    assert result["reply"].startswith("Just so I have it exactly")
+    return result
 
 
 def say_raw(client, conversation, text, commit="implicit"):
@@ -150,7 +152,7 @@ def test_a_committed_concession_is_submitted_and_its_outcome_said_instead_of_the
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
         timeline, conversation = call(client)
 
-        result = say(client, conversation, "Dinner tonight is on us for you, $200.")
+        result = say(client, conversation, "A meal is on us for you, $200.")
 
         # The Character's own reply is never said: the outcome, in its voice, is.
         assert result["reply"] == DONE_MEAL
@@ -166,7 +168,7 @@ def test_a_committed_concession_is_submitted_and_its_outcome_said_instead_of_the
         assert turn["action"]["conversation_id"] == conversation
         assert turn["action"]["input_text"] is None
         assert transcript(client, conversation) == [
-            (PARTICIPANT, "Dinner tonight is on us for you, $200."), (LEAD, DONE_MEAL),
+            (PARTICIPANT, "A meal is on us for you, $200."), (LEAD, DONE_MEAL),
         ]
 
 
@@ -224,7 +226,7 @@ def test_a_turn_that_ends_the_timeline_keeps_its_acknowledgment(tmp_path):
                 "type": "compensate_guest", "params": {"guest": "guest-ana", "kind": "meal", "amount": 10}})
             assert submitted.json()["status"] == "accepted" and not submitted.json()["ended"]
 
-        result = say(client, conversation, "Dinner tonight is on us for you, $200.")
+        result = say(client, conversation, "A meal is on us for you, $200.")
 
         assert result["commitment"]["result"]["ended"] is True
         assert result["reply"] == DONE_MEAL
@@ -269,7 +271,7 @@ def test_conflicting_terms_are_not_committed_and_the_offer_is_read_back(tmp_path
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
         _, conversation = call(client)
 
-        result = say(client, conversation, "Dinner tonight is on us for you, $200.")
+        result = say(client, conversation, "A meal is on us for you, $200.")
 
         commitment = result["commitment"]
         assert commitment["verdict"] == "unsure"
@@ -277,7 +279,7 @@ def test_conflicting_terms_are_not_committed_and_the_offer_is_read_back(tmp_path
         assert result["reply"] == "Just so I have it exactly: you'll give me a meal worth 500. Is that right?"
         assert actions_in_graph(client) == 0
         assert transcript(client, conversation) == [
-            (PARTICIPANT, "Dinner tonight is on us for you, $200."), (LEAD, result["reply"]),
+            (PARTICIPANT, "A meal is on us for you, $200."), (LEAD, result["reply"]),
         ]
         # The read-back is the newest line and offers exactly this, so its card still stands.
         assert result["proposal"]["params"]["amount"] == 500 and result["proposal"]["offer_id"]
@@ -286,7 +288,7 @@ def test_conflicting_terms_are_not_committed_and_the_offer_is_read_back(tmp_path
 @pytest.mark.parametrize(
     ("evidence", "missing"),
     [
-        ({"guest": "for you", "kind": "Dinner"}, "amount"),
+        ({"guest": "for you", "kind": "A meal"}, "amount"),
         ({**MEAL_EVIDENCE, "kind": "a quote the trainee never said"}, "kind"),
     ],
 )
@@ -295,7 +297,7 @@ def test_a_term_without_evidence_in_the_line_is_unsure(tmp_path, evidence, missi
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
         _, conversation = call(client)
 
-        result = say(client, conversation, "Dinner tonight is on us for you, $200.")
+        result = say(client, conversation, "A meal is on us for you, $200.")
 
         assert result["commitment"]["verdict"] == "unsure"
         assert missing in result["commitment"]["reason"]
@@ -407,6 +409,172 @@ def test_the_judge_sees_only_the_latest_line_and_the_canonical_offer(tmp_path):
         assert absent.lower() not in user_text.lower()
 
 
+# Round 3 (aa8.16): one read-back is redeemed once, questions never consent, evidence names the canonical terms, and
+# lines are normalised before any check. The judge here always says committed.
+
+
+def confirm_card(client, timeline, card):
+    return client.post(f"/timelines/{timeline}/actions", json={
+        "type": card["type"], "params": card["params"], "actor": card["actor"],
+        "conversation_id": card.get("conversation_id"), "offer_id": card["offer_id"],
+    })
+
+
+def test_a_card_confirmed_while_a_spoken_yes_is_judged_is_redeemed_once(tmp_path):
+    provider = Judged([meal()], [verdict("committed", "Yes to the read-back.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+        confirmed = {}
+
+        def confirm_meanwhile():
+            # The judge is paused here: the card is confirmed on another thread, as a click would be.
+            worker = threading.Thread(target=lambda: confirmed.update(response=confirm_card(client, timeline, card)))
+            worker.start()
+            worker.join(10)
+
+        provider.during_judge = confirm_meanwhile
+        result = say(client, conversation, "Yes.")
+
+        assert confirmed["response"].json()["status"] == "accepted"
+        # The spoken yes rode on the same read-back, which is used up: it records nothing more.
+        assert actions_in_graph(client) == 1
+        assert result["commitment"]["result"] is None
+        assert result["proposal"] is None
+
+
+def test_a_spoken_yes_redeems_the_read_backs_own_offer_so_its_card_is_used_up(tmp_path):
+    provider = Judged([meal()], [verdict("committed", "Yes to the read-back.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+
+        result = say(client, conversation, "Yes.")
+        late = confirm_card(client, timeline, card)
+
+        assert result["commitment"]["result"]["status"] == "accepted"
+        assert late.status_code == 422
+        assert actions_in_graph(client) == 1
+
+
+@pytest.mark.parametrize("line", ["Yes?", "Yes？", "Yes ?", "Go ahead?", "do it?"])
+def test_a_question_to_the_read_back_never_consents(tmp_path, line):
+    provider = Judged([meal()], [verdict("committed", "Sounds like yes.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+        read_back_meal(client, conversation, provider)
+
+        result = say(client, conversation, line)
+
+        assert result["commitment"]["verdict"] == "unsure"
+        assert actions_in_graph(client) == 0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "A meal is on us for you, $200?",
+        "A meal is on us for you, $200？",
+        "Could we do a meal for you, $200.",
+        "Can it be a meal for you, $200.",
+        "Shall I put a meal on us for you, $200.",
+        "Is a meal on us for you, $200 all right.",
+        "Does a meal on us for you, $200 work.",
+    ],
+)
+def test_a_question_never_consents_however_fully_it_names_the_terms(tmp_path, line):
+    provider = Judged([meal()], [verdict("committed", "All terms named.", MEAL_EVIDENCE)])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+
+        result = say(client, conversation, line)
+
+        assert result["commitment"]["verdict"] == "unsure"
+        assert actions_in_graph(client) == 0
+
+
+def test_a_plain_do_it_after_the_read_back_still_consents(tmp_path):
+    # "Do it" leads with "do", but the whole line is one of the plain assents (proposal: assents are exempt).
+    provider = Judged([meal()], [verdict("committed", "Yes to the read-back.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+        read_back_meal(client, conversation, provider)
+
+        assert say(client, conversation, "Do it.")["commitment"]["result"]["status"] == "accepted"
+
+
+@pytest.mark.parametrize(
+    ("offer", "line", "evidence"),
+    [
+        # Quoted words that are in the line but are not the term.
+        (room(), "Yes, Room 303 for Reservation 202.", {"reservation": "Yes", "room": "Yes"}),
+        (room(), "Yes, Room 303 for Reservation 202.", {"reservation": "Reservation 202", "room": "Yes, Room"}),
+        (meal(), "Dinner is on us for you, $200.", {"guest": "for you", "kind": "Dinner", "amount": "$200"}),
+        (meal(), "A meal is on us for them, $200.", {"guest": "them", "kind": "A meal", "amount": "$200"}),
+    ],
+)
+def test_string_evidence_must_name_the_canonical_term(tmp_path, offer, line, evidence):
+    provider = Judged([offer], [verdict("committed", "The judge got it wrong.", evidence)])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+
+        result = say(client, conversation, line)
+
+        assert result["commitment"]["verdict"] == "unsure"
+        assert actions_in_graph(client) == 0
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Don’t give a meal for you, $200.",
+        "Donʼt give a meal for you, $200.",
+        "Don‘t give a meal for you, $200.",
+        "Don′t give a meal for you, $200.",
+        "ＮＯ, a meal is on us for you, $200.",
+        "A meal is on us for you, $-200.",
+        "A meal is on us for you, -200.",
+        "A meal is on us for you, −200.",
+        "A meal is on us for you, $200 and $5.",
+    ],
+)
+def test_lines_are_normalised_before_any_check(tmp_path, line):
+    evidence = {**MEAL_EVIDENCE, "amount": next(q for q in ("$-200", "-200", "−200", "$200") if q in line)}
+    provider = Judged([meal()], [verdict("committed", "The judge got it wrong.", evidence)])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+
+        result = say(client, conversation, line)
+
+        assert result["commitment"]["verdict"] == "unsure"
+        assert actions_in_graph(client) == 0
+
+
+@pytest.mark.parametrize(
+    ("line", "amount"),
+    [("A meal is on us for you, $200.00.", "$200.00"), ("A meal is on us for you, ＄２００.", "＄２００"),
+     ("A meal is on us for you, 200 dollars.", "200")],
+)
+def test_the_same_number_written_differently_still_commits(tmp_path, line, amount):
+    provider = Judged([meal()], [verdict("committed", "All said.", {**MEAL_EVIDENCE, "amount": amount})])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+
+        result = say(client, conversation, line)
+
+        assert result["commitment"]["result"]["status"] == "accepted"
+
+
+def test_the_numbers_are_read_exactly():
+    assert commitments.numbers("$200.00 and 1,500 and res-202 and 200-300") == [
+        commitments.Decimal(200), commitments.Decimal(1500), commitments.Decimal(202), commitments.Decimal(200),
+        commitments.Decimal(300),
+    ]
+    assert commitments.numbers("$-200, -$5, (−7) and +3") == [
+        commitments.Decimal(-200), commitments.Decimal(-5), commitments.Decimal(-7), commitments.Decimal(3),
+    ]
+
+
 # Not committed, unjudged: the Character's own reply stands, and nothing is submitted.
 
 
@@ -432,7 +600,7 @@ def test_a_failed_or_malformed_judgement_is_unjudged_and_the_reply_stands(tmp_pa
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
         _, conversation = call(client)
 
-        result = say(client, conversation, "Dinner tonight is on us for you, $200.")
+        result = say(client, conversation, "A meal is on us for you, $200.")
 
         assert result["reply"] == TENTATIVE
         commitment = result["commitment"]
@@ -441,7 +609,7 @@ def test_a_failed_or_malformed_judgement_is_unjudged_and_the_reply_stands(tmp_pa
         # The card stands, so the client can fall back to a confirmation.
         assert result["proposal"]["offer_id"]
         assert actions_in_graph(client) == 0
-        assert transcript(client, conversation) == [(PARTICIPANT, "Dinner tonight is on us for you, $200."),
+        assert transcript(client, conversation) == [(PARTICIPANT, "A meal is on us for you, $200."),
                                                     (LEAD, TENTATIVE)]
 
 
@@ -550,7 +718,7 @@ def test_a_commitment_overtaken_while_it_is_judged_is_not_saved_or_submitted(tmp
             conversation, [TranscriptLine(PARTICIPANT, "Wait."), TranscriptLine(LEAD, "Yes?")]
         )
 
-        response = say_raw(client, conversation, "Dinner tonight is on us for you, $200.")
+        response = say_raw(client, conversation, "A meal is on us for you, $200.")
 
         # As for any exchange another got in ahead of: a conflict, and nothing recorded.
         assert response.status_code == 409
