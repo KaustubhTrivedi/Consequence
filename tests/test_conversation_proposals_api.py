@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from consequence.api import create_app
 from consequence.llm import ChatReply, ToolCall
+from idling import IDLE_ACTIONS
 
 LEAD = "guest-vip-lead"
 ROOM_CHANGE = {"reservation": "res-202", "room": "room-303"}
@@ -302,10 +303,10 @@ def test_the_leads_room_change_agreed_in_a_call_is_honoured_at_t_plus_60(tmp_pat
         assert confirmed["status"] == "accepted"
         client.post(f"/conversations/{conversation}/close")
 
-        for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk"):
+        for action in IDLE_ACTIONS[:5]:
             last = client.post(
                 f"/timelines/{timeline}/actions",
-                json={"type": "assign_staff", "params": {"staff": staff, "task": "prepare_room", "target": "room-303"}},
+                json=action,
             ).json()
             assert last["status"] == "accepted"
         assert last["ended"] and last["sim_time"] == 60

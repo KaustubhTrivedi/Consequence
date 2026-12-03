@@ -476,10 +476,23 @@ def assign_staff_preconditions(world: WorldReader, params: AssignStaff) -> list[
     return _unaffordable_overtime(world, staff)
 
 
+def _breaks_overtime_cap(world: WorldReader, staff: dict) -> bool:
+    """One more assignment would take the staff member past an overtime cap that is still in force."""
+    cap = world.entity("policy-overtime")
+    hours = staff["hours_worked"]
+    return bool(cap and cap["active"] and _overtime_hours_between(world, hours, hours + HOURS_PER_ASSIGNMENT))
+
+
 def _unaffordable_overtime(world: WorldReader, staff: dict) -> list[str]:
-    """The overtime pay the Rules will charge for one more assignment must fit in the budget."""
+    """Overtime needs the cap lifted, and the pay the Rules will charge for one more assignment must fit in budget."""
     hours = staff["hours_worked"]
     overtime = _overtime_hours_between(world, hours, hours + HOURS_PER_ASSIGNMENT)
+    cap = world.entity("policy-overtime")
+    if _breaks_overtime_cap(world, staff):
+        return [
+            f"{staff['name']} would go past the {cap['max_hours']}-hour overtime cap "
+            "(lift the cap to allow overtime)"
+        ]
     cost = overtime * OVERTIME_PAY_PER_HOUR
     budget = world.entity("hotel")["budget"]  # type: ignore[index]
     if cost > budget:
@@ -991,7 +1004,7 @@ def suggest(world: WorldReader) -> list[SuggestedAction]:
             )
     elif hotel["repair_minutes_needed"] > 0:
         for uid, staff in world.entities("Staff").items():
-            if staff["role"] == "maintenance":
+            if staff["role"] == "maintenance" and not _breaks_overtime_cap(world, staff):
                 suggestions.append(
                     SuggestedAction(
                         "assign_staff",
@@ -1071,7 +1084,12 @@ def _hours_line(world: WorldReader, staff: str) -> str:
             f"work past it, but hours over {cap['max_hours']} are still overtime that costs the hotel pay and tires you: "
             f"one more job takes you to {after} hours, {over} of them overtime."
         )
-    verdict = f": {over} hours over your cap" if over else ", within your cap"
+    verdict = (
+        f": {over} hours over your cap, which the hotel won't allow, so you won't take it unless the duty "
+        "manager lifts the cap"
+        if over
+        else ", within your cap"
+    )
     return (
         f"{line} The hotel has an overtime cap of {cap['max_hours']} hours [id policy-overtime]: one more job "
         f"takes you to {after} hours{verdict}."
@@ -1203,6 +1221,26 @@ def lees_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
     return _recap(world, agreed, open_lines)
 
 
+def housekeeper_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
+    """After a call with the housekeeper: the jobs and the overtime cap the Participant agreed, in plain words, and
+    what is still open: wedding party rooms not yet prepared, and the cap if it still stops her taking another job."""
+    agreed_lines = []
+    for action in agreed:
+        if action.status != "accepted":
+            continue
+        what = describe_action(world, action.type, action.params, action.actor)
+        agreed_lines.append(f"- You agreed to {what}." if what else f"- You agreed: {action.summary or action.type}.")
+    open_lines = [
+        f"- {room['name']} is booked for the wedding party and is not prepared yet."
+        for uid, room in world.entities("Room").items()
+        if room["in_service"] and not room.get("prepared") and world.related(uid, "RESERVED", incoming=True)
+    ]
+    housekeeper = world.entity(HOUSEKEEPER)
+    if housekeeper and _breaks_overtime_cap(world, housekeeper):
+        open_lines.append("- The overtime cap still stands, so the housekeeper can't take another job today.")
+    return _recap_lines(agreed_lines, open_lines)
+
+
 def housekeeper_briefing(world: WorldReader, history: "History") -> str:
     """What the housekeeper knows: her hours against the overtime cap, the rooms and which can be prepared, and
     the guests she might look after. Never the budget, contractors, reservations or how guests feel."""
@@ -1301,6 +1339,10 @@ def _recap(world: WorldReader, agreed: list[AgreedAction], open_lines: list[str]
             agreed_lines.append(f"- {reservation} moved to {room}.")
         elif action.actor == PARTICIPANT:
             agreed_lines.append(f"- You agreed: {action.summary or action.type}.")
+    return _recap_lines(agreed_lines, open_lines)
+
+
+def _recap_lines(agreed_lines: list[str], open_lines: list[str]) -> str:
     return "\n".join(
         [
             "Agreed:" if agreed_lines else "Nothing was agreed.",
@@ -1547,12 +1589,13 @@ HOTEL = Scenario(
             participant_action_types=("relocate_guest", "compensate_guest", "override_policy"),
             agreement_limits=lees_limits,
         ),
-        # The housekeeper never rings: the trainee reaches her. Her recap is the engine's default.
+        # The housekeeper never rings: the trainee reaches her.
         Character(
             HOUSEKEEPER,
             "Housekeeper",
             persona=HOUSEKEEPER_PERSONA,
             briefing=housekeeper_briefing,
+            recap=housekeeper_recap,
             script=HOUSEKEEPER_SCRIPT,
             participant_action_types=("assign_staff", "override_policy"),
             agreement_limits=housekeeper_limits,

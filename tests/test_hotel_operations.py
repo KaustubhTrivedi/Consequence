@@ -82,6 +82,7 @@ def test_assigning_staff_adds_hours_without_overtime_up_to_the_cap(game):
 
 def test_going_over_the_overtime_cap_costs_pay_and_adds_fatigue_that_lowers_served_guests_satisfaction(game):
     engine, timeline = game
+    engine.submit(timeline, "override_policy", {"policy": "policy-overtime"})
     engine.submit(timeline, "assign_staff", assign("staff-desk", "guest_services", "guest-ana"))
 
     result = engine.submit(timeline, "assign_staff", assign("staff-desk", "guest_services", "guest-lee"))
@@ -104,9 +105,10 @@ def test_going_over_the_overtime_cap_costs_pay_and_adds_fatigue_that_lowers_serv
     ]
     assert prop(engine, timeline, "staff-desk", "hours_worked") == 14
     assert prop(engine, timeline, "staff-desk", "fatigue") == 20
-    # Each Turn's clock also costs a stranded guest 5: Ana 70 + 5 - 5, then - 4 - 5; Lee 70 - 5, then + 5 - 4 - 5.
-    assert prop(engine, timeline, "guest-ana", "satisfaction") == 61
-    assert prop(engine, timeline, "guest-lee", "satisfaction") == 61
+    # Each Turn's clock also costs a stranded guest 5 (the override is a Turn too): Ana 70 - 5 + 5 - 5, then - 4 - 5;
+    # Lee 70 - 5 - 5, then + 5 - 4 - 5.
+    assert prop(engine, timeline, "guest-ana", "satisfaction") == 56
+    assert prop(engine, timeline, "guest-lee", "satisfaction") == 56
 
 
 def test_good_service_raises_satisfaction(game):
@@ -134,15 +136,22 @@ def test_lifting_the_overtime_cap_only_permits_overtime_which_still_costs_pay_an
     assert prop(engine, timeline, "hotel", "budget") == 4800
 
 
-def test_overtime_past_the_cap_costs_the_same_before_and_after_the_override(game):
+def test_an_assignment_past_the_overtime_cap_is_refused_until_the_cap_is_lifted(game):
     engine, timeline = game
     engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "prepare_room", "room-303"))
-    before = engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "prepare_room", "room-501"))
-    engine.submit(timeline, "override_policy", {"policy": "policy-overtime"})
-    after = engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "guest_services", "guest-lee"))
+    before = engine.world_view(timeline)
 
-    assert [e.type for e in before.cascade[:3]] == [e.type for e in after.cascade[:3]]
-    assert after.cascade[1].type == "overtime_incurred"
+    refused = engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "prepare_room", "room-501"))
+
+    assert isinstance(refused, Rejected)
+    assert refused.reasons == ["Housekeeper would go past the 10-hour overtime cap (lift the cap to allow overtime)"]
+    assert engine.world_view(timeline) == before
+
+    engine.submit(timeline, "override_policy", {"policy": "policy-overtime"})
+    allowed = engine.submit(timeline, "assign_staff", assign("staff-housekeeper", "prepare_room", "room-501"))
+
+    assert allowed.status == "accepted"
+    assert allowed.cascade[1].type == "overtime_incurred"
 
 
 def test_maintenance_assists_the_repair_only_after_a_contractor_is_called(game):
@@ -188,6 +197,7 @@ def test_overtime_pay_the_hotel_cannot_afford_rejects_the_assignment(game):
     engine, timeline = game
     engine.submit(timeline, "compensate_guest", comp_meal("guest-okafor", 4900))
     assert prop(engine, timeline, "hotel", "budget") == 100
+    engine.submit(timeline, "override_policy", {"policy": "policy-overtime"})
     engine.submit(timeline, "assign_staff", assign("staff-desk", "prepare_room", "room-303"))
     before = engine.world_view(timeline)
 
