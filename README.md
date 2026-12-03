@@ -70,6 +70,8 @@ Tests and checks: `uv run pytest`, `npx tsc --noEmit -p .`, `npm run check`.
 
 `docker compose up --build`, then open http://localhost:3101. The API is on http://localhost:3102.
 
+Browsing from another machine (Tailscale, LAN)? Start it with `DEV_HOST=<the address you browse to> docker compose up`, e.g. `DEV_HOST=100.79.21.17`. The browser then calls the API at that address, and the API accepts that origin.
+
 - Live reload: `src/` is bind-mounted, so Python edits restart the API and UI edits reach the browser through Vite.
 - `node_modules` stays inside the container (esbuild and lightningcss are built for Linux there). After changing `package.json` or `pyproject.toml`, run `docker compose up --build -V`.
 - The dev store lives in the `consequence-dev-data` volume, so Runs survive restarts. `docker compose down -v` deletes it.
