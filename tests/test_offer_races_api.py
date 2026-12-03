@@ -19,6 +19,7 @@ from consequence.api import create_app
 from consequence.llm import ChatReply, ToolCall
 from consequence.offers import Offer
 from consequence.scenarios.hotel_script import LEAD_SCRIPT
+from idling import IDLE_ACTIONS
 
 LEAD = "guest-vip-lead"
 WAIT = 10
@@ -166,10 +167,10 @@ def recorded(client):
 
 
 def end_the_timeline(client, timeline):
-    for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk"):
+    for action in IDLE_ACTIONS[:5]:
         last = client.post(
             f"/timelines/{timeline}/actions",
-            json={"type": "assign_staff", "params": {"staff": staff, "task": "prepare_room", "target": "room-303"}},
+            json=action,
         ).json()
     assert last["ended"], last
 

@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from consequence.api import create_app
 from consequence.llm import ChatReply, ToolCall
 from consequence.offers import Offer
+from idling import IDLE_ACTIONS
 
 LEAD = "guest-vip-lead"
 ROOM_CHANGE = {"reservation": "res-202", "room": "room-303"}
@@ -196,11 +197,10 @@ def test_the_timeline_ending_drops_the_offers(tmp_path):
         timeline, conversation = call(client)
         say(client, conversation, "Room 303?")
 
-        for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk",
-                      "staff-housekeeper"):
+        for action in IDLE_ACTIONS[:6]:
             last = client.post(
                 f"/timelines/{timeline}/actions",
-                json={"type": "assign_staff", "params": {"staff": staff, "task": "prepare_room", "target": "room-303"}},
+                json=action,
             ).json()
         assert last["ended"]
 

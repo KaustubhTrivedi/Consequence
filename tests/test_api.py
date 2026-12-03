@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 
 from consequence.api import create_app
 from consequence.offers import Offer
+from idling import IDLE_ACTIONS
 
 
 def test_start_a_run_and_fetch_its_world(tmp_path):
@@ -116,10 +117,9 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
             "turn_cap": 6, "turns_remaining": 6, "end_reason": None, "run_id": "run-1",
         }
         url = f"/timelines/{timeline_id}/actions"
-        staff = ["staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper"]
         bodies = [
-            client.post(url, json={"type": "assign_staff", "params": {"staff": s, "task": "prepare_room", "target": "room-303"}}).json()
-            for s in staff
+            client.post(url, json=action).json()
+            for action in IDLE_ACTIONS
         ]
 
         assert [(b["sim_time"], b["ended"]) for b in bodies] == [
@@ -139,10 +139,10 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
 def test_chance_outcomes_are_in_the_history_json(tmp_path):
     with TestClient(create_app(tmp_path / "api-chance.rl")) as client:
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
-        for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper"):
+        for action in IDLE_ACTIONS[:6]:
             client.post(
                 f"/timelines/{timeline_id}/actions",
-                json={"type": "assign_staff", "params": {"staff": staff, "task": "prepare_room", "target": "room-303"}},
+                json=action,
             )
 
         events = [e for t in client.get(f"/timelines/{timeline_id}/history").json()["turns"] for e in t["cascade"]]
@@ -159,7 +159,7 @@ def test_fork_a_timeline_and_read_the_run_tree(tmp_path):
     with TestClient(create_app(tmp_path / "api-fork.rl")) as client:
         main = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         lee_to_303 = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
-        idle = {"type": "assign_staff", "params": {"staff": "staff-desk", "task": "prepare_room", "target": "room-303"}}
+        idle = IDLE_ACTIONS[0]
         client.post(f"/timelines/{main}/actions", json=idle)
         client.post(f"/timelines/{main}/actions", json=lee_to_303)
 
@@ -171,7 +171,7 @@ def test_fork_a_timeline_and_read_the_run_tree(tmp_path):
         assert client.get(f"/timelines/{branch}").json()["run_id"] == "run-1"
         world = client.get(f"/timelines/{branch}/world").json()
         assert next(e for e in world["entities"] if e["id"] == "guest-lee")["props"]["satisfaction"] == 65
-        played = client.post(f"/timelines/{branch}/actions", json=idle).json()
+        played = client.post(f"/timelines/{branch}/actions", json=IDLE_ACTIONS[1]).json()
         assert (played["turn"], played["sim_time"]) == (2, 20)
         assert [t["number"] for t in client.get(f"/timelines/{branch}/history").json()["turns"]] == [1, 2]
 
@@ -199,18 +199,17 @@ def test_score_is_provisional_while_playing_then_final_with_evidence(tmp_path):
         assert provisional.status_code == 200
         assert (provisional.json()["provisional"], provisional.json()["total"], provisional.json()["max"]) == (True, 72, 100)
 
-        staff = ["staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper"]
-        for s in staff:
-            client.post(url, json={"type": "assign_staff", "params": {"staff": s, "task": "prepare_room", "target": "room-303"}})
+        for action in IDLE_ACTIONS:
+            client.post(url, json=action)
 
         final = client.get(f"/timelines/{timeline_id}/score").json()
-        assert (final["provisional"], final["total"], final["max"]) == (False, 52, 100)
+        assert (final["provisional"], final["total"], final["max"]) == (False, 56, 100)
         assert [line["objective"] for line in final["lines"]] == [
             "VIP experience", "Fair treatment of displaced guests", "Budget discipline", "Staff wellbeing", "Reputation",
         ]
         vip = final["lines"][0]
         assert (vip["points"], vip["max"]) == (14, 30)
-        assert vip["evidence"] == ["run-1-t1-ev-35", "run-1-t1-ev-36", "run-1-t1-ev-37"]
+        assert vip["evidence"] == ["run-1-t1-ev-33", "run-1-t1-ev-34", "run-1-t1-ev-35"]
         assert vip["highlight"] == ["guest-vip-lead", "guest-vip-2", "guest-vip-3"]
         assert client.get(f"/timelines/{timeline_id}/score").json() == final
 
@@ -220,10 +219,9 @@ def test_score_is_provisional_while_playing_then_final_with_evidence(tmp_path):
 def test_compare_two_branches_score_first_then_the_graph(tmp_path):
     with TestClient(create_app(tmp_path / "api-compare.rl")) as client:
         main = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
-        idle = {"type": "assign_staff", "params": {"staff": "staff-desk", "task": "prepare_room", "target": "room-303"}}
         lee = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
-        client.post(f"/timelines/{main}/actions", json=idle)
-        client.post(f"/timelines/{main}/actions", json=idle)
+        client.post(f"/timelines/{main}/actions", json=IDLE_ACTIONS[0])
+        client.post(f"/timelines/{main}/actions", json=IDLE_ACTIONS[1])
         branch = client.post(f"/timelines/{main}/fork", json={"at_turn": 1}).json()["timeline_id"]
         client.post(f"/timelines/{branch}/actions", json=lee)
 
@@ -233,12 +231,12 @@ def test_compare_two_branches_score_first_then_the_graph(tmp_path):
         body = response.json()
         assert (body["a"], body["b"], body["run_id"], body["shared_turn"]) == (main, branch, "run-1", 1)
         assert body["score"]["provisional"] is True
-        assert (body["score"]["total_a"], body["score"]["total_b"], body["score"]["delta"]) == (62, 71, 9)
+        assert (body["score"]["total_a"], body["score"]["total_b"], body["score"]["delta"]) == (65, 71, 6)
         assert body["score"]["lines"][1] == {
             "objective": "Fair treatment of displaced guests", "a": 0, "b": 6, "delta": 6, "max": 25,
         }
         assert [e["id"] for e in body["entities"]] == [
-            "guest-lee", "hotel", "room-203", "room-303", "staff-desk",
+            "guest-lee", "room-203", "room-303", "staff-housekeeper",
         ]
         assert body["entities"][0]["properties"] == [{"property": "satisfaction", "a": 60, "b": 55}]
         assert body["events_b"][0]["type"] == "guest_relocated"

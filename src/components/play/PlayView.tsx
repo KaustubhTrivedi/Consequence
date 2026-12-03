@@ -15,24 +15,31 @@ import { CallStage } from "./CallStage";
 import { decisionsStoreKey } from "./decisionSentences";
 import { Clock, Decisions, Facts, Reachable, Waiting } from "./LightView";
 import { ShiftSummary } from "./ShiftSummary";
-import { useCallCard } from "./useCallCard";
+import { useCallCards } from "./useCallCards";
 
 /** Every query of one Timeline's play screen shares this prefix, so one invalidation re-reads them all. */
 const playKey = (timelineId: string) => ["play", timelineId];
 
-export function PlayView({
-	timelineId,
-	onPlayAgain,
-	playingAgain,
-	onDecision,
-}: {
+/** The play screen for one Timeline. Keyed by it, so a new shift (or a switch of Timeline) starts from a clean screen. */
+export function PlayView(props: PlayViewProps) {
+	return <TimelinePlay key={props.timelineId} {...props} />;
+}
+
+interface PlayViewProps {
 	timelineId: string;
 	/** Shown at the end of the shift. */
 	onPlayAgain?: () => void;
 	playingAgain?: boolean;
 	/** Told of each decision's own sentence as it commits (judge mode captions the graph with it). */
 	onDecision?: (actionId: string, sentence: string) => void;
-}) {
+}
+
+function TimelinePlay({
+	timelineId,
+	onPlayAgain,
+	playingAgain,
+	onDecision,
+}: PlayViewProps) {
 	const queryClient = useQueryClient();
 	const status = useQuery({
 		queryKey: [...playKey(timelineId), "status"],
@@ -93,9 +100,11 @@ export function PlayView({
 		[history.data, sentences, world.data],
 	);
 
-	const { card, setCard, dismiss } = useCallCard(
+	const { cards, close, dismiss } = useCallCards(
 		calls.isSuccess ? calls.data.current : undefined,
 	);
+	// The call the trainee just answered or placed: focus moves into it.
+	const [focusId, setFocusId] = useState<string | null>(null);
 	const names = useMemo(
 		() => new Map((calls.data?.reachable ?? []).map((c) => [c.uid, c.name])),
 		[calls.data],
@@ -103,6 +112,7 @@ export function PlayView({
 
 	const call = useMutation({
 		mutationFn: (character: string) => openConversation(timelineId, character),
+		onSuccess: (opened) => setFocusId(opened.id),
 		// A 409 means someone rang first: the refresh shows it.
 		onSettled: () => refresh(),
 	});
@@ -124,7 +134,7 @@ export function PlayView({
 		);
 
 	return (
-		<div className="@container flex flex-col gap-5 p-4 sm:p-6">
+		<div className="@container flex min-w-0 flex-col gap-5 p-4 sm:p-6">
 			<header className="flex flex-col gap-3">
 				{status.data ? (
 					<Clock status={status.data} />
@@ -134,7 +144,7 @@ export function PlayView({
 				<Facts facts={world.data ? keyFacts(world.data) : undefined} />
 			</header>
 			<div className="grid gap-5 @3xl:grid-cols-[minmax(0,1fr)_18rem]">
-				<div className="flex flex-col gap-4">
+				<div className="flex min-w-0 flex-col gap-4">
 					{status.data && ended && (
 						<ShiftSummary
 							status={status.data}
@@ -146,23 +156,25 @@ export function PlayView({
 					)}
 					<CallStage
 						timelineId={timelineId}
-						ringing={calls.data?.current ?? null}
-						card={card}
+						ringing={calls.data?.current}
+						cards={cards}
 						nameOf={(uid) => names.get(uid) ?? uid}
 						onChanged={refresh}
 						onDecision={(actionId, sentence) => {
 							setSentences((prev) => ({ ...prev, [actionId]: sentence }));
 							onDecision?.(actionId, sentence);
 						}}
-						onHungUp={setCard}
+						onClosed={close}
 						onDismiss={dismiss}
+						onFocusCall={setFocusId}
+						focusId={focusId}
 						ended={ended}
 					/>
 					{calls.isError && !calls.data && (
 						<p className="text-red-700">Couldn't reach the hotel line.</p>
 					)}
 				</div>
-				<aside className="flex flex-col gap-5">
+				<aside className="flex min-w-0 flex-col gap-5">
 					<Waiting waiting={calls.data?.waiting ?? []} />
 					<Reachable
 						reachable={calls.data?.reachable ?? []}
