@@ -20,19 +20,24 @@ services:
       context: .
       target: api
     # On first start the store is a copy of the committed demo store; afterwards it's whatever the volume holds.
-    # Proxy headers: Traefik's X-Forwarded-For gives each visitor their own rate-limit bucket.
+    # Proxy headers: Traefik's X-Forwarded-For gives each visitor their own rate-limit bucket. uvicorn trusts
+    # that header only from FORWARDED_ALLOW_IPS (below).
     command:
       - sh
       - -c
       - >-
         if [ ! -f "$$CONSEQUENCE_STORE" ]; then cp /app/demo/hotel-crisis.rl "$$CONSEQUENCE_STORE"; fi;
-        exec uvicorn consequence.api:app --factory --host 0.0.0.0 --port 8000
-        --proxy-headers --forwarded-allow-ips '*'
+        exec uvicorn consequence.api:app --factory --host 0.0.0.0 --port 8000 --proxy-headers
     expose:
       - "8000"
     environment:
       CONSEQUENCE_STORE: /data/consequence.rl
       CONSEQUENCE_FRONTEND_ORIGIN: ${APP_URL:?Set APP_URL to the app's public URL}
+      # Who may set the visitor's IP through X-Forwarded-For. Traefik strips client-supplied forwarding
+      # headers, so trusting it is safe; anything else that can reach port 8000 could pick its own IP and
+      # dodge the per-visitor limit. Turn on Dokploy's Isolated Deployments so only Traefik and this app's
+      # services share the API's network, or set this to Traefik's exact address.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       CONSEQUENCE_LLM_MODEL: ${CONSEQUENCE_LLM_MODEL:-}

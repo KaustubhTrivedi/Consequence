@@ -94,7 +94,8 @@ class ClaudeProvider:
         if self._client is None:
             if not self.available:
                 raise ProviderUnavailable("ANTHROPIC_API_KEY is not set")
-            self._client = anthropic.Anthropic()
+            # No SDK retries: usage limits count one call per request, and a retry would spend uncounted.
+            self._client = anthropic.Anthropic(max_retries=0)
         return self._client
 
     def complete(self, system: str, user_text: str, tools: list[ToolSpec]) -> ToolCall | TextReply:

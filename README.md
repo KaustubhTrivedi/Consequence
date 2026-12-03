@@ -81,7 +81,7 @@ Tests and checks: `uv run pytest`, `npx tsc --noEmit -p .`, `npm run check`.
 Production runs `docker-compose.prod.yml`: the API and the web app as two services, each on its own subdomain with HTTPS from Dokploy's Traefik. Voice needs HTTPS, because browsers only grant the microphone to secure pages.
 
 1. **DNS.** Point two `A` records at your Dokploy server, e.g. `consequence.example.com` (app) and `api.consequence.example.com` (API).
-2. **Create the app.** In Dokploy, add a *Compose* service from this GitHub repo, choose the branch, and set the compose path to `docker-compose.prod.yml`.
+2. **Create the app.** In Dokploy, add a *Compose* service from this GitHub repo, choose the branch, and set the compose path to `docker-compose.prod.yml`. Turn on **Isolated Deployments**, so only Traefik and this app's own services can reach the API. The per-visitor limits trust the visitor IP that Traefik forwards, and isolation stops anything else from supplying one (or set `FORWARDED_ALLOW_IPS` to Traefik's exact address).
 3. **Domains.** In the Domains tab, add one domain per service with HTTPS on: `web` on port `3000`, `api` on port `8000`.
 4. **Environment.** In the Environment tab, set:
    - `APP_URL` (e.g. `https://consequence.example.com`) and `API_URL` (e.g. `https://api.consequence.example.com`). Both are required. `API_URL` is compiled into the web app, so changing it needs a redeploy.

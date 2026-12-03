@@ -157,3 +157,21 @@ def test_the_default_provider_prefers_anthropic_then_openrouter(monkeypatch):
 
     monkeypatch.delenv("OPENROUTER_API_KEY")
     assert isinstance(default_provider(), ClaudeProvider)
+
+
+def test_the_claude_client_never_retries_so_each_metered_call_is_one_upstream_request(monkeypatch):
+    # Usage limits count one call per request; SDK retries would spend more than was counted.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    attempts = []
+
+    def fail(request):
+        attempts.append(request)
+        return httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded_error", "message": "x"}})
+
+    llm = ClaudeProvider()
+    client = llm._get_client()
+    assert client.max_retries == 0
+    llm._client = client.with_options(http_client=httpx2.Client(transport=httpx2.MockTransport(fail)))
+    with pytest.raises(ProviderUnavailable):
+        llm.complete("s", "hi", [])
+    assert len(attempts) == 1
