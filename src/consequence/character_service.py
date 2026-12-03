@@ -208,10 +208,16 @@ def _tools(engine: Engine, character: Character) -> tuple[dict[str, Any], list[T
         kinds[name] = (character.entity, kind)
         tools.append(action_tool(kind, OWN_ACTION.format(description=kind.description, name=character.name)))
     for kind in engine.scenario.action_types:
-        if kind.performer == "participant":
+        if kind.performer == "participant" and _in_scope(character, kind.name):
             kinds[kind.name] = (PARTICIPANT, kind)
             tools.append(action_tool(kind, PARTICIPANT_ACTION.format(description=kind.description)))
     return kinds, [*tools, END_TOOL]
+
+
+def _in_scope(character: Character, action_type: str) -> bool:
+    """Whether the Participant may agree `action_type` aloud with `character` (None scope: any)."""
+    scope = character.participant_action_types
+    return scope is None or action_type in scope
 
 
 def _messages(conversation: ConversationView, line: str, note: str | None = None) -> list[ChatMessage]:

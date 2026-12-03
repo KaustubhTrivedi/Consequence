@@ -233,6 +233,9 @@ class Character:
     recap: Callable[[WorldReader, list[AgreedAction]], str] | None = None
     # The committed scripted call, played in scripted mode (no LLM) and by store regeneration.
     script: tuple[ScriptedExchange, ...] = ()
+    # The Participant Action types that can be agreed aloud in a Conversation with this Character, each with
+    # performer "participant". None: every Participant type. () : none.
+    participant_action_types: tuple[str, ...] | None = None
 
 
 def _no_suggestions(world: WorldReader) -> list[SuggestedAction]:
