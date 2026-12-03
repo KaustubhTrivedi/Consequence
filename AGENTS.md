@@ -40,7 +40,7 @@ Agreed:
 - Time advances in discrete Turns. Randomness comes only from a seeded RNG: the seed is stored on the Run, and each Turn's RNG is derived from the seed plus the Turn number, so a Branch shares its parent's rolls.
 - Rejected Actions are recorded with their reason.
 - Submission scope: decision → validation → cascade → causal explanation, plus branching and a comparison of two outcomes. Replay and multiple AI characters are stretch goals.
-- The demo UI centres on the world graph, with each Turn's cascade highlighted as a causal path. Chat is secondary.
+- Experience (owner decision, 2026-12-03; replaces "the demo UI centres on the world graph, chat is secondary"): the graph is the engine that runs the whole Scenario, and a regular user experiences it by talking to a voice model, not by reading the graph. A **judge mode** shows a split screen: the Scenario as the user experiences it on the left, and on the right the graph updating live, with each decision and its Cascade highlighted as a causal path, so judges see how the graph is structured and how the story moves. Details (who the user talks to, how decisions are confirmed by voice, what the user's screen shows, submission scope) are still to be settled.
 - Showcase premise: a burst pipe floods floor 2 an hour before a VIP wedding party checks in.
 - Scoring: a Scenario declares Objectives, which the engine evaluates deterministically from final world state and Event history. Every Score line traces back to Events. The engine term is Participant, and only showcase copy says "trainee".
 - A Timeline ends when its Scenario-defined End Condition is met or its turn cap is reached.
