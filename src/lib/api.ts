@@ -469,12 +469,31 @@ export interface ConversationProposal {
 	offer_id: string;
 }
 
+/** How an agreement in a reply is committed: confirmed by the Participant ("confirm", the developer view), or judged from their words and submitted by the server ("implicit", voice play). */
+export type CommitMode = "confirm" | "implicit";
+
+/** The commitment judge's verdict on the Proposal a reply offered (implicit mode). "unjudged": the judge was unavailable. */
+export interface Commitment {
+	verdict: "committed" | "unsure" | "not_committed" | "unjudged";
+	reason: string;
+	type: string;
+	params: Record<string, PropValue>;
+	actor: string;
+	paraphrase: string;
+	/** The server's submit of a committed Proposal. Null otherwise, or if the call moved on first (nothing recorded). */
+	result: ActionResult | null;
+	/** The committed decision as one plain sentence for the light view. */
+	sentence: string | null;
+}
+
 export interface SayResult {
 	reply: string;
 	proposal: ConversationProposal | null;
 	/** Whether the call closed with this exchange, and why. */
 	ended: boolean;
 	close_reason: string | null;
+	/** Present only in implicit mode, when the reply offered a Proposal. */
+	commitment?: Commitment;
 }
 
 /** One scripted exchange (scripted mode): the lines are in the Transcript already. */
@@ -518,10 +537,11 @@ export function openConversation(
 export function sayToCharacter(
 	conversationId: string,
 	text: string,
+	commit: CommitMode = "confirm",
 ): Promise<SayResult> {
 	return request(`/conversations/${encodeURIComponent(conversationId)}/say`, {
 		method: "POST",
-		body: JSON.stringify({ text }),
+		body: JSON.stringify({ text, commit }),
 	});
 }
 

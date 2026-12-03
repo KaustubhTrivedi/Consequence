@@ -73,6 +73,16 @@ Call {end} when the call is over. Never end the call in the same reply as an agr
 must still be on the call to confirm it.
 """
 
+# Implicit commitments (ADR-0005): nobody clicks to confirm. The simulation checks the participant's words instead.
+IMPLICIT_AGREEMENTS = """
+Your tools record an agreement. Call at most one tool, and only for something actually agreed in this \
+conversation, never for a mere suggestion or question: one of your own actions when you have agreed to do it, \
+or one of the participant's when they clearly committed to it aloud. The simulation then checks the \
+participant's own words before acting on it. Use entity ids exactly as they appear below, and read the \
+agreement back aloud in your reply, naming exactly who and what it involves. Call {end} when the call is over. \
+Never end the call in the same reply as an agreement: it would be lost.
+"""
+
 # The last exchange has no tools, so its prompt mentions none.
 LAST_EXCHANGE = """
 This is the last exchange of the call: wrap up briefly and say goodbye. Nothing more can be agreed.
@@ -116,8 +126,14 @@ class CharacterService:
     def __init__(self, provider: LLMProvider) -> None:
         self._provider = provider
 
-    def say(self, engine: Engine, conversation_id: str, text: str) -> Reply:
+    def say(
+        self, engine: Engine, conversation_id: str, text: str, implicit: bool = False, note: str | None = None
+    ) -> Reply:
         """The Participant says `text`; the Character replies, and both lines join the Transcript.
+
+        `implicit`: nobody confirms a Proposal by clicking; the commitment judge reads the Participant's words
+        instead (ADR-0005), and the Character is told so. `note` is a system note for this exchange only, read
+        before the Participant's line and never saved to the Transcript.
 
         Raises ConversationClosed for a closed Conversation, ConversationChanged if another exchange or
         note was saved while this one was in progress, and ProviderUnavailable if the LLM is, in which
@@ -138,13 +154,15 @@ class CharacterService:
             name=character.name,
             who_called=_who_called(conversation),
             note=NOTE_PREFIX,
-            agreements=LAST_EXCHANGE if last else AGREEMENTS.format(end=END_CONVERSATION),
+            agreements=LAST_EXCHANGE if last else (IMPLICIT_AGREEMENTS if implicit else AGREEMENTS).format(
+                end=END_CONVERSATION
+            ),
             persona=character.persona or "(no persona)",
             briefing=engine.character_briefing(conversation.timeline_id, character.entity) or "(nothing)",
         )
         # On the last exchange nothing can be agreed: the call closes before a Proposal could be confirmed.
         kinds, tools = ({}, []) if last else _tools(engine, character)
-        reply = self._provider.converse(system, _messages(conversation, line), tools)
+        reply = self._provider.converse(system, _messages(conversation, line, note), tools)
 
         spoken = _spoken(reply.text, reply.cut_off)
         call = reply.tool_call
@@ -196,15 +214,17 @@ def _tools(engine: Engine, character: Character) -> tuple[dict[str, Any], list[T
     return kinds, [*tools, END_TOOL]
 
 
-def _messages(conversation: ConversationView, line: str) -> list[ChatMessage]:
-    """The Transcript and the new line as alternating messages, starting with the Participant.
+def _messages(conversation: ConversationView, line: str, note: str | None = None) -> list[ChatMessage]:
+    """The Transcript and the new line as alternating messages, starting with the Participant, with `note`, if
+    any, as a system note just before the new line.
 
     A system note goes on the Participant's side, marked as such. A Participant line is quoted as data, so it
     can't pass for one; the Transcript itself keeps the line as said. Consecutive lines on the same side are merged, and a Transcript the Character started opens with a
     placeholder for the Participant.
     """
     messages: list[ChatMessage] = []
-    lines = [*conversation.transcript, TranscriptLine(PARTICIPANT, line)]
+    noted = [TranscriptLine(SYSTEM, note)] if note else []
+    lines = [*conversation.transcript, *noted, TranscriptLine(PARTICIPANT, line)]
     for x in lines:
         if x.speaker == SYSTEM:
             role, text = "user", f"{NOTE_PREFIX} {x.text}"
@@ -222,9 +242,13 @@ def _messages(conversation: ConversationView, line: str) -> list[ChatMessage]:
 
 
 def _quoted(text: str) -> str:
-    """A Participant line as the Character reads it: a JSON string, quotes and line breaks escaped, so it stays
-    on one line, inside its quotes."""
-    return PARTICIPANT_SAID.format(quoted=json.dumps(text, ensure_ascii=False).translate(_UNICODE_BREAKS))
+    """A Participant line as the Character reads it."""
+    return PARTICIPANT_SAID.format(quoted=quote(text))
+
+
+def quote(text: str) -> str:
+    """A line as data: a JSON string, quotes and line breaks escaped, so it stays on one line, inside its quotes."""
+    return json.dumps(text, ensure_ascii=False).translate(_UNICODE_BREAKS)
 
 
 def _spoken(text: str, cut_off: bool) -> str:
