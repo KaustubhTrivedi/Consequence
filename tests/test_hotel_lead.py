@@ -8,6 +8,7 @@ from consequence.engine import Engine
 from consequence.graph_store import GraphStore
 from consequence.scenario import EntitySpec, World
 from consequence.scenarios.hotel import HOTEL, AcceptRoomChange, build_world
+from idling import IDLE_ACTIONS
 
 LEAD = "guest-vip-lead"
 
@@ -67,8 +68,8 @@ def test_the_lead_moves_a_reservation_to_a_free_room_and_it_is_honoured_at_t_plu
     assert reserved(engine, timeline, "res-202") == ["room-303"]
 
     # Five more Turns, preparing the room the party now expects; the party arrives at T+60.
-    for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk"):
-        last = engine.submit(timeline, "assign_staff", {"staff": staff, "task": "prepare_room", "target": "room-303"})
+    for action in IDLE_ACTIONS[:5]:
+        last = engine.submit(timeline, action["type"], action["params"])
         assert last.status == "accepted"
     assert last.ended
 
@@ -163,8 +164,8 @@ def test_a_reservation_moved_to_the_suite_keeps_it_and_no_two_parties_share_a_ro
 
     moved = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-204", "room": "room-501"})
     assert moved.status == "accepted"
-    for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk"):
-        last = engine.submit(timeline, "assign_staff", {"staff": staff, "task": "prepare_room", "target": "room-303"})
+    for action in IDLE_ACTIONS[:5]:
+        last = engine.submit(timeline, action["type"], action["params"])
     assert last.ended
 
     outcomes = {

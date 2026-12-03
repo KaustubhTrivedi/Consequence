@@ -5,8 +5,8 @@ import pytest
 from consequence.engine import Engine
 from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL
+from idling import IDLE_ACTIONS
 
-IDLERS = ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper")
 
 
 @pytest.fixture
@@ -17,8 +17,8 @@ def game(tmp_path):
     store.close()
 
 
-def idle(engine, timeline, staff):
-    return engine.submit(timeline, "assign_staff", {"staff": staff, "task": "prepare_room", "target": "room-303"})
+def idle(engine, timeline, action):
+    return engine.submit(timeline, action["type"], action["params"])
 
 
 def lee(engine, timeline):
@@ -35,10 +35,10 @@ def snapshot(engine, timeline):
 
 def test_a_branch_forked_at_turn_1_has_the_hotel_as_it_was_after_turn_1(game):
     engine, main = game
-    idle(engine, main, IDLERS[0])
+    idle(engine, main, IDLE_ACTIONS[0])
     after_one = snapshot(engine, main)
     engine.submit(main, "relocate_guest", {"guest": "guest-lee", "room": "room-303"})
-    idle(engine, main, IDLERS[1])
+    idle(engine, main, IDLE_ACTIONS[1])
     assert lee(engine, main)["satisfaction"] == 55
 
     branch = engine.fork(main, 1).timeline_id
@@ -50,8 +50,8 @@ def test_a_branch_forked_at_turn_1_has_the_hotel_as_it_was_after_turn_1(game):
 
 def test_a_branch_forked_at_turn_1_plays_turn_2_at_t_plus_20_and_the_parent_is_untouched(game):
     engine, main = game
-    idle(engine, main, IDLERS[0])
-    idle(engine, main, IDLERS[1])
+    idle(engine, main, IDLE_ACTIONS[0])
+    idle(engine, main, IDLE_ACTIONS[1])
     parent_world = snapshot(engine, main)
     parent_history = engine.history(main)
 
@@ -68,10 +68,10 @@ def test_a_branch_forked_at_turn_1_plays_turn_2_at_t_plus_20_and_the_parent_is_u
 def test_the_same_decisions_after_a_fork_reproduce_the_parents_outcome(game):
     engine, main = game
     plan = [
-        ("assign_staff", {"staff": IDLERS[0], "task": "prepare_room", "target": "room-303"}),
+        ("assign_staff", IDLE_ACTIONS[0]["params"]),
         ("relocate_guest", {"guest": "guest-lee", "room": "room-303"}),
-        ("assign_staff", {"staff": IDLERS[1], "task": "prepare_room", "target": "room-303"}),
-        ("assign_staff", {"staff": IDLERS[2], "task": "prepare_room", "target": "room-303"}),
+        ("assign_staff", IDLE_ACTIONS[1]["params"]),
+        ("assign_staff", IDLE_ACTIONS[2]["params"]),
     ]
     for kind, params in plan:
         assert engine.submit(main, kind, params).status == "accepted"
@@ -89,8 +89,8 @@ def test_the_same_decisions_after_a_fork_reproduce_the_parents_outcome(game):
 
 def test_forking_the_ended_timeline_one_turn_before_the_end_lets_a_different_decision_play_out(game):
     engine, main = game
-    for staff in IDLERS:
-        idle(engine, main, staff)
+    for action in IDLE_ACTIONS:
+        idle(engine, main, action)
     assert engine.timeline_status(main).status == "ended"
 
     at_end = engine.fork(main, 6).timeline_id
