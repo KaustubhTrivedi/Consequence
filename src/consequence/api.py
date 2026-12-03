@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from consequence import commitments
+from consequence import commitments, conversations
 from consequence.character_service import MAX_LINE_CHARS, CharacterService
 from consequence.character_service import Proposal as CharacterProposal
 from consequence.engine import (
@@ -56,7 +56,7 @@ from consequence.llm import LLMProvider, ProviderUnavailable, default_provider
 from consequence.offers import REFUSED_BEFORE_RECORDING, NotOffered, Offer, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
-from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, play_next
+from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, ScriptOutdated, play_next
 from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider
 from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
 
@@ -125,10 +125,11 @@ class CommitmentResult(BaseModel):
     malformed. Only a committed Proposal is submitted, by the server, exactly as offered and linked to the call:
     `result` is the Action's result, accepted or rejected, and `sentence` says it plainly for the light view.
 
-    `line` is what the Character says next, made by the server from the offer (no LLM) and saved to the Transcript
-    after `reply`, for the client to speak after it: the outcome, the refusal and why, or (unsure) a read-back of
-    the exact terms to confirm. Null when there is nothing to say (not committed, unjudged), and, like `result` and
-    `sentence`, when the call moved on before it could be done (nothing was recorded then).
+    `line` is what the Character says next, made by the server from the offer in the Scenario's plain words (no LLM)
+    and saved to the Transcript after `reply`, for the client to speak after it: the outcome, the refusal and why, a
+    read-back of the exact terms to confirm (unsure), or a plain question about them (not committed). Null when the
+    judge gave no verdict (unjudged: the card stands instead), and, like `result` and `sentence`, when the call moved
+    on before it could be done (nothing was recorded then).
     """
 
     verdict: Literal["committed", "unsure", "not_committed", "unjudged"]
@@ -537,7 +538,6 @@ def create_app(
         offer = Offer(proposal.type, proposal.params, proposal.actor)
         what = {"type": offer.type, "params": offer.params, "actor": offer.actor, "paraphrase": proposal.paraphrase}
         offer_terms = commitments.terms(sim, call.timeline_id, offer)
-        said = commitments.read_back(offer, offer_terms)
         lines = call.transcript[:generation]
         # A bare yes counts only as the very next line after the server's read-back of exactly this offer.
         after_read_back = (
@@ -551,35 +551,42 @@ def create_app(
         if judgement is None:
             return CommitmentResult(verdict="unjudged", reason="", **what)
         verdict = CommitmentResult(verdict=judgement.verdict, reason=judgement.reason, **what)
-        if judgement.verdict == commitments.UNSURE:
-            clarify = commitments.CLARIFY.format(read_back=said)
-            if not say_next(sim, call, clarify, generation):
+        # The offer in the Scenario's plain words, as the Character says it and the light view shows it.
+        action = sim.describe_action(call.timeline_id, offer.type, offer.params, offer.actor)
+        if judgement.verdict in (commitments.UNSURE, commitments.NOT_COMMITTED):
+            # Read the offer back to confirm (unsure), or ask about it plainly (not committed) rather than leave the
+            # tentative reply hanging. Either way a yes to it confirms exactly this offer.
+            question = (
+                commitments.clarify(offer, action) if judgement.verdict == commitments.UNSURE
+                else commitments.ask(offer, action)
+            )
+            if not say_next(sim, call, question, generation):
                 return verdict
             # Attached only while this exchange's offer is still the call's current one, after every close.
             sim.while_open(
                 call.id,
-                lambda: offers.attach(call.id, offer_id, generation, commitments.ReadBack(offer, clarify, generation + 1)),
+                lambda: offers.attach(call.id, offer_id, generation, commitments.ReadBack(offer, question, generation + 1)),
                 generation + 1,
             )
-            return verdict.model_copy(update={"line": clarify})
-        if judgement.verdict != commitments.COMMITTED:
-            return verdict
+            return verdict.model_copy(update={"line": question})
         try:
             result = redeem(sim, call.timeline_id, call.id, offer_id, offer, offer.params)
         except (NotOffered, ConversationChanged, *REFUSED_BEFORE_RECORDING):
             return verdict
         if isinstance(result, Rejected):
-            line, outcome = commitments.REFUSED.format(reasons="; ".join(result.reasons)), result.reasons
+            line, outcome = commitments.refused(result.reasons), result.reasons
         else:
-            line, outcome = commitments.DONE.format(read_back=said), None
+            line, outcome = commitments.done(offer, action), None
         # The Turn may have added its refusal note, and an ending Turn closes the call: then nothing is said.
         now = sim.conversation(call.id)
         added = now.transcript[generation:]
         spoken = len(added) <= 1 and all(x.speaker == SYSTEM for x in added) and say_next(
             sim, call, line, len(now.transcript)
         )
+        performer = conversations.character(sim.scenario, call.character).name
         return verdict.model_copy(update={
-            "result": result, "sentence": commitments.sentence(said, outcome), "line": line if spoken else None,
+            "result": result, "sentence": commitments.sentence(offer, action, performer, outcome),
+            "line": line if spoken else None,
         })
 
     def say_next(sim: Engine, call: ConversationView, line: str, after: int) -> bool:
@@ -646,9 +653,9 @@ def create_app(
                 request, sim, call, proposal, offer_id, reply.generation,
                 pending if isinstance(pending, commitments.ReadBack) else None,
             )
-            if commitment.verdict in (commitments.COMMITTED, commitments.UNSURE):
-                # The server used the offer, or read it back (a newer line, so the card is out of date), or found the
-                # call had moved on: there is no card left to confirm.
+            if commitment.verdict != "unjudged":
+                # The server used the offer, or read it back or asked about it (a newer line, so the card is out of
+                # date), or found the call had moved on: there is no card left to confirm. Unjudged, the card stands.
                 proposal = None
         return SayResult(
             reply=reply.text,
@@ -667,7 +674,8 @@ def create_app(
 
         Like `say`, it replaces the call's earlier offers with the agreement the script reaches here (if any),
         which is confirmed as an ordinary, fully validated Action. 409 if the call isn't open, the script is
-        played in full, a line the script didn't write is in the Transcript, or another line got in first; 422 if the Character has no script.
+        played in full, a line the script didn't write is in the Transcript, the next exchange's lines no longer fit the world
+        (the detail says why; nothing is played), or another line got in first; 422 if the Character has no script.
         """
         sim = engine(request)
         try:
@@ -675,7 +683,7 @@ def create_app(
             call = sim.conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
-        except (ConversationClosed, ConversationChanged, ScriptExhausted, ScriptDiverged) as err:
+        except (ConversationClosed, ConversationChanged, ScriptExhausted, ScriptDiverged, ScriptOutdated) as err:
             raise HTTPException(409, str(err)) from err
         except NoScript as err:
             raise HTTPException(422, str(err)) from err

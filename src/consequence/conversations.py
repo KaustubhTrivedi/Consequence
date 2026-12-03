@@ -339,8 +339,9 @@ def check_provenance(
     action_type: str,
     conversation_id: str | None,
     agreed_at: int | None = None,
-) -> None:
-    """Refuse, before anything is recorded, a submit that can't have been agreed where it claims.
+) -> ConversationView | None:
+    """Refuse, before anything is recorded, a submit that can't have been agreed where it claims. Returns the
+    Conversation it was agreed in, or None for a submit outside any call.
 
     A Character acts only through an open Conversation with it, in this Timeline. A submit through a
     Conversation must name an open call held in this Timeline (a call a Branch only inherits is its parent's),
@@ -356,7 +357,7 @@ def check_provenance(
         speaker = next((c for c in scenario.characters if c.entity == actor), None)
         if speaker is not None:
             raise ConversationMismatch(f"{speaker.name} can act only through an open Conversation with them")
-        return
+        return None
     conversation = _require_open(tx, conversation_id)
     if conversation.timeline_id != timeline_id:
         raise ConversationMismatch(f"conversation {conversation_id} is held in timeline {conversation.timeline_id}")
@@ -368,6 +369,7 @@ def check_provenance(
         raise ConversationChanged(
             f"a newer line has been said in conversation {conversation_id} since this was agreed"
         )
+    return conversation
 
 
 def link_agreed(tx: Transaction, action_id: str, conversation_id: str | None) -> None:

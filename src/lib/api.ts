@@ -484,7 +484,7 @@ export interface Commitment {
 	result: ActionResult | null;
 	/** The committed decision as one plain sentence for the light view. */
 	sentence: string | null;
-	/** What the Character says next, made by the server and saved to the Transcript: the outcome, the refusal, or a read-back to confirm. Speak it after `reply`. Null when there is nothing to say. */
+	/** What the Character says next, made by the server and saved to the Transcript: the outcome, the refusal, a read-back to confirm (unsure), or a plain question about the offer (not committed). Speak it after `reply`. Null when unjudged (the card stands) or the call moved on. */
 	line: string | null;
 }
 
@@ -547,7 +547,7 @@ export function sayToCharacter(
 	});
 }
 
-/** Scripted mode: play the Character's next scripted exchange. Never calls the LLM. A 409 means the call closed or moved on, or the script is done or no longer matches the Transcript. */
+/** Scripted mode: play the Character's next scripted exchange. Never calls the LLM. A 409 means the call closed or moved on, the script is done or no longer matches the Transcript, or its next lines no longer fit the world (the detail says why). */
 export function playScriptedNext(
 	conversationId: string,
 ): Promise<ScriptedResult> {

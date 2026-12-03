@@ -210,7 +210,7 @@ def test_the_lees_briefing_has_their_room_and_what_they_were_offered_but_nothing
     for known in ("[id guest-lee]", "Room 203 [id room-203]", "flooded", "No refunds [id policy-no-refunds]", "room-303"):
         assert known in before
     assert "Nothing has been offered to you yet" in before
-    assert "Compensation worth 100 while you wait to be moved" in after
+    assert "- A meal worth 100." in after
     for briefing in (before, after):
         for unknown in ("budget", "5000", "staff-", "res-", "Wedding", "contractor", "Ana", "Okafor", "satisfaction"):
             assert unknown not in briefing
@@ -318,25 +318,6 @@ def test_the_housekeepers_script_pushes_back_over_her_hours_until_the_cap_is_lif
         ("accepted", "override_policy", {"policy": "policy-overtime"}, PARTICIPANT),
         ("accepted", "assign_staff", {"staff": HOUSEKEEPER, "task": "prepare_room", "target": "room-501"}, PARTICIPANT),
     ]
-
-
-def test_every_scripted_agreement_keeps_to_what_its_character_can_agree():
-    """A scope names Action types, not staff or policies, so the scripts are held to the rest here."""
-    allowed = {
-        TECHNICIAN: lambda t, p: t == "call_contractor" or (t == "assign_staff" and p["staff"] == TECHNICIAN
-                                                             and p["task"] == "assist_repair"),
-        LEES: lambda t, p: (t in ("relocate_guest", "compensate_guest") and p["guest"] == LEES)
-        or (t == "override_policy" and p["policy"] == "policy-no-refunds"),
-        HOUSEKEEPER: lambda t, p: (t == "assign_staff" and p["staff"] == HOUSEKEEPER
-                                   and p["task"] in ("prepare_room", "guest_services"))
-        or (t == "override_policy" and p["policy"] == "policy-overtime"),
-        LEAD: lambda t, p: t == "accept_room_change" or (t == "compensate_guest" and p["guest"] == LEAD),
-    }
-    for character in HOTEL.characters:
-        assert character.script, character.name
-        for step in character.script:
-            if step.proposal is not None:
-                assert allowed[character.entity](step.proposal.type, step.proposal.params), (character.name, step)
 
 
 def test_a_scripted_play_through_of_the_whole_cast_reaches_all_six_action_types(game):

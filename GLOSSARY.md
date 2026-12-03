@@ -39,7 +39,7 @@ The person who plays a **Run** and confirms every **Action** before it is submit
 _Avoid_: Player, user, trainee (outside showcase copy)
 
 **Character**:
-A **Scenario**-defined persona, played by an LLM, who speaks for one world entity. A Character acts only inside a **Conversation**, and only through the **Action** types the Scenario allows it.
+A **Scenario**-defined persona, played by an LLM, who speaks for one world entity. A Character acts only inside a **Conversation**, and only through the **Action** types the Scenario allows it. What can be agreed in a call with a Character is held to its agreement limits: each Character agrees only what is theirs to agree (its own work, its own guests, its own policies), and anything else is a **Rejected Action** whose reason says whom to ask.
 _Avoid_: NPC, agent, bot
 
 **Actor**:

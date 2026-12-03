@@ -24,8 +24,9 @@ LEAD = "guest-vip-lead"
 MEAL = {"guest": LEAD, "kind": "meal", "amount": 200}
 VERDICT = commitments.VERDICT_TOOL.name
 TENTATIVE = "Let me check that."
-MEAL_READ_BACK = "you compensate guest, guest Wedding party lead, kind meal, amount 200"
-CLARIFY_MEAL = f"Just so I have it exactly: {MEAL_READ_BACK}. Is that right?"
+MEAL_SAID = "give the wedding party lead a meal worth 200"
+CLARIFY_MEAL = f"Just so I have it exactly: you'll {MEAL_SAID}. Is that right?"
+ASK_MEAL = f"Do you want to {MEAL_SAID}?"
 MEAL_EVIDENCE = {"guest": "for you", "kind": "Dinner", "amount": "$200"}
 
 
@@ -139,8 +140,8 @@ def test_a_committed_concession_is_submitted_by_the_server_and_its_outcome_said(
         assert commitment["verdict"] == "committed"
         assert (commitment["type"], commitment["params"], commitment["actor"]) == ("compensate_guest", MEAL, PARTICIPANT)
         assert commitment["result"]["status"] == "accepted" and commitment["result"]["actor"] == PARTICIPANT
-        assert commitment["line"] == f"That's done: {MEAL_READ_BACK}."
-        assert commitment["sentence"] == f"Agreed: {MEAL_READ_BACK[0].upper()}{MEAL_READ_BACK[1:]}."
+        assert commitment["line"] == f"All right, that's settled: you'll {MEAL_SAID}."
+        assert commitment["sentence"] == f"Agreed: you'll {MEAL_SAID}."
         # The server used the offer itself: there is nothing left to confirm.
         assert result["proposal"] is None
         assert agreed_in(client, conversation) == [(commitment["result"]["action_id"], "accepted", PARTICIPANT)]
@@ -161,7 +162,8 @@ def test_a_committed_character_action_carries_the_character(tmp_path):
 
         assert commitment["actor"] == LEAD
         assert commitment["result"]["status"] == "accepted" and commitment["result"]["actor"] == LEAD
-        assert commitment["line"] == "That's done: I accept room change, reservation Reservation 202, room Room 303."
+        assert commitment["line"] == "All right, that's settled: I'll take Room 303 for Reservation 202."
+        assert commitment["sentence"] == "Agreed: Wedding party lead will take Room 303 for Reservation 202."
         assert agreed_in(client, conversation) == [(commitment["result"]["action_id"], "accepted", LEAD)]
 
 
@@ -179,7 +181,7 @@ def test_a_refused_commitment_is_said_with_its_reason_and_can_be_spoken(tmp_path
         assert commitment["result"]["reasons"] == ["Room 201 is flooded"]
         assert commitment["line"] == "I'm sorry, that can't be done: Room 201 is flooded."
         assert commitment["sentence"] == (
-            "Not possible: I accept room change, reservation Reservation 202, room Room 201 (Room 201 is flooded)."
+            "Not possible: Wedding party lead can't take Room 201 for Reservation 202 (Room 201 is flooded)."
         )
         assert agreed_in(client, conversation) == [(commitment["result"]["action_id"], "rejected", LEAD)]
         [record] = client.get(f"/timelines/{timeline}/history").json()["rejected_after"]
@@ -211,8 +213,7 @@ def test_conflicting_terms_are_not_committed_and_the_offer_is_read_back(tmp_path
         assert "amount" in commitment["reason"]
         assert commitment["result"] is None and commitment["sentence"] is None
         assert commitment["line"] == (
-            "Just so I have it exactly: you compensate guest, guest Wedding party lead, kind meal, amount 500. "
-            "Is that right?"
+            "Just so I have it exactly: you'll give the wedding party lead a meal worth 500. Is that right?"
         )
         assert actions_in_graph(client) == 0
         assert transcript(client, conversation)[-1] == (LEAD, commitment["line"])
@@ -354,20 +355,41 @@ def test_a_failed_or_malformed_judgement_is_unjudged_and_the_reply_stands(tmp_pa
         assert len(transcript(client, conversation)) == 2
 
 
-def test_not_committed_changes_nothing_and_says_nothing(tmp_path):
-    provider = Judged([meal()], [verdict("not_committed", "A question.")])
+def test_not_committed_changes_nothing_and_the_character_asks_plainly(tmp_path):
+    """After the Character's tentative reply, a verdict of not committed would leave it hanging. The server asks the
+    plain question instead (Consequence-aa8.13, proposal), as a read-back of exactly the offer, so a yes commits."""
+    provider = Judged([meal(), meal()], [verdict("not_committed", "A question."), verdict("committed", "Yes to it.")])
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
         _, conversation = call(client)
 
         result = say(client, conversation, "What would you like for dinner?")
-        say(client, conversation, "Hm.")
 
         assert result["commitment"]["verdict"] == "not_committed"
-        assert result["commitment"]["line"] is None
+        assert result["commitment"]["line"] == ASK_MEAL
+        assert (result["commitment"]["result"], result["commitment"]["sentence"]) == (None, None)
         assert actions_in_graph(client) == 0
-        assert len(transcript(client, conversation)) == 4
+        assert transcript(client, conversation)[-2:] == [(LEAD, TENTATIVE), (LEAD, ASK_MEAL)]
+        # The question overtook the card, as a read-back does.
+        assert result["proposal"] is None
+
+        answered = say(client, conversation, "Yes.")
+
+        assert answered["commitment"]["verdict"] == "committed"
+        assert answered["commitment"]["result"]["status"] == "accepted"
     _, messages, _ = provider.chats[1]
-    assert "[System note]" not in messages[-1].text
+    assert messages[-1].text.startswith(f"[System note] {commitments.READ_BACK_NOTE}")
+    _, user_text, _ = provider.judged[1]
+    assert commitments.READ_BACK in user_text
+
+
+def test_a_characters_own_offer_not_committed_is_asked_about_in_its_own_voice(tmp_path):
+    provider = Judged([room()], [verdict("not_committed", "Only a question.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+
+        commitment = say(client, conversation, "Which room would suit you?")["commitment"]
+
+        assert commitment["line"] == "Do you want me to take Room 303 for Reservation 202?"
 
 
 # Usage limits: at most two LLM calls per exchange, the judge counted.
@@ -496,7 +518,7 @@ def test_the_judge_and_its_lines_are_domain_free():
     text = " ".join(
         [commitments.JUDGE_PROMPT, commitments.VERDICT_TOOL.description, commitments.READ_BACK,
          commitments.NO_READ_BACK, commitments.READ_BACK_NOTE, commitments.CLARIFY, commitments.DONE,
-         commitments.REFUSED]
+         commitments.REFUSED, commitments.ASK_PARTICIPANT, commitments.ASK_CHARACTER]
     ).lower()
     for word in ("hotel", "guest", "room", "wedding", "trainee", *(a.name for a in HOTEL.action_types)):
         assert word not in text
