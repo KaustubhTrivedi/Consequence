@@ -170,6 +170,31 @@ def test_a_characters_own_and_the_participants_tool_calls_carry_their_actors(cal
     assert [t.name for t in provider.calls[0][2]] == ["poke", "bump", "end_conversation"]
 
 
+def scoped_tool_names(store, scope):
+    scenario = replace(
+        KEEPERS,
+        action_types=(*KEEPERS.action_types, ActionType("hoist", "Hoist a counter.", Target, lambda w, p: [])),
+        characters=(replace(KEEPER, participant_action_types=scope),),
+    )
+    engine = Engine(store, scenario)
+    conversation = engine.open_conversation(engine.start_run(seed=1).timeline_id, "keeper").id
+    provider = Scripted()
+    CharacterService(provider).say(engine, conversation, "Hi")
+    return [t.name for t in provider.calls[0][2]]
+
+
+def test_a_character_offers_only_the_participant_actions_in_its_scope(store):
+    assert scoped_tool_names(store, ("hoist",)) == ["poke", "hoist", "end_conversation"]
+
+
+def test_a_scope_of_no_participant_actions_offers_only_its_own_and_end_conversation(store):
+    assert scoped_tool_names(store, ()) == ["poke", "end_conversation"]
+
+
+def test_a_character_with_no_scope_offers_every_participant_action(store):
+    assert scoped_tool_names(store, None) == ["poke", "bump", "hoist", "end_conversation"]
+
+
 def test_a_conversation_with_a_character_the_scenario_no_longer_has_is_unknown_character(store, call):
     _, conversation = call
     without = Engine(store, replace(KEEPERS, characters=()))
