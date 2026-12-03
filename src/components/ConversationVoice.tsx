@@ -248,6 +248,14 @@ export function useConversationVoice(conversationId: string, live: boolean) {
 			await element.play();
 		} catch (error) {
 			if (request.signal.aborted) return;
+			if (error instanceof ApiError && error.status === 503) {
+				// Speech was switched off on the server (a daily cap, or the key) since capabilities were read:
+				// route to text mode as the token path does, and read them again.
+				disableMicrophone();
+				setNote("Speech is unavailable right now. You can still type.");
+				void queryClient.invalidateQueries({ queryKey: ["capabilities"] });
+				return;
+			}
 			setAudioNote(
 				error instanceof DOMException && error.name === "NotAllowedError"
 					? "Press Play to hear the reply."
