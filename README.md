@@ -10,19 +10,21 @@ Consequence is an open-source, graph-native simulation engine for AI-powered int
 
 A burst pipe floods floor 2 an hour before a VIP wedding party checks in. You manage guests, rooms, reservations, staff, policies and a budget. Each Turn is one decision plus its whole Cascade: moving a guest costs them satisfaction, unhappy guests cost reputation, an unhappy enough guest may post a bad review (a seeded chance), and when the party arrives each reservation is honoured, upgraded or bumped. At the end the Timeline is scored on five Objectives, and each Score line points at the Events that earned it.
 
-The demo store holds one finished Run with two Timelines:
+The demo store holds one finished Run with two Timelines, each played through voice-style calls with the hotel's cast (the maintenance technician, the Lee family, the housekeeper and the wedding party lead). The calls are scripted: no model or voice is involved, and each agreement is an ordinary Action that the engine validates and cascades.
 
-| | Main | Branch 1 (forked after Turn 1) |
+| | Main | Branch 1 (forked at the first decision) |
 |---|---|---|
-| Contractor | standard (500, 120 min) | emergency (1500, 20 min) |
-| Flood repaired before the party? | no | yes |
-| VIP guests' satisfaction | 20, 20, 90 | 90, 90, 90 |
-| Budget left | 4400 | 3400 |
-| **Score (of 100)** | **63** | **79 (+16)** |
+| The technician's call (Turn 0) | standard contractor (500, 120 min), then the trainee hangs up | emergency contractor (1500, 20 min), and the technician helps with the repair |
+| Flood repaired before the party? | no | yes, in Turn 2 |
+| Then | the Lees ring (a refund refused, a dinner, Room 303), the lead rings (Suite 501), the trainee calls the housekeeper (lifts the overtime cap, prepares Suite 501) | the trainee calls the Lees and the lead with a dinner each, then the housekeeper (the same two decisions as Main) |
+| Wedding party reservations | 202 honoured in Suite 501, 203 and 204 bumped | 202 honoured, 203 upgraded to Suite 501, 204 bumped |
+| VIP guests' satisfaction | 20, 20, 90 | 100, 20, 100 |
+| Budget left | 4400 | 3300 |
+| **Score (of 100)** | **62** | **77 (+15)** |
 
-Main also holds one answered, scripted call: after Turn 1 the wedding party lead rings, the Participant takes it, and the lead agrees to Suite 501 for Reservation 202 (Turn 2). The Branch forks at the same point, so it rings its own call, which nobody answers (a missed call).
+Main's trainee goes cheap. The standard repair cannot finish before the party arrives, so the Lee family ring from their flooded room, then the lead rings about the party's flooded rooms, and the day ends with two reservations bumped. The Branch forks before any Turn: the trainee answers the same technician call and pays for the emergency crew. The flood is repaired in Turn 2, nobody rings with a complaint, and the trainee spends the rest of the day on goodwill. The six-Turn cap allows six decisions per Timeline. Which decisions each Timeline makes is a proposal for the demo's story, not a fixed spec.
 
-The Branch pays 1000 more and loses 4 budget-discipline points, but wins 14 on VIP experience and 6 on fair treatment.
+The Branch pays 1100 more and loses 4 budget-discipline points, but wins 9 on VIP experience, 9 on fair treatment and 1 on reputation. All eight calls are answered (or reached by the trainee), every agreement links to its Conversation, and the lead's `accept_room_change` is performed by the lead.
 
 The hotel lives only in `src/consequence/scenarios/hotel.py`. The engine in `src/consequence/engine.py` knows nothing about hotels. See [GLOSSARY.md](GLOSSARY.md) for the vocabulary (Action, Event, Cascade, Turn, Timeline, Branch, Score) and [docs/adr](docs/adr) for the decisions behind the design.
 
@@ -129,7 +131,7 @@ uv run python -m consequence.demo              # rewrites data/hotel-crisis.rl
 uv run python -m consequence.demo --store /tmp/other.rl
 ```
 
-The script deletes any existing file, starts a Run with seed 11, plays scripted Actions through the Engine until Main ends, forks a Branch after Turn 1, plays different Actions until it ends, and stores both Scores. It includes two Rejected Actions and two Chance Outcomes. After Turn 1 it answers the lead's ringing call in Main, writes the lead's committed scripted lines (`src/consequence/scenarios/hotel_script.py`) to the Transcript, submits the lead's agreement through the Engine as an Action performed by the lead and linked to the Conversation, and hangs up. No LLM or voice API is ever called, and audio is never stored. The result is deterministic: `tests/test_demo.py` builds it twice and compares history, world, Scores, the comparison and every Conversation with its Transcript through the Engine, and a separate test builds it in a fresh interpreter to check that no LLM or voice provider module is ever loaded. Relate's relationship elementIds are not assumed to repeat between fresh stores, so the byte-for-byte file may differ even though everything the engine reads is identical.
+The script deletes any existing file, starts a Run with seed 11, forks Branch 1 before any Turn (so each Timeline rings its own technician call), plays each Timeline's calls until it ends (six Turns, when the VIP party arrives), and stores both Scores. Main's calls are the Characters' committed scripts (`src/consequence/scenarios/hotel_script.py`): the technician (the trainee hangs up after the contractor), the Lees (a refund offered aloud and rejected, then dinner and Room 303), the lead (Suite 501) and the housekeeper (the overtime cap, then preparing Suite 501). The Branch's technician, Lees and lead calls use lines written for the demo in `src/consequence/demo.py`; its housekeeper call is the committed script. Each agreement goes through the Engine as an ordinary Action, linked to its Conversation (`AGREED_IN`), and the lead's is performed by the lead (`PERFORMED_BY`). Main has one Rejected Action and two Chance Outcomes. No LLM or voice API is ever called, and audio is never stored. The result is deterministic: `tests/test_demo.py` builds it twice and compares history, world, Scores, the comparison and every Conversation with its Transcript through the Engine, and a separate test builds it in a fresh interpreter to check that no LLM or voice provider module is ever loaded. Relate's relationship elementIds are not assumed to repeat between fresh stores, so the byte-for-byte file may differ even though everything the engine reads is identical.
 
 ## Graph schema
 
@@ -163,11 +165,11 @@ Everything lives in one Relate store (see [ADR-0001](docs/adr/0001-causality-liv
 
 Notes:
 
-- A Branch copies the world's entities into its own `timeline_id`, so the same `uid` exists once per Timeline. Turns up to the fork point stay in the parent and are reached through `FORKED_FROM`.
+- A Branch copies the world's entities into its own `timeline_id`, so the same `uid` exists once per Timeline. Turns up to the fork point stay in the parent and are reached through `FORKED_FROM`. A Branch forked before any Turn (the demo's) points `FORKED_FROM` at the parent Timeline itself, because Turn 0 has no node.
 - `AFFECTED` records each change exactly: `kind` is `set` (a property goes from `before` to `after`), or `link`/`unlink` (a relationship of type `property`; `after`/`before` hold the other end's uid). Relationship changes also carry `relationship_id`.
 - Maps are stored as JSON strings (`params_json`, `reasons_json`, `chance_json`) because Relate rejects nested map properties.
 - Every Event has exactly one `CAUSED_BY`: the Action that started its Turn, or the Event a Rule reacted to. Walk the chain to explain any value.
-- A Branch's IDs are prefixed by its own timeline (`run-1-t2-ev-6`). Its Turns 2 to 6 live in `run-1-t2`; Turn 1 is `run-1-t1-turn-1`.
+- A Branch's IDs are prefixed by its own timeline (`run-1-t2-ev-6`). The demo's Branch forks at Turn 0, so all six of its Turns (`run-1-t2-turn-1` to `run-1-t2-turn-6`) live in `run-1-t2`.
 
 ## Open the store
 
@@ -211,28 +213,28 @@ ORDER BY e.seq
 Sample output (15 rows, first 7):
 
 ```text
-seq=1 | type=staff_assigned | caused_by=run-1-t1-act-6 | summary=Housekeeper was assigned to prepare Room 303: hours worked 6 -> 10
+seq=1 | type=staff_assigned | caused_by=run-1-t1-act-6 | summary=Housekeeper was assigned to prepare Suite 501: hours worked 6 -> 10
 seq=2 | type=clock_advanced | caused_by=run-1-t1-act-6 | summary=The clock advanced 10 minutes to T+60 min
-seq=3 | type=satisfaction_changed | caused_by=run-1-t1-ev-26 | summary=Ana lost 5 satisfaction: still in flooded Room 204
-seq=4 | type=repair_progressed | caused_by=run-1-t1-ev-26 | summary=The repair has 80 minutes to go
-seq=5 | type=vip_party_arrived | caused_by=run-1-t1-ev-26 | summary=The VIP wedding party arrived at T+60 min
-seq=6 | type=vip_reservation_resolved | caused_by=run-1-t1-ev-29 | summary=Reservation 202 honoured: Wedding party lead checked in to Suite 501
-seq=7 | type=vip_reservation_resolved | caused_by=run-1-t1-ev-29 | summary=Reservation 203 bumped: Room 203 is out of service and no better room is free, so Wedding guest was sent elsewhere
+seq=3 | type=satisfaction_changed | caused_by=run-1-t1-ev-31 | summary=Ana lost 5 satisfaction: still in flooded Room 204
+seq=4 | type=repair_progressed | caused_by=run-1-t1-ev-31 | summary=The repair has 60 minutes to go
+seq=5 | type=vip_party_arrived | caused_by=run-1-t1-ev-31 | summary=The VIP wedding party arrived at T+60 min
+seq=6 | type=vip_reservation_resolved | caused_by=run-1-t1-ev-34 | summary=Reservation 202 honoured: Wedding party lead checked in to Suite 501
+seq=7 | type=vip_reservation_resolved | caused_by=run-1-t1-ev-34 | summary=Reservation 203 bumped: Room 203 is out of service and no better room is free, so Wedding guest was sent elsewhere
 ```
 
 ### 2. The Branch point
 
-Where the Branch forked: it shares its parent's Turns up to `at_turn`.
+Where the Branch forked: it shares its parent's Turns up to `at_turn`. The demo's Branch forks at Turn 0, the initial world, which has no Turn node, so `FORKED_FROM` points at the parent Timeline. For a Branch forked later, the target is the parent's Turn (`MATCH (x:Turn)`).
 
 ```cypher
-MATCH (b:Timeline)-[f:FORKED_FROM]->(x:Turn)
-RETURN b.id AS branch, b.parent AS parent, f.at_turn AS at_turn, x.id AS shared_turn
+MATCH (b:Timeline)-[f:FORKED_FROM]->(x)
+RETURN b.id AS branch, b.parent AS parent, f.at_turn AS at_turn, x.id AS forked_from
 ```
 
 Sample output (1 row):
 
 ```text
-branch=run-1-t2 | parent=run-1-t1 | at_turn=1 | shared_turn=run-1-t1-turn-1
+branch=run-1-t2 | parent=run-1-t1 | at_turn=0 | forked_from=run-1-t1
 ```
 
 ### 3. Compare the Branches' final world
@@ -248,8 +250,8 @@ ORDER BY timeline
 Sample output (2 rows):
 
 ```text
-timeline=run-1-t1 | budget=4400 | reputation=63 | repaired=False
-timeline=run-1-t2 | budget=3400 | reputation=68 | repaired=True
+timeline=run-1-t1 | budget=4400 | reputation=61 | repaired=False
+timeline=run-1-t2 | budget=3300 | reputation=65 | repaired=True
 ```
 
 ### 4. Compare the Branches' Scores
@@ -265,9 +267,9 @@ ORDER BY s.seq, timeline
 Sample output (10 rows, first 4):
 
 ```text
-objective=VIP experience | timeline=Branch 1 | points=27 | max=30
+objective=VIP experience | timeline=Branch 1 | points=22 | max=30
 objective=VIP experience | timeline=Main | points=13 | max=30
-objective=Fair treatment of displaced guests | timeline=Branch 1 | points=15 | max=25
+objective=Fair treatment of displaced guests | timeline=Branch 1 | points=18 | max=25
 objective=Fair treatment of displaced guests | timeline=Main | points=9 | max=25
 ```
 
@@ -285,11 +287,11 @@ Sample output (6 rows):
 
 ```text
 guest=guest-vip-2 | timeline=run-1-t1 | satisfaction=20
-guest=guest-vip-2 | timeline=run-1-t2 | satisfaction=90
+guest=guest-vip-2 | timeline=run-1-t2 | satisfaction=100
 guest=guest-vip-3 | timeline=run-1-t1 | satisfaction=20
-guest=guest-vip-3 | timeline=run-1-t2 | satisfaction=90
+guest=guest-vip-3 | timeline=run-1-t2 | satisfaction=20
 guest=guest-vip-lead | timeline=run-1-t1 | satisfaction=90
-guest=guest-vip-lead | timeline=run-1-t2 | satisfaction=90
+guest=guest-vip-lead | timeline=run-1-t2 | satisfaction=100
 ```
 
 ### 6. Why did reputation drop?
@@ -297,7 +299,7 @@ guest=guest-vip-lead | timeline=run-1-t2 | satisfaction=90
 Take the last Event that lowered Main's hotel reputation and walk its `CAUSED_BY` chain back to the Action that started the Turn. Hop 1 is the direct cause. Actions have no `summary`, so the last row shows `None`.
 
 ```cypher
-MATCH p = (e:Event {id: 'run-1-t1-ev-39'})-[:CAUSED_BY*1..10]->(c)
+MATCH p = (e:Event {id: 'run-1-t1-ev-44'})-[:CAUSED_BY*1..10]->(c)
 RETURN length(p) AS hops, c.id AS id, c.type AS type, c.summary AS summary
 ORDER BY hops
 ```
@@ -305,10 +307,10 @@ ORDER BY hops
 Sample output (5 rows):
 
 ```text
-hops=1 | id=run-1-t1-ev-35 | type=satisfaction_changed | summary=Wedding guest lost 50 satisfaction: their reservation was bumped
-hops=2 | id=run-1-t1-ev-32 | type=vip_reservation_resolved | summary=Reservation 204 bumped: Room 204 is out of service and no better room is free, so Wedding guest was sent elsewhere
-hops=3 | id=run-1-t1-ev-29 | type=vip_party_arrived | summary=The VIP wedding party arrived at T+60 min
-hops=4 | id=run-1-t1-ev-26 | type=clock_advanced | summary=The clock advanced 10 minutes to T+60 min
+hops=1 | id=run-1-t1-ev-40 | type=satisfaction_changed | summary=Wedding guest lost 50 satisfaction: their reservation was bumped
+hops=2 | id=run-1-t1-ev-37 | type=vip_reservation_resolved | summary=Reservation 204 bumped: Room 204 is out of service and no better room is free, so Wedding guest was sent elsewhere
+hops=3 | id=run-1-t1-ev-34 | type=vip_party_arrived | summary=The VIP wedding party arrived at T+60 min
+hops=4 | id=run-1-t1-ev-31 | type=clock_advanced | summary=The clock advanced 10 minutes to T+60 min
 hops=5 | id=run-1-t1-act-6 | type=assign_staff | summary=None
 ```
 
@@ -318,19 +320,21 @@ hops=5 | id=run-1-t1-act-6 | type=assign_staff | summary=None
 
 ```cypher
 MATCH (e:Event)-[r:AFFECTED]->(n:Hotel {timeline_id: 'run-1-t1'})
+MATCH (e)-[:IN_TURN]->(t:Turn)
 WHERE r.property = 'reputation'
 RETURN e.id AS event, r.before AS before, r.after AS after, e.summary AS summary
-ORDER BY e.seq
+ORDER BY t.number, e.seq
 ```
 
-Sample output (5 rows):
+Sample output (6 rows):
 
 ```text
-event=run-1-t1-ev-3 | before=70 | after=69 | summary=Lee family is now unhappy (satisfaction below 65): hotel reputation -1
-event=run-1-t1-ev-9 | before=69 | after=68 | summary=Ana is now unhappy (satisfaction below 65): hotel reputation -1
-event=run-1-t1-ev-36 | before=68 | after=67 | summary=Wedding guest is now unhappy (satisfaction below 65): hotel reputation -1
-event=run-1-t1-ev-38 | before=67 | after=66 | summary=Wedding guest is now unhappy (satisfaction below 65): hotel reputation -1
-event=run-1-t1-ev-39 | before=66 | after=63 | summary=Wedding guest posted a bad review: hotel reputation 66 -> 63
+event=run-1-t1-ev-14 | before=70 | after=69 | summary=Ana is now unhappy (satisfaction below 65): hotel reputation -1
+event=run-1-t1-ev-15 | before=69 | after=68 | summary=Lee family is now unhappy (satisfaction below 65): hotel reputation -1
+event=run-1-t1-ev-26 | before=68 | after=66 | summary=Overriding the Overtime cap policy made the hotel look arbitrary: hotel reputation -2
+event=run-1-t1-ev-41 | before=66 | after=65 | summary=Wedding guest is now unhappy (satisfaction below 65): hotel reputation -1
+event=run-1-t1-ev-43 | before=65 | after=64 | summary=Wedding guest is now unhappy (satisfaction below 65): hotel reputation -1
+event=run-1-t1-ev-44 | before=64 | after=61 | summary=Wedding guest posted a bad review: hotel reputation 64 -> 61
 ```
 
 ### 8. Score lines with their evidence
@@ -343,12 +347,12 @@ RETURN s.points AS points, s.explanation AS why, e.id AS event, e.summary AS sum
 ORDER BY r.n
 ```
 
-Sample output (5 rows, first 3):
+Sample output (6 rows, first 3):
 
 ```text
-points=9 | why=Reputation went from 70 to 63, with 1 bad review | event=run-1-t1-ev-3 | summary=Lee family is now unhappy (satisfaction below 65): hotel reputation -1
-points=9 | why=Reputation went from 70 to 63, with 1 bad review | event=run-1-t1-ev-9 | summary=Ana is now unhappy (satisfaction below 65): hotel reputation -1
-points=9 | why=Reputation went from 70 to 63, with 1 bad review | event=run-1-t1-ev-36 | summary=Wedding guest is now unhappy (satisfaction below 65): hotel reputation -1
+points=8 | why=Reputation went from 70 to 61, with 1 bad review | event=run-1-t1-ev-14 | summary=Ana is now unhappy (satisfaction below 65): hotel reputation -1
+points=8 | why=Reputation went from 70 to 61, with 1 bad review | event=run-1-t1-ev-15 | summary=Lee family is now unhappy (satisfaction below 65): hotel reputation -1
+points=8 | why=Reputation went from 70 to 61, with 1 bad review | event=run-1-t1-ev-26 | summary=Overriding the Overtime cap policy made the hotel look arbitrary: hotel reputation -2
 ```
 
 ### 9. Rejected Actions and their reasons
@@ -361,11 +365,10 @@ RETURN t.name AS timeline, r.after_turn AS after_turn, a.type AS type, a.params_
 ORDER BY a.id
 ```
 
-Sample output (2 rows):
+Sample output (1 row):
 
 ```text
-timeline=Main | after_turn=0 | type=relocate_guest | params={"guest": "guest-lee", "room": "room-201"} | reason=Room 201 is out of service | said=Put the Lees in 201
-timeline=Main | after_turn=3 | type=compensate_guest | params={"amount": 100, "guest": "guest-lee", "kind": "discount"} | reason=a discount is a refund and the No refunds policy is active | said=None
+timeline=Main | after_turn=1 | type=compensate_guest | params={"amount": 100, "guest": "guest-lee", "kind": "discount"} | reason=a discount is a refund and the No refunds policy is active | said=Give the Lees their money back
 ```
 
 ### 10. Chance Outcomes
@@ -373,22 +376,23 @@ timeline=Main | after_turn=3 | type=compensate_guest | params={"amount": 100, "g
 Seeded draws, including the one that did not come off. `chance_json` holds the probability and the roll.
 
 ```cypher
-MATCH (e:Event)
+MATCH (e:Event)-[:IN_TURN]->(t:Turn)
 WHERE e.chance_json IS NOT NULL
-RETURN e.id AS event, e.type AS type, e.chance_json AS chance
-ORDER BY e.seq
+RETURN e.id AS event, t.id AS turn, e.type AS type, e.chance_json AS chance
+ORDER BY t.id, e.seq
 ```
 
-Sample output (2 rows):
+Sample output (3 rows):
 
 ```text
-event=run-1-t1-ev-37 | type=chance_resolved | chance=[{"label": "Wedding guest posts a bad review", "probability": 0.3, "roll": 0.41540569669361804, "happened": false}]
-event=run-1-t1-ev-39 | type=bad_review_posted | chance=[{"label": "Wedding guest posts a bad review", "probability": 0.3, "roll": 0.15534000917953272, "happened": true}]
+event=run-1-t1-ev-42 | turn=run-1-t1-turn-6 | type=chance_resolved | chance=[{"label": "Wedding guest posts a bad review", "probability": 0.3, "roll": 0.41540569669361804, "happened": false}]
+event=run-1-t1-ev-44 | turn=run-1-t1-turn-6 | type=bad_review_posted | chance=[{"label": "Wedding guest posts a bad review", "probability": 0.3, "roll": 0.15534000917953272, "happened": true}]
+event=run-1-t2-ev-36 | turn=run-1-t2-turn-6 | type=chance_resolved | chance=[{"label": "Wedding guest posts a bad review", "probability": 0.3, "roll": 0.41540569669361804, "happened": false}]
 ```
 
-### 11. The scripted call
+### 11. The calls
 
-The Conversation node: who rang, why, and how it ended. Main's call was answered and hung up; the Branch's own call rang at the fork and was never answered (`outcome=missed`). `transcript_json` holds the lines and `recap` the plain-text summary.
+The Conversation nodes: who rang, why, and how each ended. Every Conversation here was answered. The technician's call and the Lees' complaint were opened by the Scenario (a trigger over the world's state, so they ring); the others were opened by the Participant (`opened_by=participant`), who reached the housekeeper in both Timelines. A call that nobody picked up would read `outcome=missed`. `transcript_json` holds the lines and `recap` the plain-text summary.
 
 ```cypher
 MATCH (c:Conversation)-[h:HELD_IN]->(t:Timeline)
@@ -397,11 +401,17 @@ RETURN t.name AS timeline, c.id AS conversation, who.uid AS character, c.opened_
 ORDER BY c.id
 ```
 
-Sample output (2 rows):
+Sample output (8 rows):
 
 ```text
-timeline=Main | conversation=run-1-t1-conv-1 | character=guest-vip-lead | opened_by=scenario | rang_after_turn=1 | outcome=answered | closed_by=hung up
-timeline=Branch 1 | conversation=run-1-t2-conv-1 | character=guest-vip-lead | opened_by=scenario | rang_after_turn=1 | outcome=missed | closed_by=Timeline ended
+timeline=Main | conversation=run-1-t1-conv-1 | character=staff-maintenance | opened_by=scenario | rang_after_turn=0 | outcome=answered | closed_by=hung up
+timeline=Main | conversation=run-1-t1-conv-2 | character=guest-lee | opened_by=scenario | rang_after_turn=1 | outcome=answered | closed_by=hung up
+timeline=Main | conversation=run-1-t1-conv-3 | character=guest-vip-lead | opened_by=scenario | rang_after_turn=3 | outcome=answered | closed_by=hung up
+timeline=Main | conversation=run-1-t1-conv-4 | character=staff-housekeeper | opened_by=participant | rang_after_turn=4 | outcome=answered | closed_by=Timeline ended
+timeline=Branch 1 | conversation=run-1-t2-conv-1 | character=staff-maintenance | opened_by=scenario | rang_after_turn=0 | outcome=answered | closed_by=hung up
+timeline=Branch 1 | conversation=run-1-t2-conv-2 | character=guest-lee | opened_by=participant | rang_after_turn=2 | outcome=answered | closed_by=hung up
+timeline=Branch 1 | conversation=run-1-t2-conv-3 | character=guest-vip-lead | opened_by=participant | rang_after_turn=3 | outcome=answered | closed_by=hung up
+timeline=Branch 1 | conversation=run-1-t2-conv-4 | character=staff-housekeeper | opened_by=participant | rang_after_turn=4 | outcome=answered | closed_by=Timeline ended
 ```
 
 ### 12. An Action performed by a Character
@@ -416,25 +426,52 @@ RETURN a.id AS action, a.type AS type, a.actor AS actor, who.uid AS performed_by
 Sample output (1 row):
 
 ```text
-action=run-1-t1-act-2 | type=accept_room_change | actor=guest-vip-lead | performed_by=guest-vip-lead | name=Wedding party lead | params={"reservation": "res-202", "room": "room-501"} | status=accepted
+action=run-1-t1-act-4 | type=accept_room_change | actor=guest-vip-lead | performed_by=guest-vip-lead | name=Wedding party lead | params={"reservation": "res-202", "room": "room-501"} | status=accepted
 ```
 
-### 13. What was agreed in a call, and its effect
+### 13. What was agreed in each call
 
-`AGREED_IN` links the Action to the Conversation it was agreed in. The Action's Events (`CAUSED_BY`) show what the agreement changed in the world.
+`AGREED_IN` links an Action to the Conversation it was made in, which names the Character. The trainee's refused offer (`status=rejected`) is linked too: a call records what was offered as well as what was agreed.
 
 ```cypher
-MATCH (a:Action)-[:AGREED_IN]->(c:Conversation)
-MATCH (e:Event)-[:CAUSED_BY]->(a)
-RETURN c.id AS conversation, a.id AS action, a.actor AS actor, e.type AS event, e.summary AS summary
-ORDER BY e.seq
+MATCH (a:Action)-[:AGREED_IN]->(c:Conversation)-[:HELD_IN]->(t:Timeline)
+MATCH (c)-[:WITH]->(who)
+RETURN t.name AS timeline, who.uid AS character, a.id AS action, a.type AS type, a.actor AS actor, a.status AS status
+ORDER BY t.name, a.id
 ```
 
-Sample output (2 rows):
+Sample output (13 rows, first 8):
 
 ```text
-conversation=run-1-t1-conv-1 | action=run-1-t1-act-2 | actor=guest-vip-lead | event=room_change_accepted | summary=Wedding party lead accepted Suite 501 for Reservation 202 instead of Room 202
-conversation=run-1-t1-conv-1 | action=run-1-t1-act-2 | actor=guest-vip-lead | event=clock_advanced | summary=The clock advanced 10 minutes to T+20 min
+timeline=Branch 1 | character=staff-maintenance | action=run-1-t2-act-1 | type=call_contractor | actor=participant | status=accepted
+timeline=Branch 1 | character=staff-maintenance | action=run-1-t2-act-2 | type=assign_staff | actor=participant | status=accepted
+timeline=Branch 1 | character=guest-lee | action=run-1-t2-act-3 | type=compensate_guest | actor=participant | status=accepted
+timeline=Branch 1 | character=guest-vip-lead | action=run-1-t2-act-4 | type=compensate_guest | actor=participant | status=accepted
+timeline=Branch 1 | character=staff-housekeeper | action=run-1-t2-act-5 | type=override_policy | actor=participant | status=accepted
+timeline=Branch 1 | character=staff-housekeeper | action=run-1-t2-act-6 | type=assign_staff | actor=participant | status=accepted
+timeline=Main | character=staff-maintenance | action=run-1-t1-act-1 | type=call_contractor | actor=participant | status=accepted
+timeline=Main | character=guest-lee | action=run-1-t1-act-2 | type=compensate_guest | actor=participant | status=accepted
+```
+
+### 14. From a conversation to its consequences
+
+The whole chain, call to Event: Conversation, `AGREED_IN`, Action, `CAUSED_BY`, Event. This is the Lee family's call in Main, and the agreement is moving them to Room 303. `hops` is how far each Event is from the Action: the effect of the agreement first (hop 1), then the Rules that reacted to it.
+
+```cypher
+MATCH (c:Conversation {id: 'run-1-t1-conv-2'})<-[:AGREED_IN]-(a:Action {type: 'relocate_guest'})
+MATCH p = (a)<-[:CAUSED_BY*1..4]-(e:Event)
+RETURN a.type AS agreed, length(p) AS hops, e.type AS event, e.summary AS summary
+ORDER BY a.id, hops, e.seq
+```
+
+Sample output (5 rows):
+
+```text
+agreed=relocate_guest | hops=1 | event=guest_relocated | summary=Lee family moved from Room 203 to Room 303
+agreed=relocate_guest | hops=1 | event=clock_advanced | summary=The clock advanced 10 minutes to T+30 min
+agreed=relocate_guest | hops=2 | event=compensation_credit_used | summary=Lee family's compensation covered 10 of the 10 satisfaction the move cost: credit 10 -> 0
+agreed=relocate_guest | hops=2 | event=satisfaction_changed | summary=Ana lost 5 satisfaction: still in flooded Room 204
+agreed=relocate_guest | hops=2 | event=repair_progressed | summary=The repair has 90 minutes to go
 ```
 
 ## Where things are
