@@ -6,6 +6,11 @@
 # so the browser calls the API there and the API accepts that origin:
 #   DEV_HOST=100.79.21.17 docker compose up
 #
+# Behind an HTTPS reverse proxy (e.g. Caddy on a homelab), give the full URLs instead and allow the app's host name
+# in Vite. The browser only grants the microphone to secure pages, so voice needs this outside localhost:
+#   APP_URL=https://consequence.example.com API_URL=https://consequence-api.example.com \
+#   DEV_ALLOWED_HOSTS=consequence.example.com docker compose up
+#
 # Source is bind-mounted, so edits to src/ reload the API (uvicorn --reload) and the UI (Vite HMR).
 # node_modules lives in a container volume, not your checkout: esbuild and lightningcss are built for
 # Linux there. After changing package.json or pyproject.toml, rebuild and renew it: `docker compose up --build -V`.
@@ -27,7 +32,7 @@ services:
       # The dev store lives in a named volume. To browse the committed demo Run instead, set
       # CONSEQUENCE_STORE=/app/demo/hotel-crisis.rl (a copy in the image; the repo's file is never touched).
       CONSEQUENCE_STORE: ${CONSEQUENCE_STORE:-/data/working.rl}
-      CONSEQUENCE_FRONTEND_ORIGIN: http://${DEV_HOST:-localhost}:3101
+      CONSEQUENCE_FRONTEND_ORIGIN: ${APP_URL:-http://${DEV_HOST:-localhost}:3101}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       CONSEQUENCE_LLM_MODEL: ${CONSEQUENCE_LLM_MODEL:-}
@@ -52,7 +57,9 @@ services:
       - "3101:3101"
     environment:
       # Read by the Vite dev server, so changing it needs only a restart, not a rebuild.
-      VITE_API_URL: http://${DEV_HOST:-localhost}:3102
+      VITE_API_URL: ${API_URL:-http://${DEV_HOST:-localhost}:3102}
+      # Host names the Vite dev server answers for, besides localhost (comma-separated).
+      __VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS: ${DEV_ALLOWED_HOSTS:-}
     volumes:
       - .:/app
       # Keep the container's Linux node_modules and build caches instead of the checkout's.
