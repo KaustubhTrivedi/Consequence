@@ -15,12 +15,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
+from consequence import commitments
 from consequence.character_service import MAX_LINE_CHARS, CharacterService
+from consequence.character_service import Proposal as CharacterProposal
 from consequence.engine import (
     HUNG_UP,
     Accepted,
     BranchCreated,
-    CharacterRef,
+    Calls,
     Comparison,
     ConversationChanged,
     ConversationClosed,
@@ -44,13 +46,12 @@ from consequence.engine import (
     UnknownEvent,
     UnknownRun,
     UnknownTimeline,
-    WaitingCharacter,
     WorldView,
 )
 from consequence.graph_store import GraphStore
 from consequence.limits import DailyCapReached, LimitSettings, RateLimited, UsageLimits, env_count
 from consequence.llm import LLMProvider, ProviderUnavailable, default_provider
-from consequence.offers import NotOffered, Offer, ProposalOffers, normalised
+from consequence.offers import REFUSED_BEFORE_RECORDING, NotOffered, Offer, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
 from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, play_next
@@ -97,6 +98,10 @@ class OpenConversation(BaseModel):
 
 class SayRequest(BaseModel):
     text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_LINE_CHARS)]
+    # How an agreement in the reply is committed. "confirm": it comes back as a card the Participant confirms by
+    # submitting it (the developer view). "implicit": the commitment judge reads the Participant's line against it,
+    # and the server submits it if they committed (voice play, ADR-0005).
+    commit: Literal["confirm", "implicit"] = "confirm"
 
 
 class ConversationProposal(BaseModel):
@@ -111,11 +116,32 @@ class ConversationProposal(BaseModel):
     offer_id: str
 
 
+class CommitmentResult(BaseModel):
+    """The commitment judge's verdict on the Proposal the reply offered (implicit mode only).
+
+    `verdict` is committed, unsure or not_committed, or unjudged if the judge was unavailable or unreadable. Only
+    a committed Proposal is submitted, by the server, exactly as offered and linked to the call: `result` is the
+    Action's result, accepted or rejected, and `sentence` says it plainly for the light view. Both are null
+    otherwise, and also when the call moved on before it could be submitted (nothing was recorded then).
+    """
+
+    verdict: Literal["committed", "unsure", "not_committed", "unjudged"]
+    reason: str
+    type: str
+    params: dict[str, Any]
+    actor: str
+    paraphrase: str
+    result: Accepted | Rejected | None = None
+    sentence: str | None = None
+
+
 class SayResult(BaseModel):
     reply: str
     proposal: ConversationProposal | None
     ended: bool
     close_reason: str | None
+    # Present only when the judge ran: in implicit mode, on a reply that offered a Proposal.
+    commitment: CommitmentResult | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class ScriptedResult(SayResult):
@@ -167,6 +193,8 @@ def create_app(
     usage = limits or UsageLimits()
     # Proposals offered in each Conversation: in memory only, so a restart forgets them (AGENTS.md, Provenance).
     offers = ProposalOffers()
+    # The commitment judge's follow-up hints, for a Character's next exchange: in memory only, like the offers.
+    follow_ups = commitments.FollowUps()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -323,6 +351,24 @@ def create_app(
             "exactly as offered and with its current offer_id, can be confirmed",
         )
 
+    def redeem(
+        sim: Engine, timeline_id: str, conversation_id: str, offer_id: str | None, offer: Offer | None,
+        params: dict[str, Any], input_text: str | None = None,
+    ) -> Accepted | Rejected:
+        """Submit an offered Proposal with `params` as sent: the one path from a call into the engine, for a
+        confirmed card and an implicit commitment alike. Raises NotOffered unless `offer` (the submit as read) is
+        offered in the call as `offer_id`, and the engine refuses it if a newer line has joined the call since."""
+
+        def run(agreed_at: int) -> Accepted | Rejected:
+            assert offer is not None  # offers.redeem refuses a missing offer before running this
+            return sim.submit(timeline_id, offer.type, params, input_text, offer.actor, conversation_id, agreed_at)
+
+        result = offers.redeem(conversation_id, offer_id, offer, run)
+        if isinstance(result, Accepted) and result.ended:
+            # The ending Turn closed the Timeline's call.
+            offers.retire_timeline(timeline_id)
+        return result
+
     @app.post("/timelines/{timeline_id}/actions")
     def submit(timeline_id: str, body: SubmitAction, request: Request) -> Accepted | Rejected:
         """Submit an Action. With `conversation_id`, it must exactly match a Proposal offered in that call
@@ -331,21 +377,17 @@ def create_app(
         nothing recorded).
         A Character's Action needs a `conversation_id`."""
         sim = engine(request)
-
-        def run(agreed_at: int | None = None) -> Accepted | Rejected:
-            return sim.submit(
-                timeline_id, body.type, body.params, body.input_text, body.actor, body.conversation_id, agreed_at
-            )
-
         if body.offer_id is not None and body.conversation_id is None:
             raise HTTPException(422, "offer_id confirms a Proposal from a call: it needs that conversation_id")
         try:
             if body.conversation_id is None:
-                result = run()
+                result = sim.submit(timeline_id, body.type, body.params, body.input_text, body.actor)
             else:
                 offer = normalised(sim.scenario, body.type, body.params, body.actor)
                 try:
-                    result = offers.redeem(body.conversation_id, body.offer_id, offer, run)
+                    result = redeem(
+                        sim, timeline_id, body.conversation_id, body.offer_id, offer, body.params, body.input_text
+                    )
                 except NotOffered:
                     raise refuse_unoffered(sim, timeline_id, body.conversation_id) from None
         except UnknownTimeline as err:
@@ -425,21 +467,13 @@ def create_app(
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
-    @app.get("/timelines/{timeline_id}/waiting")
-    def waiting_characters(timeline_id: str, request: Request) -> list[WaitingCharacter]:
-        """Characters whose opening trigger is ready but who can't ring yet because a call is going, in the
-        Scenario's priority order, each with its opening reason. The next rings when the call ends."""
+    @app.get("/timelines/{timeline_id}/calls")
+    def calls(timeline_id: str, request: Request) -> Calls:
+        """The light view's calls in one read: `current` (the open or ringing call, or null), `waiting` (the
+        Characters whose trigger is ready but who can't ring yet, in priority order) and `reachable` (every
+        Character, with `available` false while a call is going or once the Timeline has ended)."""
         try:
-            return engine(request).waiting(timeline_id)
-        except UnknownTimeline as err:
-            raise HTTPException(404, f"unknown timeline {timeline_id}") from err
-
-    @app.get("/timelines/{timeline_id}/reachable")
-    def reachable_characters(timeline_id: str, request: Request) -> list[CharacterRef]:
-        """Characters the Participant may call now: all while no call is open or ringing; none during one, or
-        once the Timeline has ended."""
-        try:
-            return engine(request).reachable(timeline_id)
+            return engine(request).calls(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
@@ -469,13 +503,44 @@ def create_app(
     def decline_conversation(conversation_id: str, request: Request) -> ConversationView:
         """The Participant refuses a ringing call. The declined call stays recorded. 409 as for answering."""
         try:
-            declined = engine(request).decline_conversation(conversation_id)
+            return engine(request).decline_conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationNotRinging, TimelineEnded) as err:
             raise HTTPException(409, str(err)) from err
-        offers.retire(conversation_id)
-        return declined
+        finally:
+            # Whatever happened after the decline committed, no offer outlives the call.
+            offers.retire(conversation_id)
+
+    def judged(
+        request: Request, sim: Engine, call: ConversationView, proposal: CharacterProposal, offer_id: str,
+        generation: int,
+    ) -> CommitmentResult:
+        """Implicit mode: the commitment judge's verdict on the Proposal just offered as `offer_id`, and, if the
+        Participant committed, the server's submit of it, through `redeem` like a confirmed card.
+
+        No lock is held across the judge's LLM call. If the call moves on meanwhile, the offer is out of date and
+        nothing is recorded. A judge that fails or is over a usage limit judges nothing: the reply stands."""
+        what = {"type": proposal.type, "params": proposal.params, "actor": proposal.actor,
+                "paraphrase": proposal.paraphrase}
+        try:
+            judgement = commitments.judge(metered_llm(request), sim.scenario, call, generation, proposal)
+        except (ProviderUnavailable, RateLimited):
+            judgement = None
+        if judgement is None:
+            return CommitmentResult(verdict="unjudged", reason="", **what)
+        verdict = CommitmentResult(verdict=judgement.verdict, reason=judgement.reason, **what)
+        if judgement.verdict == commitments.UNSURE:
+            follow_ups.leave(call.id, offer_id, commitments.unsure_note(proposal))
+        if judgement.verdict != commitments.COMMITTED:
+            return verdict
+        offer = Offer(proposal.type, proposal.params, proposal.actor)
+        try:
+            result = redeem(sim, call.timeline_id, call.id, offer_id, offer, proposal.params)
+        except (NotOffered, ConversationChanged, *REFUSED_BEFORE_RECORDING):
+            return verdict
+        reasons = result.reasons if isinstance(result, Rejected) else None
+        return verdict.model_copy(update={"result": result, "sentence": commitments.sentence(proposal.paraphrase, reasons)})
 
     @app.post("/conversations/{conversation_id}/say")
     def say(conversation_id: str, body: SayRequest, request: Request) -> SayResult:
@@ -485,11 +550,19 @@ def create_app(
         `conversation_id`; it is not recorded until then. `ended` and `close_reason` say whether the
         Character ended the call or it reached its exchange cap. A 409 means the call has closed, or
         another exchange got in first.
+
+        With `commit: "implicit"`, a reply that offers a Proposal is also judged: `commitment` reports the verdict,
+        and a committed Proposal is submitted by the server, so `proposal` is then null. Talking itself still
+        changes nothing.
         """
         sim = engine(request)
+        note = follow_ups.for_next(conversation_id, offers.offer_ids(conversation_id))
         try:
-            reply = CharacterService(metered_llm(request)).say(sim, conversation_id, body.text)
-            timeline_id = sim.conversation(conversation_id).timeline_id
+            reply = CharacterService(metered_llm(request)).say(
+                sim, conversation_id, body.text, implicit=body.commit == "implicit", note=note
+            )
+            call = sim.conversation(conversation_id)
+            timeline_id = call.timeline_id
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationClosed, ConversationChanged, UnknownCharacter) as err:
@@ -500,8 +573,10 @@ def create_app(
             ) from err
         proposal = reply.proposal
         offer_id = None
+        commitment = None
         if reply.ended:
             offers.retire(conversation_id)
+            follow_ups.forget(conversation_id)
         else:
             # The line was saved: earlier offers go, and this reply's Proposal, if any, stands instead, unless a
             # later exchange has published already or the call has closed since. Then it was never offered.
@@ -514,6 +589,11 @@ def create_app(
                 proposal = None
             elif proposal:
                 [offer_id] = ids
+        if body.commit == "implicit" and proposal and offer_id:
+            commitment = judged(request, sim, call, proposal, offer_id, reply.generation)
+            if commitment.verdict == commitments.COMMITTED:
+                # The server used the offer (or found it out of date): there is no card left to confirm.
+                proposal = None
         return SayResult(
             reply=reply.text,
             proposal=ConversationProposal(
@@ -522,6 +602,7 @@ def create_app(
             ) if proposal and offer_id else None,
             ended=reply.ended,
             close_reason=reply.close_reason,
+            commitment=commitment,
         )
 
     @app.post("/conversations/{conversation_id}/scripted/next")
@@ -566,14 +647,15 @@ def create_app(
     def close_conversation(conversation_id: str, request: Request) -> ConversationView:
         """The Participant hangs up. The call's offered Proposals go with it, and none can be offered after."""
         try:
-            closed = engine(request).close_conversation(conversation_id, HUNG_UP)
+            return engine(request).close_conversation(conversation_id, HUNG_UP)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except ConversationClosed as err:
             # It isn't open: still ringing, or closed by a route that retired it already.
             raise HTTPException(409, str(err)) from err
-        offers.retire(conversation_id)
-        return closed
+        finally:
+            # Whatever happened after the close committed, no offer outlives the call.
+            offers.retire(conversation_id)
 
     @app.get("/events/{event_id}/explain")
     def explain(event_id: str, request: Request) -> Explanation:

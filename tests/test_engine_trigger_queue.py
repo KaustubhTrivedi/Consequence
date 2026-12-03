@@ -242,7 +242,7 @@ def test_reachable_returns_after_the_last_call_ends(game):
     assert reachable(engine, timeline) == ["ann", "bob", "cy", "dee"]
 
 
-def test_a_waiting_character_can_also_be_reached(game):
+def test_declining_every_ringing_call_makes_every_character_reachable_again(game):
     engine, timeline = game
     call = engine.open_conversation(timeline, "dee")
     bump_counter(engine, timeline, "a")
@@ -291,3 +291,182 @@ def test_a_branch_does_not_wait_on_characters_whose_calls_it_inherits(game):
     assert {c.character for c in engine.conversations(branch)} >= {"ann", "bob"}
     assert who_rings(engine, branch) == ("cy", "ringing")
     assert waiting(engine, branch) == []
+
+
+# --- A call with a Character covers that Character's trigger (AGENTS.md, owner decision 2026-12-03) ---
+
+
+def test_a_character_on_the_line_is_not_waiting(game):
+    engine, timeline = game
+    engine.open_conversation(timeline, "ann")
+
+    bump_counter(engine, timeline, "a")  # ann's own trigger and bob's become ready
+
+    assert waiting(engine, timeline) == [("bob", "bob: a reads 2")]
+
+
+def test_the_call_covers_the_trigger_so_the_character_does_not_ring_back(game):
+    engine, timeline = game
+    call = engine.open_conversation(timeline, "ann")
+    bump_counter(engine, timeline, "a")
+
+    engine.close_conversation(call.id, "hung up")
+
+    # Bob was waiting and rings; ann, whose trigger was ready during her own call, does not ring back.
+    assert who_rings(engine, timeline) == ("bob", "ringing")
+    engine.decline_conversation(engine.current_conversation(timeline).id)
+    assert engine.current_conversation(timeline) is None
+    assert waiting(engine, timeline) == []
+    # Later Turns don't ring her either: her trigger fired once, and the call covered it.
+    bump_counter(engine, timeline, "a")
+    assert engine.current_conversation(timeline) is None
+
+
+def test_a_call_that_ends_by_any_route_covers_the_trigger(game):
+    engine, timeline = game
+    for reason in ("Character ended", "exchange cap"):
+        branch = engine.fork(timeline, 0).timeline_id
+        call = engine.open_conversation(branch, "ann")
+        bump_counter(engine, branch, "a")
+        engine.append_exchange(call.id, [TranscriptLine("participant", "hi"), TranscriptLine("ann", "ok")], close=reason)
+        assert who_rings(engine, branch) == ("bob", "ringing"), reason
+        assert waiting(engine, branch) == [], reason
+
+
+def test_a_trigger_that_is_not_ready_when_the_call_ends_is_not_covered(store):
+    ready = {"on": True}
+    scenario = Scenario(
+        "bells", world, (BUMP,),
+        characters=(Character("ann", "Ann", opening_trigger=lambda w: "ann" if ready["on"] else None),),
+        clock_step=5, turn_cap=6,
+    )
+    engine = Engine(store, scenario)
+    ready["on"] = False
+    timeline = engine.start_run(seed=1).timeline_id
+    call = engine.open_conversation(timeline, "ann")
+    engine.close_conversation(call.id, "hung up")  # not ready at the close: nothing is covered
+
+    ready["on"] = True
+    bump_counter(engine, timeline, "a")
+
+    assert who_rings(engine, timeline) == ("ann", "ringing")
+
+
+def test_a_branch_forked_before_the_close_does_not_see_the_covered_mark(game):
+    engine, timeline = game
+    call = engine.open_conversation(timeline, "ann")
+    bump_counter(engine, timeline, "a")  # Turn 1: ann's and bob's triggers are ready
+    bump_counter(engine, timeline, "a")  # Turn 2
+    engine.close_conversation(call.id, "hung up")  # closes between Turns 2 and 3, covering ann's trigger
+    assert who_rings(engine, timeline) == ("bob", "ringing")
+    bump_counter(engine, timeline, "a")  # Turn 3
+
+    # Forked at Turn 2, before the close: the call is inherited still open, with no cover, so ann rings in
+    # the Branch (bob's call rang after Turn 2, so it is not inherited either).
+    early = engine.fork(timeline, 2).timeline_id
+    assert [c.status for c in engine.conversations(early)] == ["open", "ringing"]  # inherited, then its own
+    assert who_rings(engine, early) == ("ann", "ringing")
+    assert waiting(engine, early) == [("bob", "bob: a reads 3")]
+
+    # Forked at Turn 3, after the close: the call is inherited closed and covering ann, and bob's call is
+    # inherited too, so nothing rings or waits in the Branch.
+    late = engine.fork(timeline, 3).timeline_id
+    assert [c.status for c in engine.conversations(late)] == ["closed", "ringing"]
+    assert engine.current_conversation(late) is None
+    assert waiting(engine, late) == []
+
+
+# --- A failing trigger check after a commit never fails the commit ---
+
+
+def test_a_trigger_that_raises_after_a_turn_does_not_fail_the_turn_and_is_retried(store, caplog):
+    boom = {"on": True}
+
+    def flaky(w):
+        if boom["on"]:
+            raise RuntimeError("bad trigger")
+        return "ann: rings" if w.entity("a")["value"] >= 2 else None
+
+    scenario = Scenario(
+        "bells", world, (BUMP,), characters=(Character("ann", "Ann", opening_trigger=flaky),), clock_step=5, turn_cap=6
+    )
+    engine = Engine(store, scenario)
+    boom["on"] = False
+    timeline = engine.start_run(seed=1).timeline_id
+    boom["on"] = True
+
+    result = engine.submit(timeline, "bump", {"counter": "a"})
+
+    assert result.status == "accepted"
+    assert turns(engine, timeline) == 1
+    assert engine.current_conversation(timeline) is None
+    assert "bad trigger" in caplog.text
+    boom["on"] = False
+    bump_counter(engine, timeline, "b")
+    assert who_rings(engine, timeline) == ("ann", "ringing")
+
+
+def test_a_trigger_that_raises_when_a_call_ends_does_not_fail_the_close(store, caplog):
+    boom = {"on": False}
+
+    def flaky(w):
+        if boom["on"]:
+            raise RuntimeError("bad trigger")
+        return None
+
+    scenario = Scenario(
+        "bells", world, (BUMP,),
+        characters=(Character("ann", "Ann", opening_trigger=flaky), Character("dee", "Dee")), clock_step=5, turn_cap=6,
+    )
+    engine = Engine(store, scenario)
+    timeline = engine.start_run(seed=1).timeline_id
+    call = engine.open_conversation(timeline, "dee")
+    boom["on"] = True
+
+    closed = engine.close_conversation(call.id, "hung up")
+    declined_target = engine.open_conversation(timeline, "dee")
+    engine.append_exchange(declined_target.id, [TranscriptLine("participant", "hi")], close="exchange cap")
+
+    assert closed.status == "closed"
+    assert engine.conversation(declined_target.id).status == "closed"
+    assert "bad trigger" in caplog.text
+
+
+# --- One read: current, waiting and reachable together ---
+
+
+def test_calls_gives_current_waiting_and_reachable_in_one_read(game):
+    engine, timeline = game
+    idle = engine.calls(timeline)
+    assert (idle.current, idle.waiting) == (None, [])
+    assert [(c.uid, c.available) for c in idle.reachable] == [
+        ("ann", True), ("bob", True), ("cy", True), ("dee", True)
+    ]
+
+    bump_counter(engine, timeline, "a")
+    ringing = engine.calls(timeline)
+    assert (ringing.current.character, ringing.current.status) == ("ann", "ringing")
+    assert [w.uid for w in ringing.waiting] == ["bob"]
+    assert [(c.uid, c.available) for c in ringing.reachable] == [
+        ("ann", False), ("bob", False), ("cy", False), ("dee", False)
+    ]
+
+
+def test_calls_of_an_ended_timeline_has_nothing_available(store):
+    scenario = Scenario("bells", world, (BUMP,), characters=(ANN, DEE), clock_step=5, turn_cap=1)
+    engine = Engine(store, scenario)
+    timeline = engine.start_run(seed=1).timeline_id
+    bump_counter(engine, timeline, "a")
+
+    calls = engine.calls(timeline)
+
+    assert calls.current is None and calls.waiting == []
+    assert [c.available for c in calls.reachable] == [False, False]
+
+
+def test_calls_of_an_unknown_timeline_raises(game):
+    from consequence.engine import UnknownTimeline
+
+    engine, _ = game
+    with pytest.raises(UnknownTimeline):
+        engine.calls("nope")

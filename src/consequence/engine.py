@@ -8,6 +8,7 @@ Turns and Rejected Actions), `history` (reading it back),
 The results and errors live in `results` and are re-exported here.
 """
 
+import logging
 from collections.abc import Callable
 from typing import Any, TypeVar
 
@@ -26,6 +27,7 @@ from consequence.conversations import CHARACTER_ENDED, DECLINED, EXCHANGE_CAP, H
 from consequence.graph_store import GraphStore, Transaction
 from consequence.history import explain_event, read_history
 from consequence.results import (
+    Calls,
     Accepted,
     ActionRecord,
     AppliedChange,
@@ -76,8 +78,11 @@ from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction
 from consequence.schema import ensure_schema
 
 T = TypeVar("T")
+log = logging.getLogger(__name__)
 
 __all__ = [
+    "Calls",
+    "CharacterAvailability",
     "CHARACTER_ENDED",
     "DECLINED",
     "DEFAULT_CASCADE_LIMIT",
@@ -293,7 +298,20 @@ class Engine:
     # takes no Turn and never changes world state.
 
     def _update_calls(self, timeline_id: str) -> None:
-        self._store.run(lambda tx: conversations.update_calls(tx, self._scenario, timeline_id))
+        """Ring whoever is ready, after something that has already committed (a Turn, a close, a decline).
+
+        A failure here (a Scenario's trigger raising) must not undo or fail that commit: it is logged, and
+        the next Turn or call end checks the triggers again.
+        """
+        try:
+            self._store.run(lambda tx: conversations.update_calls(tx, self._scenario, timeline_id))
+        except Exception:
+            log.exception("checking the opening triggers of timeline %s failed", timeline_id)
+
+    def calls(self, timeline_id: str) -> Calls:
+        """The Timeline's current call, the Characters waiting and every Character with whether they can be
+        called, all from one read. Raises UnknownTimeline."""
+        return self._store.run(lambda tx: conversations.calls(tx, self._scenario, timeline_id))
 
     def waiting(self, timeline_id: str) -> list[WaitingCharacter]:
         """The Characters whose opening trigger is ready but who can't ring yet (a call is going), in the
