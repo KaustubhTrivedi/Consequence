@@ -6,7 +6,8 @@ after each exchange in its own small transaction outside any Turn. Nothing in th
 and talking never touches world state.
 
 The Participant places a call, which connects at once, or the Scenario rings: after every accepted Turn,
-and at Turn 0 (Run start and Branch creation), each Character's opening trigger is asked in Scenario order.
+at Turn 0 (Run start and Branch creation) and after a call ends by any route, each Character's opening
+trigger is asked in Scenario order, which is the priority. The first ready one rings; the others wait.
 A ringing call is answered (open) or declined (closed). At most one call is open or ringing per Timeline,
 and a trigger rings at most once per Character per Timeline, counting the calls a Branch inherits.
 
@@ -29,6 +30,7 @@ from typing import Any
 from consequence.graph_store import Transaction
 from consequence.history import read_history
 from consequence.results import (
+    CharacterRef,
     ConversationChanged,
     ConversationClosed,
     ConversationMismatch,
@@ -40,6 +42,7 @@ from consequence.results import (
     UnknownCharacter,
     UnknownConversation,
     UnknownTimeline,
+    WaitingCharacter,
 )
 from consequence.scenario import PARTICIPANT, AgreedAction, Character, Scenario
 from consequence.timelines import after_turn_windows, turn_count
@@ -99,27 +102,61 @@ def open_conversation(tx: Transaction, scenario: Scenario, timeline_id: str, uid
 
 
 def update_calls(tx: Transaction, scenario: Scenario, timeline_id: str) -> ConversationView | None:
-    """Bring the Timeline's calls up to date with its world, after an accepted Turn or at Turn 0.
+    """Bring the Timeline's calls up to date with its world: after an accepted Turn, at Turn 0, and whenever a
+    call ends by any route (hang-up, Character end, exchange cap, decline).
 
     Unless the Timeline has ended or a call is open or ringing, the first Character in Scenario order whose
-    opening trigger fires, and that has not rung in this Timeline's lineage, rings. Returns the call that
-    rang, or None. (The Turn that ends a Timeline closes its call itself: see close_on_end.)
+    opening trigger fires, and that has not rung in this Timeline's lineage, rings. The Scenario's order is the
+    priority; the other ready Characters wait (see `waiting`). Returns the call that rang, or None. (The Turn
+    that ends a Timeline closes its call itself: see close_on_end.)
     """
-    [timeline] = tx.execute("MATCH (t:Timeline {id: $t}) RETURN t.status AS status", {"t": timeline_id})
-    if timeline["status"] == "ended" or in_progress(tx, timeline_id) is not None:
+    if timeline_status(tx, timeline_id) == "ended" or in_progress(tx, timeline_id) is not None:
         return None
+    ready = _ready(tx, scenario, timeline_id)
+    if not ready:
+        return None
+    spec, reason = ready[0]
+    return _create(tx, timeline_id, spec.entity, {"opened_by": SCENARIO, "status": "ringing", "opening_reason": reason})
+
+
+def waiting(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[WaitingCharacter]:
+    """The Characters whose opening trigger is ready but who can't ring yet, in Scenario order: the ones that
+    ring next, one by one, as calls end. Empty once the Timeline has ended. Raises UnknownTimeline."""
+    if timeline_status(tx, timeline_id) == "ended":
+        return []
+    return [WaitingCharacter(spec.entity, spec.name, reason) for spec, reason in _ready(tx, scenario, timeline_id)]
+
+
+def reachable(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[CharacterRef]:
+    """The Characters the Participant may call right now, in Scenario order: every one, while no call is open
+    or ringing and the Timeline is going; none otherwise (one call at a time, and an ended Timeline takes none).
+    Raises UnknownTimeline."""
+    if timeline_status(tx, timeline_id) == "ended" or in_progress(tx, timeline_id) is not None:
+        return []
+    return [CharacterRef(spec.entity, spec.name) for spec in scenario.characters]
+
+
+def timeline_status(tx: Transaction, timeline_id: str) -> str:
+    rows = tx.execute("MATCH (t:Timeline {id: $t}) RETURN t.status AS status", {"t": timeline_id})
+    if not rows:
+        raise UnknownTimeline(timeline_id)
+    return rows[0]["status"]
+
+
+def _ready(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[tuple[Character, str]]:
+    """The Characters whose trigger fires now and who have not rung in this Timeline's lineage, with the
+    trigger's reason, in Scenario order."""
     rung = {c.character for c in in_lineage(tx, timeline_id) if c.opened_by == SCENARIO}
     # Like suggestions, triggers read the world as it stands, with no Turn's RNG.
     world = TimelineReader(tx, timeline_id, turn_count(tx, timeline_id) * scenario.clock_step)
+    ready = []
     for spec in scenario.characters:
         if spec.opening_trigger is None or spec.entity in rung:
             continue
         reason = spec.opening_trigger(world)
         if reason:
-            return _create(
-                tx, timeline_id, spec.entity, {"opened_by": SCENARIO, "status": "ringing", "opening_reason": reason}
-            )
-    return None
+            ready.append((spec, reason))
+    return ready
 
 
 def answer(tx: Transaction, conversation_id: str) -> ConversationView:
