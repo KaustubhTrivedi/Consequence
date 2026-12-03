@@ -1071,7 +1071,7 @@ def _hours_line(world: WorldReader, staff: str) -> str:
     )
 
 
-def technician_briefing(world: WorldReader) -> str:
+def technician_briefing(world: WorldReader, history: "History") -> str:
     """What the maintenance technician knows: the flooded rooms, how the repair stands, the contractors and what
     they cost, his own hours and how he can help. Never the guests, reservations or the hotel's budget."""
     hotel = world.entity("hotel")
@@ -1133,7 +1133,7 @@ def _lees_rooms(world: WorldReader) -> list[str]:
     return world.related(LEES, "STAYS_IN")
 
 
-def lees_briefing(world: WorldReader) -> str:
+def lees_briefing(world: WorldReader, history: "History") -> str:
     """What the Lee family know: their room and its state, what the hotel has given them, who is looking after
     them, and the no-refunds policy. Never other guests, the budget, staff hours or the repair."""
     lees = world.entity(LEES)
@@ -1181,7 +1181,7 @@ def lees_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
     return _recap(world, agreed, open_lines)
 
 
-def housekeeper_briefing(world: WorldReader) -> str:
+def housekeeper_briefing(world: WorldReader, history: "History") -> str:
     """What the housekeeper knows: her hours against the overtime cap, the rooms and which can be prepared, and
     the guests she might look after. Never the budget, contractors, reservations or how guests feel."""
     rooms = world.entities("Room")
@@ -1207,7 +1207,7 @@ def housekeeper_briefing(world: WorldReader) -> str:
     return "\n".join(lines)
 
 
-def lead_briefing(world: WorldReader) -> str:
+def lead_briefing(world: WorldReader, history: "History") -> str:
     """What the wedding party lead knows: the party's reservations and the state of their rooms, the rooms
     free right now, and the time left before the party arrives. Never other guests, the budget or staff."""
     rooms = world.entities("Room")

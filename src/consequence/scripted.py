@@ -26,6 +26,10 @@ class ScriptDiverged(Exception):
     """The Transcript holds lines the script didn't write, so its position can't be read from it any more."""
 
 
+class ScriptOutdated(Exception):
+    """The next exchange's lines state facts the world no longer holds, so they can't be said."""
+
+
 @dataclass(frozen=True)
 class ScriptedStep:
     participant: str
@@ -43,8 +47,9 @@ class ScriptedStep:
 def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
     """Play the Conversation's next scripted exchange into its Transcript.
 
-    Raises UnknownConversation, ConversationClosed (not open), NoScript, ScriptExhausted, ScriptDiverged, and
-    ConversationChanged if another line got in first.
+    Raises UnknownConversation, ConversationClosed (not open), NoScript, ScriptExhausted, ScriptDiverged,
+    ScriptOutdated if the exchange's lines no longer fit the world (nothing is played), and ConversationChanged if
+    another line got in first.
     """
     conversation = engine.conversation(conversation_id)
     if conversation.status != "open":
@@ -69,6 +74,8 @@ def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
     if played >= len(script):
         raise ScriptExhausted(f"the script of conversation {conversation_id} has been played in full")
     step = script[played]
+    if step.outdated is not None and (why := engine.reading(conversation.timeline_id, step.outdated)):
+        raise ScriptOutdated(f"the scripted call can't go on: {why}")
     engine.append_exchange(
         conversation_id,
         [TranscriptLine(PARTICIPANT, step.participant), TranscriptLine(conversation.character, step.character)],

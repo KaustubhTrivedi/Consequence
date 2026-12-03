@@ -40,7 +40,7 @@ def run_turn(
     conversation_id: str | None = None,
     agreed_at: int | None = None,
 ) -> Accepted:
-    """One Turn inside its transaction. Raises Refused for an actor, schema or precondition failure.
+    """One Turn inside its transaction. Raises Refused for an actor, schema, agreement limit or precondition failure.
 
     Provenance is checked before anything else (see conversations.check_provenance): a Character acts only
     through an open Conversation with it, and a Conversation must fit the submit. If it doesn't, the submit
@@ -59,7 +59,7 @@ def run_turn(
         raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
     turn_cap = rows[0]["cap"]
     # Where the Action was agreed comes first: a submit that fails it is a request error and records nothing.
-    conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at)
+    call = conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at)
     # Who may act comes before what the Action says: an actor refusal reports nothing else.
     if refused := actors.refusal(scenario, actor, action_type):
         raise Refused([refused], params)
@@ -76,6 +76,11 @@ def run_turn(
     taken = turn_count(tx, timeline_id)
     start = taken * step
     reader = TimelineReader(tx, timeline_id, start, turn_rng(rows[0]["seed"], taken + 1), actor)
+    # Whom it was agreed with comes before whether the world allows it: each Character agrees only what is theirs.
+    if call is not None:
+        dumped = validated.model_dump(mode="json")
+        if reasons := conversations.character(scenario, call.character).agreement_limits(reader, action_type, dumped):
+            raise Refused(list(reasons), dumped)
     if reasons := kind.preconditions(reader, validated):
         raise Refused(reasons, validated.model_dump(mode="json"))
     recorder = TurnRecorder(tx, timeline_id, cascade_limit)

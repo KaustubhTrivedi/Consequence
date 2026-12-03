@@ -119,6 +119,10 @@ def _no_preconditions(world: WorldReader, params: Any) -> list[str]:
     return []
 
 
+def _no_limits(world: WorldReader, action_type: str, params: dict[str, Any]) -> list[str]:
+    return []
+
+
 # The actor of every Action the Participant submits. Characters act under their entity uid.
 PARTICIPANT = "participant"
 
@@ -211,6 +215,9 @@ class ScriptedExchange:
     participant: str
     character: str
     proposal: ScriptedProposal | None = None
+    # Why the exchange's lines no longer fit the world as it stands (they state facts that have changed), or None
+    # when they still do. Scripted mode won't play an outdated exchange. None: the lines always fit.
+    outdated: Callable[[WorldReader], str | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -226,8 +233,9 @@ class Character:
     name: str
     action_types: tuple[str, ...] = ()
     persona: str = ""
-    # What the Character knows, written by the Scenario. None: it knows nothing beyond its persona.
-    briefing: Callable[[WorldReader], str] | None = None
+    # What the Character knows, written by the Scenario from the world as it stands and the Timeline's history
+    # (inherited Turns included). None: it knows nothing beyond its persona.
+    briefing: Callable[[WorldReader, "History"], str] | None = None
     # Why the Character rings the Participant now, or None. None: it never rings first.
     opening_trigger: Callable[[WorldReader], str | None] | None = None
     # The plain-text recap shown after a Conversation closes. None: the engine's default.
@@ -238,6 +246,12 @@ class Character:
     # The Participant Action types that can be agreed aloud in a Conversation with this Character, each with
     # performer "participant". None: every Participant type. () : none.
     participant_action_types: tuple[str, ...] | None = None
+    # Why an Action can't be agreed in a Conversation with this Character, from the world, the Action type and its
+    # validated params (`world.actor` is who would perform it); empty when it can. The engine checks it on every
+    # Action linked to a call with this Character, the Participant's concessions and the Character's own alike,
+    # after the schema check and before preconditions, and records a refusal as a Rejected Action. The default
+    # allows every agreement the concession scope and `action_types` allow.
+    agreement_limits: Callable[[WorldReader, str, dict[str, Any]], list[str]] = _no_limits
 
 
 def _no_suggestions(world: WorldReader) -> list[SuggestedAction]:
@@ -265,3 +279,8 @@ class Scenario:
     objectives: tuple[Objective, ...] = ()
     # The personas the Participant can deal with, each speaking for one world entity.
     characters: tuple[Character, ...] = ()
+    # An Action in plain words, as a phrase without its subject ("move the guest to Room 3"), from the world, the
+    # Action type, its validated params and who would perform it. The engine puts "you'll", "I'll" or a name in
+    # front when a Character says it or the light view shows it. None, or a blank answer or a failure: the engine
+    # renders the type and params mechanically.
+    describe_action: Callable[[WorldReader, str, dict[str, Any], str], str | None] | None = None

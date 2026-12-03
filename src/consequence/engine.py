@@ -21,6 +21,7 @@ from consequence import (
     scoring,
     timelines,
     turn,
+    wording,
     world,
 )
 from consequence.conversations import CHARACTER_ENDED, DECLINED, EXCHANGE_CAP, HUNG_UP, SYSTEM, TIMELINE_ENDED
@@ -74,7 +75,7 @@ from consequence.results import (
     WaitingCharacter,
     WorldView,
 )
-from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction
+from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction, WorldReader
 from consequence.schema import ensure_schema
 
 T = TypeVar("T")
@@ -251,13 +252,15 @@ class Engine:
         the Participant or its Character, and the type one the Scenario knows. Otherwise the submit raises
         UnknownConversation, ConversationClosed or ConversationMismatch and nothing is recorded. The Action,
         accepted or rejected, links to it with AGREED_IN, and a rejection's reasons are added to its
-        Transcript as a system note, so the Character hears why. `agreed_at` is the Transcript length when
+        Transcript as a system note, so the Character hears why. Within a call, the Character's
+        `agreement_limits` are checked after the schema and before preconditions: each Character agrees only what is
+        theirs to agree, and a limit refusal is a Rejected Action like any other. `agreed_at` is the Transcript length when
         the agreement was offered: if a line has joined the Transcript since, the agreement is out of date and
         the submit raises ConversationChanged, recording nothing. It is checked in the Turn's transaction, so
         no line can slip in between the check and the Turn.
 
-        The Turn runs in one transaction, so a failure persists nothing. An actor, schema or precondition
-        failure is a Rejected Action, recorded in a separate write that follows the rollback at once, with
+        The Turn runs in one transaction, so a failure persists nothing. An actor, schema, agreement limit or
+        precondition failure is a Rejected Action, recorded in a separate write that follows the rollback at once, with
         nothing committed in between. Anything else that raises
         (an effect, a Rule, the Cascade limit) is an engine fault and propagates unrecorded.
 
@@ -412,6 +415,24 @@ class Engine:
             if spec.briefing is None:
                 return ""
             now = timelines.turn_count(tx, timeline_id) * self._scenario.clock_step
-            return spec.briefing(world.TimelineReader(tx, timeline_id, now))
+            return spec.briefing(world.TimelineReader(tx, timeline_id, now), read_history(tx, timeline_id))
 
         return self._store.run(read)
+
+    def reading(self, timeline_id: str, read: Callable[[WorldReader], T]) -> T:
+        """`read` the Timeline's world as it stands, at its current simulated time, outside any Turn (no chance
+        draws). Raises UnknownTimeline."""
+
+        def run(tx: Transaction) -> T:
+            timelines.require_timeline(tx, timeline_id)
+            now = timelines.turn_count(tx, timeline_id) * self._scenario.clock_step
+            return read(world.TimelineReader(tx, timeline_id, now))
+
+        return self._store.run(run)
+
+    def describe_action(self, timeline_id: str, action_type: str, params: dict[str, Any], actor: str) -> str:
+        """The Action in plain words, as the Scenario describes it in the Timeline's world as it stands, or else
+        rendered mechanically: a phrase without its subject. Raises UnknownTimeline."""
+        return self.reading(
+            timeline_id, lambda w: wording.describe(self._scenario, w, action_type, params, actor)
+        )
