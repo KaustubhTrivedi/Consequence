@@ -59,7 +59,7 @@ To browse the demo Run in the app, point the API at a copy so the committed file
 ```bash
 cp data/hotel-crisis.rl /tmp/demo.rl
 CONSEQUENCE_STORE=/tmp/demo.rl uv run uvicorn consequence.api:app --factory --port 8000
-# then open http://localhost:3000/?timeline=run-1-t1  (or run-1-t2 for the Branch)
+# then open http://localhost:3000/dev?timeline=run-1-t1  (or run-1-t2 for the Branch)
 ```
 
 Other settings: `CONSEQUENCE_FRONTEND_ORIGIN` (CORS, default `http://localhost:3000`) and `VITE_API_URL` (default `http://localhost:8000`).
