@@ -33,6 +33,10 @@ def _lees_moved(world: WorldReader) -> str | None:
     return None if stranded else "The Lee family are no longer in a flooded room"
 
 
+def _no_refunds_active(world: WorldReader) -> str | None:
+    return None if world.entity("policy-no-refunds")["active"] else "The no-refunds policy has been waived"  # type: ignore[index]
+
+
 def _reservation_202_fine(world: WorldReader) -> str | None:
     rooms = world.entities("Room")
     out = any(not rooms[r]["in_service"] for r in world.related("res-202", "RESERVED"))
@@ -86,6 +90,7 @@ LEES_SCRIPT = (
         ScriptedProposal(
             "compensate_guest", {"guest": "guest-lee", "kind": "meal", "amount": 100}, "A meal for the Lees, worth 100."
         ),
+        outdated=_no_refunds_active,
     ),
     ScriptedExchange(
         "And I'm moving you to Room 303 right away.",

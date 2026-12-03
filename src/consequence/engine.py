@@ -81,6 +81,11 @@ from consequence.schema import ensure_schema
 T = TypeVar("T")
 log = logging.getLogger(__name__)
 
+
+class ExchangeRefused(Exception):
+    """A guard found that an exchange's lines no longer fit the world, so they were not saved."""
+
+
 __all__ = [
     "Calls",
     "CharacterAvailability",
@@ -107,6 +112,7 @@ __all__ = [
     "CharacterRef",
     "ConversationView",
     "DivergingEvent",
+    "ExchangeRefused",
     "Engine",
     "EntityDifference",
     "EntityView",
@@ -371,16 +377,32 @@ class Engine:
         return declined
 
     def append_exchange(
-        self, conversation_id: str, lines: list[TranscriptLine], after: int | None = None, close: str | None = None
+        self,
+        conversation_id: str,
+        lines: list[TranscriptLine],
+        after: int | None = None,
+        close: str | None = None,
+        guard: Callable[[WorldReader], str | None] | None = None,
     ) -> ConversationView:
         """Add an exchange's lines to an open Conversation's Transcript, in one small transaction.
 
         `after` is the Transcript length the exchange was built on; if it has changed, ConversationChanged.
         With `close`, the call also closes for that reason in the same transaction.
+        With `guard`, the lines are saved only if it finds nothing wrong with the Timeline's world as it stands
+        in this same writer job (no Turn can land between the check and the save). It returns why the lines no
+        longer fit, and then nothing is saved and ExchangeRefused carries the reason.
         """
-        result = self._store.run(
-            lambda tx: conversations.append(tx, conversation_id, lines, after, close, self._scenario)
-        )
+
+        def append(tx: Transaction) -> ConversationView:
+            if guard is not None:
+                call = conversations.read(tx, conversation_id)
+                if call.status == "open":
+                    now = timelines.turn_count(tx, call.timeline_id) * self._scenario.clock_step
+                    if why := guard(world.TimelineReader(tx, call.timeline_id, now)):
+                        raise ExchangeRefused(why)
+            return conversations.append(tx, conversation_id, lines, after, close, self._scenario)
+
+        result = self._store.run(append)
         if close is not None:
             self._update_calls(result.timeline_id)
         return result

@@ -9,7 +9,7 @@ confirming it submits an ordinary Action that is fully validated.
 from dataclasses import dataclass
 
 from consequence import conversations
-from consequence.engine import ConversationClosed, Engine, TranscriptLine
+from consequence.engine import ConversationClosed, Engine, ExchangeRefused, TranscriptLine
 from consequence.conversations import SYSTEM
 from consequence.scenario import PARTICIPANT, ScriptedProposal
 
@@ -74,13 +74,16 @@ def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
     if played >= len(script):
         raise ScriptExhausted(f"the script of conversation {conversation_id} has been played in full")
     step = script[played]
-    if step.outdated is not None and (why := engine.reading(conversation.timeline_id, step.outdated)):
-        raise ScriptOutdated(f"the scripted call can't go on: {why}")
-    engine.append_exchange(
-        conversation_id,
-        [TranscriptLine(PARTICIPANT, step.participant), TranscriptLine(conversation.character, step.character)],
-        after=len(conversation.transcript),
-    )
+    # The guard is checked by the same writer job that saves the exchange, so no Turn can land in between.
+    try:
+        engine.append_exchange(
+            conversation_id,
+            [TranscriptLine(PARTICIPANT, step.participant), TranscriptLine(conversation.character, step.character)],
+            after=len(conversation.transcript),
+            guard=step.outdated,
+        )
+    except ExchangeRefused as why:
+        raise ScriptOutdated(f"the scripted call can't go on: {why}") from why
     actor = None
     if step.proposal is not None:
         # Registration checked that a type the Character may not perform is an in-scope concession.

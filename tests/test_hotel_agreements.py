@@ -324,3 +324,41 @@ def test_the_leads_script_is_not_played_once_reservation_202_has_a_room_in_servi
 
     with pytest.raises(ScriptOutdated, match="Reservation 202 is no longer booked into a room out of service"):
         play_next(engine, call)
+
+
+# The no-refunds line, and the guard sharing the writer job with the append
+
+WAIVE_NO_REFUNDS = {"policy": "policy-no-refunds"}
+
+
+def test_the_lees_policy_line_is_not_played_once_no_refunds_has_been_waived(game):
+    engine, timeline = game
+    call = in_call(engine, timeline, LEES)
+    play_next(engine, call)
+    assert engine.submit(timeline, "override_policy", WAIVE_NO_REFUNDS).status == "accepted"
+    saved = engine.conversation(call).transcript
+
+    with pytest.raises(ScriptOutdated, match="no-refunds policy has been waived"):
+        play_next(engine, call)
+
+    assert engine.conversation(call).transcript == saved
+
+
+def test_a_turn_landing_after_the_script_is_read_cannot_make_a_stale_line_save(game, monkeypatch):
+    engine, timeline = game
+    call = in_call(engine, timeline, LEES)
+    play_next(engine, call)
+    saved = engine.conversation(call).transcript
+    real = Engine.append_exchange
+
+    def waived_first(self, *args, **kwargs):
+        # The Turn lands after play_next has read the Transcript and picked the exchange, just before it saves.
+        assert self.submit(timeline, "override_policy", WAIVE_NO_REFUNDS).status == "accepted"
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Engine, "append_exchange", waived_first)
+
+    with pytest.raises(ScriptOutdated, match="no-refunds policy has been waived"):
+        play_next(engine, call)
+
+    assert engine.conversation(call).transcript == saved
