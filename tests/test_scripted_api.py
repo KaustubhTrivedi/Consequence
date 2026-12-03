@@ -9,6 +9,12 @@ from consequence.engine import TranscriptLine
 LEAD = "guest-vip-lead"
 AGREEMENT = {"reservation": "res-202", "room": "room-501"}
 
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
+
 
 class NoLLM:
     """A provider that is not configured and must never be called."""
@@ -38,7 +44,7 @@ def make_client(tmp_path):
 
 def ringing(client):
     """A Run one Turn in, with the lead's call ringing."""
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     moved = client.post(
         f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
     )
@@ -141,6 +147,32 @@ def test_confirming_the_scripted_proposal_is_an_ordinary_validated_action_linked
         assert confirm(client, timeline, conversation, proposal).status_code == 422
 
 
+def test_a_scripted_concession_is_offered_as_the_participants_and_confirmed_like_any_other(tmp_path):
+    """The technician rings at Turn 0. His script's agreements are concessions: the Participant performs them."""
+    with make_client(tmp_path) as client:
+        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        call = client.get(f"/timelines/{timeline}/conversation").json()
+        assert (call["character"], call["status"]) == ("staff-maintenance", "ringing")
+        client.post(f"/conversations/{call['id']}/answer")
+        client.post(f"/conversations/{call['id']}/scripted/next")
+        proposal = client.post(f"/conversations/{call['id']}/scripted/next").json()["proposal"]
+
+        assert (proposal["type"], proposal["params"], proposal["actor"]) == (
+            "call_contractor", {"urgency": "standard"}, "participant",
+        )
+        accepted = confirm(client, timeline, call["id"], proposal)
+
+        assert accepted.status_code == 200, accepted.text
+        assert (accepted.json()["status"], accepted.json()["actor"]) == ("accepted", "participant")
+        rows = client.app.state.engine._store.run(
+            lambda tx: tx.execute(
+                "MATCH (a:Action)-[:AGREED_IN]->(:Conversation {id: $c}) RETURN a.type AS type, a.actor AS actor",
+                {"c": call["id"]},
+            )
+        )
+        assert [dict(r) for r in rows] == [{"type": "call_contractor", "actor": "participant"}]
+
+
 def test_a_scripted_proposal_is_still_fully_validated(tmp_path):
     with make_client(tmp_path) as client:
         timeline, conversation = answered(client)
@@ -199,7 +231,7 @@ def test_hanging_up_drops_the_scripted_offer(tmp_path):
 
 def test_a_call_with_a_participant_placed_conversation_also_plays_the_script(tmp_path):
     with make_client(tmp_path) as client:
-        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
         conversation = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
         assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 200
 

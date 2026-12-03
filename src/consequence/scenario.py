@@ -190,10 +190,12 @@ class AgreedAction:
 
 @dataclass(frozen=True)
 class ScriptedProposal:
-    """An agreement a scripted call reaches: the Character would perform this Action. Still fully validated.
+    """An agreement a scripted call reaches. Still fully validated.
 
-    It has no actor on purpose: a scripted agreement is always the Character's own, so whoever plays the
-    script offers it with the call's Character as the actor.
+    It has no actor on purpose: the Action type's performer decides it. A Character Action type is the
+    Character's own commitment, offered with the call's Character as the actor. A Participant Action type is a
+    concession the Participant makes aloud, offered with the Participant as the actor, and must be in the
+    Character's `participant_action_types` scope.
     """
 
     type: str

@@ -17,7 +17,7 @@ from pathlib import Path
 
 from consequence.engine import HUNG_UP, Engine
 from consequence.graph_store import GraphStore
-from consequence.scenarios.hotel import HOTEL, LEAD
+from consequence.scenarios.hotel import HOTEL, LEAD, LEES, TECHNICIAN
 from consequence.scripted import ScriptExhausted, play_next
 
 DEFAULT_STORE = "data/hotel-crisis.rl"
@@ -65,6 +65,17 @@ def _play(engine: Engine, timeline: str, actions: list[tuple[str, dict, str | No
         engine.submit(timeline, action_type, params, note)
 
 
+def _decline_opening_calls(engine: Engine, timeline: str) -> None:
+    """Decline the calls that ring at Turn 0: the technician about the burst pipe, then the Lees, who ring as soon
+    as his call ends. The demo's story predates the cast, so neither is played; the declined calls stay recorded.
+    (Consequence-aa8.9 rebuilds the store around the whole cast.)"""
+    for expected in (TECHNICIAN, LEES):
+        call = engine.current_conversation(timeline)
+        if call is None or call.status != "ringing" or call.character != expected:
+            raise RuntimeError(f"expected {expected} to be ringing in {timeline}")
+        engine.decline_conversation(call.id)
+
+
 def _scripted_call(engine: Engine, timeline: str) -> None:
     """Main's lead rings after Turn 1: answer, play the committed script, submit its agreement as the lead
     (through the Engine, so it is fully validated like any other Action), and hang up. No LLM or voice."""
@@ -95,9 +106,10 @@ def build_demo(path: str | Path = DEFAULT_STORE) -> DemoRun:
     try:
         engine = Engine(store, HOTEL)
         started = engine.start_run(DEMO_SEED)
+        _decline_opening_calls(engine, started.timeline_id)
         # The Branch is forked once Main has taken its first Turn, then both are played to their end. The lead
         # rings in Main after Turn 1; the Branch forks first, so its own run of the trigger rings its own call,
-        # which the script leaves missed.
+        # which the script leaves missed. The Branch inherits the two declined Turn-0 calls, so they don't ring again.
         _play(engine, started.timeline_id, MAIN_ACTIONS[:2])
         branch = engine.fork(started.timeline_id, BRANCH_FORK_TURN).timeline_id
         _scripted_call(engine, started.timeline_id)

@@ -11,6 +11,12 @@ from consequence.llm import ChatMessage, ChatReply, ClaudeProvider, ProviderUnav
 
 LEAD = "guest-vip-lead"
 
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
+
 
 class FakeChat:
     """Replies with numbered lines and records every exchange it is asked for."""
@@ -36,13 +42,18 @@ class UnavailableChat:
 
 
 def started(client):
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     return timeline
 
 
 def test_the_scenarios_characters_are_listed(tmp_path):
     with TestClient(create_app(tmp_path / "c.rl", provider=FakeChat())) as client:
-        assert client.get("/characters").json() == [{"uid": LEAD, "name": "Wedding party lead"}]
+        assert client.get("/characters").json() == [
+            {"uid": "staff-maintenance", "name": "Maintenance technician"},
+            {"uid": "guest-lee", "name": "Lee family"},
+            {"uid": "staff-housekeeper", "name": "Housekeeper"},
+            {"uid": LEAD, "name": "Wedding party lead"},
+        ]
 
 
 def test_open_say_close(tmp_path):
@@ -56,7 +67,8 @@ def test_open_say_close(tmp_path):
         assert opened.status_code == 201
         conversation = opened.json()
         assert conversation == {
-            "id": f"{timeline}-conv-1",
+            # The technician's and the Lees' Turn-0 calls, declined, came first.
+            "id": f"{timeline}-conv-3",
             "timeline_id": timeline,
             "character": LEAD,
             "opened_by": "participant",
@@ -152,7 +164,7 @@ def test_opening_is_refused_clearly(tmp_path):
         timeline = started(client)
         url = f"/timelines/{timeline}/conversations"
 
-        assert client.post(url, json={"character": "guest-lee"}).status_code == 422
+        assert client.post(url, json={"character": "guest-ana"}).status_code == 422
         assert client.post("/timelines/run-404-t1/conversations", json={"character": LEAD}).status_code == 404
         assert client.get("/timelines/run-404-t1/conversation").status_code == 404
         assert client.get("/conversations/nope").status_code == 404

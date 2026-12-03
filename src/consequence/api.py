@@ -680,7 +680,9 @@ def create_app(
         except NoScript as err:
             raise HTTPException(422, str(err)) from err
         offer = (
-            normalised(sim.scenario, step.proposal.type, step.proposal.params, call.character) if step.proposal else None
+            normalised(sim.scenario, step.proposal.type, step.proposal.params, step.actor)
+            if step.proposal and step.actor
+            else None
         )
         # As for `say`: an offer that lands after a later exchange's, or after the call closed, was never made.
         ids = publish(sim, conversation_id, call.timeline_id, [offer] if offer else [], step.generation)

@@ -19,10 +19,17 @@ def store(tmp_path):
     s.close()
 
 
+def quiet(engine, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := engine.current_conversation(timeline)) is not None and call.status == "ringing":
+        engine.decline_conversation(call.id)
+    return timeline
+
+
 @pytest.fixture
 def game(store):
     engine = Engine(store, HOTEL)
-    return engine, engine.start_run(seed=1).timeline_id
+    return engine, quiet(engine, engine.start_run(seed=1).timeline_id)
 
 
 def as_lead(engine, timeline, action_type, params):
@@ -36,7 +43,7 @@ def reserved(engine, timeline, reservation):
 
 
 def test_the_wedding_party_lead_is_a_character_who_may_only_accept_a_room_change():
-    [lead] = HOTEL.characters
+    lead = next(c for c in HOTEL.characters if c.entity == LEAD)
     assert (lead.entity, lead.name, lead.action_types) == (LEAD, "Wedding party lead", ("accept_room_change",))
     performers = {a.name: a.performer for a in HOTEL.action_types}
     assert performers.pop("accept_room_change") == "character"
@@ -103,7 +110,7 @@ def test_a_room_that_is_dry_but_out_of_service_is_refused(store):
         return World(entities, base.relationships)
 
     engine = Engine(store, replace(HOTEL, build_world=world))
-    timeline = engine.start_run(seed=1).timeline_id
+    timeline = quiet(engine, engine.start_run(seed=1).timeline_id)
     result = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-202", "room": "room-303"})
     assert result.reasons == ["Room 303 is out of service"]
 
@@ -118,7 +125,7 @@ def test_the_lead_speaks_only_for_booked_vip_reservations(store):
         return World([*base.entities, *extra], base.relationships)
 
     engine = Engine(store, replace(HOTEL, build_world=world))
-    timeline = engine.start_run(seed=1).timeline_id
+    timeline = quiet(engine, engine.start_run(seed=1).timeline_id)
 
     ordinary = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-ordinary", "room": "room-303"})
     done = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-done", "room": "room-303"})
@@ -180,7 +187,7 @@ def test_a_guest_cannot_be_relocated_into_a_room_the_lead_has_taken_for_the_part
 
 
 def test_the_leads_persona_is_stressed_but_reasonable_and_keeps_the_party_together():
-    [lead] = HOTEL.characters
+    lead = next(c for c in HOTEL.characters if c.entity == LEAD)
     persona = lead.persona.lower()
     for trait in ("stressed", "reasonable", "together", "floor 3", "suite", "bumped"):
         assert trait in persona, trait

@@ -16,6 +16,12 @@ LEAD = "guest-vip-lead"
 ROOM_CHANGE = {"reservation": "res-202", "room": "room-303"}
 MEAL = {"guest": LEAD, "kind": "meal", "amount": 200}
 
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
+
 
 class ScriptedChat:
     def __init__(self, *script):
@@ -37,7 +43,7 @@ def you_agree():
 
 
 def call(client):
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     conversation = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
     return timeline, conversation
 
@@ -203,7 +209,7 @@ def test_the_timeline_ending_drops_the_offers(tmp_path):
 
 def test_declining_a_call_leaves_no_offers(tmp_path):
     with TestClient(create_app(tmp_path / "c.rl", provider=ScriptedChat())) as client:
-        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
         client.post(f"/timelines/{timeline}/actions",
                     json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}})
         ringing = client.get(f"/timelines/{timeline}/conversation").json()

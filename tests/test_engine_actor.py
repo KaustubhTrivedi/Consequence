@@ -24,6 +24,7 @@ from consequence.scenario import (
     SuggestedAction,
     World,
 )
+from consequence.scripted import play_next
 
 
 class Target(BaseModel):
@@ -301,6 +302,36 @@ def test_a_valid_scripted_proposal_is_accepted_at_registration(store):
     Engine(store, replace(KEEPERS, characters=(keeper, WARDEN)))
 
 
+def test_a_scripted_concession_in_scope_is_accepted_at_registration(store):
+    # An agreement of a Participant Action type is a concession the Participant makes aloud in the call.
+    for scope in (None, ("bump",)):
+        keeper = replace(KEEPER, script=(scripted("bump", {"counter": "a"}),), participant_action_types=scope)
+        Engine(store, replace(KEEPERS, characters=(keeper, WARDEN)))
+
+
+def test_playing_a_script_offers_each_agreement_with_the_actor_its_type_has(store):
+    """A Character type is the Character's own; a Participant type is the Participant's concession."""
+    keeper = replace(KEEPER, script=(scripted("poke", {"counter": "a"}), scripted("bump", {"counter": "b"})))
+    engine = Engine(store, replace(KEEPERS, characters=(keeper, WARDEN)))
+    timeline = engine.start_run(seed=1).timeline_id
+    call = engine.open_conversation(timeline, "keeper")
+
+    own, conceded = play_next(engine, call.id), play_next(engine, call.id)
+
+    assert (own.proposal.type, own.actor) == ("poke", "keeper")
+    assert (conceded.proposal.type, conceded.actor) == ("bump", "participant")
+    accepted = engine.submit(timeline, "bump", {"counter": "b"}, actor=conceded.actor, conversation_id=call.id)
+    assert (accepted.status, accepted.actor) == ("accepted", "participant")
+
+
+def test_a_step_without_an_agreement_has_no_actor(store):
+    keeper = replace(KEEPER, script=(ScriptedExchange("Hello", "Hi"),))
+    engine = Engine(store, replace(KEEPERS, characters=(keeper, WARDEN)))
+    call = engine.open_conversation(engine.start_run(seed=1).timeline_id, "keeper")
+
+    assert play_next(engine, call.id).actor is None
+
+
 @pytest.mark.parametrize(
     ("change", "message"),
     [
@@ -321,6 +352,15 @@ def test_a_valid_scripted_proposal_is_accepted_at_registration(store):
         (
             {"characters": (replace(KEEPER, script=(scripted("lock", {"counter": "a"}),)), WARDEN)},
             "script offers 'lock', which Keeper may not perform",
+        ),
+        (
+            {
+                "characters": (
+                    replace(KEEPER, script=(scripted("bump", {"counter": "a"}),), participant_action_types=()),
+                    WARDEN,
+                )
+            },
+            "script offers 'bump', outside Keeper's concession scope",
         ),
         (
             {"characters": (replace(KEEPER, script=(scripted("fly", {"counter": "a"}),)), WARDEN)},

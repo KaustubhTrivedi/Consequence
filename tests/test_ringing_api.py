@@ -9,6 +9,19 @@ from consequence.llm import ChatReply
 from consequence.offers import Offer
 
 LEAD = "guest-vip-lead"
+CAST = [
+    {"uid": "staff-maintenance", "name": "Maintenance technician"},
+    {"uid": "guest-lee", "name": "Lee family"},
+    {"uid": "staff-housekeeper", "name": "Housekeeper"},
+    {"uid": LEAD, "name": "Wedding party lead"},
+]
+
+
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
 
 
 class FakeChat:
@@ -27,7 +40,7 @@ def client(tmp_path):
 
 def rung(client):
     """Start a Run and take Turn 1; returns (timeline, the ringing call)."""
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     assert client.get(f"/timelines/{timeline}/conversation").json() is None
     turn = client.post(
         f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
@@ -39,7 +52,8 @@ def rung(client):
 def test_the_lead_rings_after_turn_1_and_the_call_is_answered(client):
     timeline, ringing = rung(client)
     assert ringing == {
-        "id": f"{timeline}-conv-1",
+        # The technician's and the Lees' Turn-0 calls, declined, came first.
+        "id": f"{timeline}-conv-3",
         "timeline_id": timeline,
         "character": LEAD,
         "opened_by": "scenario",
@@ -151,31 +165,23 @@ def calls(client, timeline):
     return response.json()
 
 
+def cast(available):
+    return [{**character, "available": available} for character in CAST]
+
+
 def test_calls_gives_current_waiting_and_reachable_in_one_read(client):
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
-    # No call is going: the lead can be called, and nobody waits.
-    assert calls(client, timeline) == {
-        "current": None,
-        "waiting": [],
-        "reachable": [{"uid": LEAD, "name": "Wedding party lead", "available": True}],
-    }
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
+    # No call is going: anyone in the cast can be called, and nobody waits.
+    assert calls(client, timeline) == {"current": None, "waiting": [], "reachable": cast(True)}
 
     _, ringing = rung_from(client, timeline)
 
     # The lead's call rings: it is the current call, nobody else waits, and the lead can't be called now.
-    assert calls(client, timeline) == {
-        "current": ringing,
-        "waiting": [],
-        "reachable": [{"uid": LEAD, "name": "Wedding party lead", "available": False}],
-    }
+    assert calls(client, timeline) == {"current": ringing, "waiting": [], "reachable": cast(False)}
 
     client.post(f"/conversations/{ringing['id']}/decline")
 
-    assert calls(client, timeline) == {
-        "current": None,
-        "waiting": [],
-        "reachable": [{"uid": LEAD, "name": "Wedding party lead", "available": True}],
-    }
+    assert calls(client, timeline) == {"current": None, "waiting": [], "reachable": cast(True)}
 
 
 def test_calls_of_an_unknown_timeline_is_404(client):

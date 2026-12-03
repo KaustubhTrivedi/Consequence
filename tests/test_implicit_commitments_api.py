@@ -89,6 +89,9 @@ class Speech:
 
 def call(client):
     timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    # Decline the Turn-0 calls (the technician, then the Lee family), so the line is free for the lead.
+    while (ringing := client.get(f"/timelines/{timeline}/conversation").json()) is not None:
+        assert client.post(f"/conversations/{ringing['id']}/decline").status_code == 200
     conversation = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()
     return timeline, conversation["id"]
 
