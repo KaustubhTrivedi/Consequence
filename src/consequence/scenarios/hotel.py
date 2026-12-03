@@ -1320,9 +1320,12 @@ def lead_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
 # voice, so it says whom to ask instead.
 
 
-def _said(world: WorldReader, uid: str) -> str:
+def _said(world: WorldReader, uid: str, speaker: str | None = None) -> str:
     """An entity as said mid-sentence: a role or group with "the" ("the housekeeper", "the Lee family", "the wedding
-    party lead"), a person, room or reservation by name, a policy by what it is. An unknown id as it is."""
+    party lead"), a person, room or reservation by name, a policy by what it is. An unknown id as it is. The
+    `speaker`, a Character, says itself as "me" ("us" for a family)."""
+    if speaker is not None and uid == speaker:
+        return _SPEAKER_SAID.get(uid, "me")
     entity = world.entity(uid)
     if entity is None or not isinstance(entity.get("name"), str):
         return uid
@@ -1396,22 +1399,27 @@ def lead_limits(world: WorldReader, action_type: str, params: dict[str, Any]) ->
 
 
 _TASK_SAID = {"prepare_room": "prepare {target}", "guest_services": "look after {target}"}
+# How a Character speaks of itself, when not "me".
+_SPEAKER_SAID = {"guest-lee": "us"}
 
 
-def describe_action(world: WorldReader, action_type: str, params: dict[str, Any], actor: str) -> str | None:
-    """Every Hotel Action in plain words, without its subject ("give the wedding party lead a meal worth 200").
-    None for anything else: the engine then renders it mechanically."""
+def describe_action(
+    world: WorldReader, action_type: str, params: dict[str, Any], actor: str, speaker: str | None = None
+) -> str | None:
+    """Every Hotel Action in plain words, without its subject ("give the wedding party lead a meal worth 200"), as
+    `speaker` says it: a Character speaks of itself as "me" ("us" for a family). None for anything else: the engine
+    then renders it mechanically."""
     match action_type:
         case "relocate_guest":
-            return f"move {_said(world, params['guest'])} to {_said(world, params['room'])}"
+            return f"move {_said(world, params['guest'], speaker)} to {_said(world, params['room'], speaker)}"
         case "compensate_guest":
             what = _compensation_said(params["kind"], params["amount"])
-            return f"give {_said(world, params['guest'])} {what[0].lower()}{what[1:]}"
+            return f"give {_said(world, params['guest'], speaker)} {what[0].lower()}{what[1:]}"
         case "assign_staff":
-            staff = _said(world, params["staff"])
+            staff = _said(world, params["staff"], speaker)
             if params["task"] == "assist_repair":
                 return f"have {staff} help with the repair"
-            return f"have {staff} {_TASK_SAID[params['task']].format(target=_said(world, params['target']))}"
+            return f"have {staff} {_TASK_SAID[params['task']].format(target=_said(world, params['target'], speaker))}"
         case "call_contractor":
             urgency = params["urgency"]
             return f"call the {urgency} contractor, for {CONTRACTOR_COST[urgency]}"
@@ -1421,9 +1429,9 @@ def describe_action(world: WorldReader, action_type: str, params: dict[str, Any]
                 return "waive the no-refunds policy"
             if policy == "policy-overtime":
                 return "lift the overtime cap"
-            return f"override {_said(world, policy)}"
+            return f"override {_said(world, policy, speaker)}"
         case "accept_room_change":
-            return f"take {_said(world, params['room'])} for {_said(world, params['reservation'])}"
+            return f"take {_said(world, params['room'], speaker)} for {_said(world, params['reservation'], speaker)}"
     return None
 
 

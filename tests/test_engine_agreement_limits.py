@@ -214,19 +214,22 @@ def test_without_a_scenario_description_an_action_is_rendered_mechanically_with_
 def test_a_scenario_describes_an_action_in_its_own_words(store):
     calls = []
 
-    def describe(world, action_type, params, actor):
-        calls.append((action_type, params, actor))
-        return f"raise {world.entity(params['counter'])['name']} by one"
+    def describe(world, action_type, params, actor, speaker):
+        calls.append((action_type, params, actor, speaker))
+        counter = "me" if params["counter"] == speaker else world.entity(params["counter"])["name"]
+        return f"raise {counter} by one"
 
     engine, timeline = started(store, Scenario("keepers", world, (BUMP,), describe_action=describe))
 
     assert engine.describe_action(timeline, "bump", {"counter": "b"}, PARTICIPANT) == "raise Counter B by one"
-    assert calls == [("bump", {"counter": "b"}, PARTICIPANT)]
+    # Who says it: a Character speaking of itself can say "me".
+    assert engine.describe_action(timeline, "bump", {"counter": "b"}, PARTICIPANT, speaker="b") == "raise me by one"
+    assert calls == [("bump", {"counter": "b"}, PARTICIPANT, None), ("bump", {"counter": "b"}, PARTICIPANT, "b")]
 
 
 @pytest.mark.parametrize("said", [None, "", "   ", RuntimeError("bug")])
 def test_a_description_that_fails_or_says_nothing_falls_back_to_the_mechanical_one(store, said):
-    def describe(world, action_type, params, actor):
+    def describe(world, action_type, params, actor, speaker):
         if isinstance(said, Exception):
             raise said
         return said

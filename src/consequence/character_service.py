@@ -78,10 +78,11 @@ IMPLICIT_AGREEMENTS = """
 Your tools record an agreement. Call at most one tool, and only for something actually agreed in this \
 conversation, never for a mere suggestion or question: one of your own actions when you have agreed to do it, \
 or one of the participant's when they clearly committed to it aloud. Use entity ids exactly as they appear below. \
-The simulation then checks the participant's own words and whether it can be done, and you will tell them the \
-outcome right after. So when you call one, keep your reply short and tentative, such as "Let me check that.": \
-never say or suggest that it is settled, done or agreed. Call {end} when the call is over. Never end the call in \
-the same reply as an agreement: it would be lost.
+The simulation then checks the participant's own words and whether it can be done. If they did commit, the \
+simulation tells them the outcome in your voice instead of your reply. So your reply is said only when they have \
+not committed yet: when you call a tool, reply as if nothing is agreed yet, for instance by asking what exactly \
+they want, and never say or suggest that it is settled, done or agreed. Call {end} when the call is over. Never \
+end the call in the same reply as an agreement: it would be lost.
 """
 
 # The last exchange has no tools, so its prompt mentions none.
@@ -123,6 +124,27 @@ class Reply:
     generation: int = 0
 
 
+@dataclass(frozen=True)
+class Draft:
+    """An exchange before it is saved: the Participant's `line` and the Character's reply, built on `conversation`, the
+    snapshot of the call it saw. `close_reason`: the call closes with it (the Character ended it, or the cap)."""
+
+    conversation: ConversationView
+    line: str
+    text: str
+    proposal: Proposal | None
+    close_reason: str | None
+
+    @property
+    def character(self) -> str:
+        return self.conversation.character
+
+    @property
+    def after(self) -> int:
+        """The Transcript length it was built on: it is saved only if that is still the length."""
+        return len(self.conversation.transcript)
+
+
 class CharacterService:
     def __init__(self, provider: LLMProvider) -> None:
         self._provider = provider
@@ -140,15 +162,23 @@ class CharacterService:
         note was saved while this one was in progress, and ProviderUnavailable if the LLM is, in which
         case nothing is recorded.
         """
+        return save(engine, self.draft(engine, engine.conversation(conversation_id), text, implicit, note))
+
+    def draft(
+        self, engine: Engine, conversation: ConversationView, text: str, implicit: bool = False, note: str | None = None
+    ) -> Draft:
+        """The Character's reply to `text` on the call as `conversation` shows it, saving nothing.
+
+        Raises ConversationClosed if the snapshot shows the call closed or out of exchanges, and ProviderUnavailable
+        if the LLM is."""
         line = text.strip()
         if not line or len(line) > MAX_LINE_CHARS:
             raise ValueError(f"a line must be 1 to {MAX_LINE_CHARS} characters")
-        conversation = engine.conversation(conversation_id)
         if conversation.status != "open":
-            raise ConversationClosed(f"conversation {conversation_id} is {conversation.status}")
+            raise ConversationClosed(f"conversation {conversation.id} is {conversation.status}")
         exchange = conversations.exchanges(conversation) + 1
         if exchange > MAX_EXCHANGES:
-            raise ConversationClosed(f"conversation {conversation_id} has had its {MAX_EXCHANGES} exchanges")
+            raise ConversationClosed(f"conversation {conversation.id} has had its {MAX_EXCHANGES} exchanges")
         last = exchange == MAX_EXCHANGES
         character = conversations.character(engine.scenario, conversation.character)
         system = SYSTEM_PROMPT.format(
@@ -177,19 +207,25 @@ class CharacterService:
             if read is not None:
                 proposal = Proposal(kind.name, read[0], actor, read[1])
         reason = (EXCHANGE_CAP if last else CHARACTER_ENDED) if ended else None
-        # Refused if another exchange got in first, so this reply never lands on a Transcript it didn't see.
-        # A closing exchange closes the call in the same write.
-        engine.append_exchange(
-            conversation_id,
-            [TranscriptLine(PARTICIPANT, line), TranscriptLine(character.entity, spoken)],
-            after=len(conversation.transcript),
-            close=reason,
-        )
-        generation = len(conversation.transcript) + 2
-        if reason is None:
-            return Reply(spoken, proposal, generation=generation)
         # A Proposal made as the call closes could never be confirmed.
-        return Reply(spoken, None, True, reason, generation)
+        return Draft(conversation, line, spoken, None if reason else proposal, reason)
+
+
+def save(engine: Engine, draft: Draft) -> Reply:
+    """Save the drafted exchange, the Participant's line and the Character's reply, as drafted.
+
+    Refused with ConversationChanged if another exchange got in first, so a reply never lands on a Transcript it
+    didn't see. A closing exchange closes the call in the same write."""
+    engine.append_exchange(
+        draft.conversation.id,
+        [TranscriptLine(PARTICIPANT, draft.line), TranscriptLine(draft.character, draft.text)],
+        after=draft.after,
+        close=draft.close_reason,
+    )
+    generation = draft.after + 2
+    if draft.close_reason is None:
+        return Reply(draft.text, draft.proposal, generation=generation)
+    return Reply(draft.text, None, True, draft.close_reason, generation)
 
 
 def _who_called(conversation: ConversationView) -> str:

@@ -280,7 +280,8 @@ class Scenario:
     # The personas the Participant can deal with, each speaking for one world entity.
     characters: tuple[Character, ...] = ()
     # An Action in plain words, as a phrase without its subject ("move the guest to Room 3"), from the world, the
-    # Action type, its validated params and who would perform it. The engine puts "you'll", "I'll" or a name in
-    # front when a Character says it or the light view shows it. None, or a blank answer or a failure: the engine
-    # renders the type and params mechanically.
-    describe_action: Callable[[WorldReader, str, dict[str, Any], str], str | None] | None = None
+    # Action type, its validated params, who would perform it, and who says it: a Character's entity uid (which may
+    # speak of itself as "me"), or None for the light view. The engine puts "you'll", "I'll" or a name in front when
+    # a Character says it or the light view shows it. None, or a blank answer or a failure: the engine renders the
+    # type and params mechanically.
+    describe_action: Callable[[WorldReader, str, dict[str, Any], str, str | None], str | None] | None = None

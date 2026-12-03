@@ -245,6 +245,7 @@ class Engine:
         actor: str = PARTICIPANT,
         conversation_id: str | None = None,
         agreed_at: int | None = None,
+        spoken: conversations.SpokenOutcome | None = None,
     ) -> Accepted | Rejected:
         """Run one Turn: actor check, schema check, preconditions, effect, then Rules breadth-first until
         the Cascade is done.
@@ -265,6 +266,10 @@ class Engine:
         the submit raises ConversationChanged, recording nothing. It is checked in the Turn's transaction, so
         no line can slip in between the check and the Turn.
 
+        `spoken` (with `conversation_id` and `agreed_at`) saves the exchange that agreed it with the Turn: its lines
+        and the Character's acknowledgment in the Turn's own transaction, before an ending Turn closes the call; or,
+        refused, its lines, the refusal note and the refusal said aloud with the record.
+
         The Turn runs in one transaction, so a failure persists nothing. An actor, schema, agreement limit or
         precondition failure is a Rejected Action, recorded in a separate write that follows the rollback at once, with
         nothing committed in between. Anything else that raises
@@ -283,7 +288,7 @@ class Engine:
         def attempt(tx: Transaction) -> Accepted:
             return turn.run_turn(
                 tx, self._scenario, self._cascade_limit, timeline_id, action_type, params, input_text, actor,
-                conversation_id, agreed_at,
+                conversation_id, agreed_at, spoken,
             )
 
         def record(tx: Transaction, refused: turn.Refused) -> Rejected:
@@ -295,7 +300,9 @@ class Engine:
                 character, conversation_id,
             )
             if conversation_id is not None:
-                conversations.note_refusal(tx, self._scenario, conversation_id, action_type, actor, refused.reasons)
+                conversations.save_refused(
+                    tx, self._scenario, conversation_id, action_type, actor, refused.reasons, spoken
+                )
             return rejected
 
         result = self._store.run_or_else(attempt, turn.Refused, record)
@@ -400,6 +407,24 @@ class Engine:
             self._update_calls(result.timeline_id)
         return result
 
+    def append_then(
+        self, conversation_id: str, lines: list[TranscriptLine], after: int, then: Callable[[], T]
+    ) -> T:
+        """Add lines to an open Conversation's Transcript as `append_exchange` does, then run `then` in the same writer
+        job, so nothing commits in between (a publication and its attachment land with the lines they are about).
+        `then` must not use the engine or the store, as for `while_open`."""
+
+        def write(tx: Transaction) -> T:
+            conversations.append(tx, conversation_id, lines, after)
+            return then()
+
+        return self._store.run(write)
+
+    def conversation_and(self, conversation_id: str, then: Callable[[], T]) -> tuple[ConversationView, T]:
+        """The Conversation and `then()`, read in one writer job, so `then` sees the state that this snapshot shows.
+        `then` must not use the engine or the store. Raises UnknownConversation."""
+        return self._store.run(lambda tx: (conversations.read(tx, conversation_id), then()))
+
     def while_open(self, conversation_id: str, then: Callable[[], T], generation: int | None = None) -> T | None:
         """Run `then` on the graph writer if the Conversation is open there, else return None.
 
@@ -452,9 +477,12 @@ class Engine:
 
         return self._store.run(run)
 
-    def describe_action(self, timeline_id: str, action_type: str, params: dict[str, Any], actor: str) -> str:
+    def describe_action(
+        self, timeline_id: str, action_type: str, params: dict[str, Any], actor: str, speaker: str | None = None
+    ) -> str:
         """The Action in plain words, as the Scenario describes it in the Timeline's world as it stands, or else
-        rendered mechanically: a phrase without its subject. Raises UnknownTimeline."""
+        rendered mechanically: a phrase without its subject. `speaker` is the Character saying it (so it can speak of
+        itself as "me"), or None for the light view. Raises UnknownTimeline."""
         return self.reading(
-            timeline_id, lambda w: wording.describe(self._scenario, w, action_type, params, actor)
+            timeline_id, lambda w: wording.describe(self._scenario, w, action_type, params, actor, speaker)
         )

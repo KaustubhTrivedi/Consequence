@@ -117,6 +117,20 @@ def test_the_lead_agrees_room_changes_for_the_party(game):
     assert result.status == "accepted"
 
 
+def test_a_concession_outside_the_characters_scope_is_refused_even_submitted_directly(game):
+    # The Lees' relocation is no business of the technician: even linked to the technician's call straight through
+    # Engine.submit, bypassing the offers, it is refused and recorded, like a limit.
+    engine, timeline = game
+
+    result = agree(engine, timeline, TECHNICIAN, "relocate_guest", {"guest": LEES, "room": "room-303"})
+
+    assert result.status == "rejected"
+    assert result.reasons == ["Maintenance technician can't agree to relocate guest"]
+    [record] = engine.history(timeline).rejected_after
+    assert record.conversation_id is not None
+    assert engine.history(timeline).turns == []
+
+
 def test_limits_apply_only_in_calls_the_trainee_still_decides_anything_directly(game):
     engine, timeline = game
 
@@ -170,6 +184,25 @@ def test_every_action_type_is_described_in_plain_words(game, action_type, params
     engine, timeline = game
 
     assert engine.describe_action(timeline, action_type, params, actor) == said
+
+
+@pytest.mark.parametrize(
+    ("action_type", "params", "actor", "speaker", "said"),
+    [
+        ("assign_staff", {"staff": "staff-housekeeper", "task": "prepare_room", "target": "room-501"}, PARTICIPANT,
+         "staff-housekeeper", "have me prepare Suite 501"),
+        ("relocate_guest", {"guest": LEES, "room": "room-501"}, PARTICIPANT, LEES, "move us to Suite 501"),
+        ("compensate_guest", {"guest": LEAD, "kind": "meal", "amount": 200}, PARTICIPANT, LEAD,
+         "give me a meal worth 200"),
+        # Anyone else is still named.
+        ("relocate_guest", {"guest": LEES, "room": "room-501"}, PARTICIPANT, "staff-housekeeper",
+         "move the Lee family to Suite 501"),
+    ],
+)
+def test_a_character_speaks_of_itself_as_me_or_us(game, action_type, params, actor, speaker, said):
+    engine, timeline = game
+
+    assert engine.describe_action(timeline, action_type, params, actor, speaker=speaker) == said
 
 
 def test_every_hotel_action_type_has_a_plain_description(game):

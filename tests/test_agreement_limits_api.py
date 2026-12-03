@@ -125,15 +125,17 @@ def test_an_implicit_commitment_outside_the_limits_is_refused_and_the_character_
     with TestClient(create_app(tmp_path / "l.rl", provider=provider)) as client:
         timeline, conversation = answered(client, TECHNICIAN)
 
-        commitment = say(client, conversation, "I'll have the housekeeper make up Suite 501.", "implicit")["commitment"]
+        result = say(client, conversation, "I'll have the housekeeper make up Suite 501.", "implicit")
+        commitment = result["commitment"]
 
         assert commitment["result"]["status"] == "rejected"
         assert commitment["result"]["reasons"] == [ASK_HOUSEKEEPER]
-        assert commitment["line"] == f"I'm sorry, that can't be done: {ASK_HOUSEKEEPER}."
+        # Said instead of the Character's own reply, which never reaches the Transcript.
+        assert result["reply"] == f"I'm sorry, that can't be done: {ASK_HOUSEKEEPER}."
         assert commitment["sentence"] == (
             f"Not possible: you can't have the housekeeper prepare Suite 501 ({ASK_HOUSEKEEPER})."
         )
-        assert transcript(client, conversation)[-1] == (TECHNICIAN, commitment["line"])
+        assert transcript(client, conversation)[-1] == (TECHNICIAN, result["reply"])
         assert client.get(f"/timelines/{timeline}/history").json()["turns"] == []
 
 

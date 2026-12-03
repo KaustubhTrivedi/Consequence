@@ -7,14 +7,19 @@ judge only judges. A committed Proposal is submitted by the API through the same
 card, so the engine validates it like any other Action.
 
 Consent comes from the Participant's own words only. The judge never sees the Character's paraphrase, its dialogue
-or earlier lines, and must quote, for every term of the offer, the words of the latest line that state it. The server
-checks those quotes: a committed verdict whose evidence is missing, not in the line, or names another number is only
-unsure. The one exception is a bare assent right after the server's own read-back of exactly this offer.
+or earlier lines, and must quote, for every term of the offer, the words of the latest line that state it. When in
+doubt the server asks rather than commits (aa8.14), so a committed verdict is only unsure when the line:
+- refuses or changes something: any of CHANGE_WORDS, or a "n't", anywhere in it;
+- names a number the offer doesn't;
+- lacks a quote for some term, or a quote isn't in the line, or a number term's quote names another number.
+The one exception: a standalone, unqualified assent (the whole line one of ASSENTS) as the very next line after the
+server's own read-back of exactly this offer.
 
-The Character's reply before the verdict is tentative. The server then says the outcome in the Character's voice,
-built from the offer alone (no LLM), in the Scenario's plain words for it (`Engine.describe_action`): done, refused
-and why, a read-back to confirm (unsure), or a plain question (not committed). A read-back or question stays attached
-to the offer it is about (`ProposalOffers.attach`), so it goes with that offer.
+The exchange is saved only once the verdict is in. Committed or unsure, the Character's own reply is never said or
+saved: the server's line in the Character's voice takes its place, built from the offer alone (no LLM) in the
+Scenario's plain words for it (`Engine.describe_action`): done, refused and why, or a read-back to confirm (unsure). Not
+committed or unjudged, the Character's own reply stands and is the one follow-up. A read-back stays attached to the
+offer it read back (`ProposalOffers.attach`), so it goes with that offer.
 
 Domain-free: the criteria, the prompt and the lines name no Scenario's people, things or Action types. Entity names
 come from the world's `name` property.
@@ -71,9 +76,11 @@ to it.
 same things, the same numbers. A term the line leaves out, or states differently, is not agreed.
 3. No question or hedge: the line does not ask about it, make it conditional or hedge it ("maybe", "could we", \
 "what if", "let me think", "probably").
+4. No refusal or change: the line does not refuse, cancel or alter any part of it ("no", "don't", "not that one", \
+"instead", "but make it…"). A refusal is never committed, however clearly the terms are named.
 The one exception to 2: when the other speaker has just given a read-back of exactly these terms (you are told \
-whether they have), a plain yes to it ("yes", "that's right", "go ahead") states them all. Without that read-back, \
-a bare yes or okay is never committed.
+whether they have), a plain yes and nothing else ("yes", "that's right", "go ahead") states them all. Without that \
+read-back, or with anything added to the yes, a bare yes or okay is never committed.
 
 Answer committed when all of these hold. Answer not_committed when the line does not commit to this decision at \
 all: a question, an idea, a refusal, or another subject. Answer unsure when it leans towards this decision but a \
@@ -103,9 +110,10 @@ NO_READ_BACK = "There was no read-back of these terms just before this line."
 DONE = "All right, that's settled: {will} {action}."
 REFUSED = "I'm sorry, that can't be done: {reasons}."
 CLARIFY = "Just so I have it exactly: {will} {action}. Is that right?"
-# Not committed (aa8.13, proposal): the Character's tentative reply would be left hanging, so it asks plainly.
-ASK_PARTICIPANT = "Do you want to {action}?"
-ASK_CHARACTER = "Do you want me to {action}?"
+# The only lines that confirm a read-back on their own, compared whole once casefolded and stripped of punctuation.
+ASSENTS = ("yes", "yeah", "yep", "sure", "correct", "that's right", "go ahead", "please do", "do it")
+# Words that refuse or change a decision. A committed verdict on a line with any of them is only unsure.
+CHANGE_WORDS = ("not", "don't", "do not", "no", "never", "instead", "rather", "but", "except", "unless", "cancel", "wait")
 # What the Character is told before the Participant answers a read-back. It quotes nothing a model wrote, since the
 # Character takes a system note as true.
 READ_BACK_NOTE = (
@@ -166,16 +174,11 @@ def clarify(offer: Offer, action: str) -> str:
     return CLARIFY.format(will=_will(offer), action=action)
 
 
-def ask(offer: Offer, action: str) -> str:
-    """The Character's plain question about exactly the offer (not committed). Also a read-back: a yes confirms it."""
-    return (ASK_PARTICIPANT if offer.actor == PARTICIPANT else ASK_CHARACTER).format(action=action)
-
-
 def judge(
     provider: LLMProvider, offer: Offer, offer_terms: list[Term], latest: str, after_read_back: bool
 ) -> Judgement | None:
     """The verdict on whether `latest`, the Participant's line, committed to `offer`. None if the judge's reply is
-    malformed. `after_read_back`: the line answers the server's read-back of exactly this offer.
+    malformed. `after_read_back`: the line is the very next one after the server's read-back of exactly this offer.
 
     Raises whatever the provider raises (ProviderUnavailable, a usage limit): nothing is recorded either way.
     """
@@ -192,10 +195,37 @@ def judge(
     if read is None:
         return None
     judgement, evidence = read
-    if judgement.verdict != COMMITTED:
+    if judgement.verdict != COMMITTED or (after_read_back and is_assent(latest)):
         return judgement
-    missing = _unsupported(offer_terms, evidence, latest, after_read_back)
-    return Judgement(UNSURE, missing) if missing else judgement
+    doubt = _doubt(offer_terms, evidence, latest)
+    return Judgement(UNSURE, doubt) if doubt else judgement
+
+
+def is_assent(line: str) -> bool:
+    """Whether the whole line is a standalone, unqualified assent: one of ASSENTS, give or take punctuation."""
+    return " ".join(re.sub(r"[^\w' ]+", " ", _normal(line)).split()) in ASSENTS
+
+
+def _doubt(offer_terms: list[Term], evidence: list[tuple[str, str]], line: str) -> str:
+    """Why a committed verdict on `line` is only unsure, or "" if nothing casts doubt on it."""
+    if _changes(line):
+        return "The line refuses or changes something."
+    offered = {n for t in offer_terms for n in _numbers(json.dumps(t.value)) | _numbers(t.entity_name or "")}
+    if _numbers(line) - offered:
+        return "The line names a number the offer doesn't."
+    return _unsupported(offer_terms, evidence, line)
+
+
+def _changes(line: str) -> bool:
+    words = re.findall(r"[\w']+", _normal(line))
+    joined = f" {' '.join(words)} "
+    return any(w.endswith("n't") for w in words) or any(f" {w} " in joined for w in CHANGE_WORDS)
+
+
+def _numbers(text: str) -> set[str]:
+    """Every number in `text`, as one canonical form ("1,500" and "1500.0" are both "1500")."""
+    found = re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", text)
+    return {f"{float(n.replace(',', '')):g}" for n in found}
 
 
 def _read(reply: object, term_names: set[str]) -> tuple[Judgement, list[tuple[str, str]]] | None:
@@ -203,7 +233,7 @@ def _read(reply: object, term_names: set[str]) -> tuple[Judgement, list[tuple[st
     if not isinstance(reply, ToolCall) or reply.name != VERDICT_TOOL.name:
         return None
     verdict, reason, evidence = (reply.arguments.get(k) for k in ("verdict", "reason", "evidence"))
-    if verdict not in get_args(Verdict) or not isinstance(reason, str) or not reason.strip():
+    if not isinstance(verdict, str) or verdict not in get_args(Verdict) or not isinstance(reason, str) or not reason.strip():
         return None
     if not isinstance(evidence, list):
         return None
@@ -212,21 +242,20 @@ def _read(reply: object, term_names: set[str]) -> tuple[Judgement, list[tuple[st
         if not isinstance(item, dict):
             return None
         term, said = item.get("term"), item.get("quote")
-        if term not in term_names or not isinstance(said, str):
+        if not isinstance(term, str) or term not in term_names or not isinstance(said, str):
             return None
         quotes.append((term, said))
     return Judgement(verdict, reason.strip()[:MAX_REASON_CHARS]), quotes
 
 
-def _unsupported(offer_terms: list[Term], evidence: list[tuple[str, str]], line: str, after_read_back: bool) -> str:
+def _unsupported(offer_terms: list[Term], evidence: list[tuple[str, str]], line: str) -> str:
     """Why the line's evidence doesn't support every term, or "" if it does.
 
-    Each quote must be words of the line, and a number term's quote must state that number. Without a read-back
-    just before, every term needs a quote."""
+    Every term needs a quote. Each quote must be words of the line, and a number term's quote must state that number."""
     said = _normal(line)
     for term in offer_terms:
         quotes = [q for name, q in evidence if name == term.name]
-        if not quotes and not after_read_back:
+        if not quotes:
             return f"The line does not state the {term.name}."
         for q in quotes:
             if not q.strip() or _normal(q) not in said:
@@ -237,7 +266,7 @@ def _unsupported(offer_terms: list[Term], evidence: list[tuple[str, str]], line:
 
 
 def _normal(text: str) -> str:
-    return " ".join(text.casefold().split())
+    return " ".join(text.casefold().replace("\u2019", "'").split())
 
 
 def _is_number(value: Any) -> bool:
