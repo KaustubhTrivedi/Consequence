@@ -290,6 +290,11 @@ def scripted(action_type, params):
     return ScriptedExchange("Hello", "Hi", ScriptedProposal(action_type, params, "agreed"))
 
 
+def test_a_scope_of_real_participant_action_types_is_accepted_at_registration(store):
+    Engine(store, replace(KEEPERS, characters=(replace(KEEPER, participant_action_types=("bump",)), WARDEN)))
+    Engine(store, replace(KEEPERS, characters=(replace(KEEPER, participant_action_types=()), WARDEN)))
+
+
 def test_a_valid_scripted_proposal_is_accepted_at_registration(store):
     keeper = replace(KEEPER, script=(scripted("poke", {"counter": "a"}),))
 
@@ -302,6 +307,14 @@ def test_a_valid_scripted_proposal_is_accepted_at_registration(store):
         ({"characters": (Character("ghost", "Ghost", ()),)}, "entity 'ghost'"),
         ({"characters": (Character("keeper", "Keeper", ("fly",)),)}, "unknown action type 'fly'"),
         ({"characters": (Character("keeper", "Keeper", ("bump",)),)}, "'bump' is not a character action type"),
+        (
+            {"characters": (replace(KEEPER, participant_action_types=("fly",)),)},
+            "concession scope has unknown action type 'fly'",
+        ),
+        (
+            {"characters": (replace(KEEPER, participant_action_types=("poke",)),)},
+            "'poke' is not a participant action type",
+        ),
         ({"characters": (KEEPER, Character("keeper", "Keeper again", ()))}, "more than one Character"),
         ({"characters": (Character("participant", "Me", ()),)}, "'participant' is reserved"),
         ({"action_types": (replace(BUMP, performer="robot"), POKE, LOCK)}, "performer 'robot'"),

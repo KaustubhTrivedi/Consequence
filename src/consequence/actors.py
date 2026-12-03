@@ -33,6 +33,11 @@ def check_registration(scenario: Scenario) -> None:
                 raise ValueError(f"Character {character.name!r} is allowed unknown action type {name!r}")
             if kinds[name].performer != "character":
                 raise ValueError(f"Character {character.name!r} is allowed {name!r}, but {name!r} is not a character action type")
+        for name in character.participant_action_types or ():
+            if name not in kinds:
+                raise ValueError(f"Character {character.name!r} concession scope has unknown action type {name!r}")
+            if kinds[name].performer != "participant":
+                raise ValueError(f"Character {character.name!r} concession scope lists {name!r}, but {name!r} is not a participant action type")
         for step in character.script:
             offered = step.proposal
             if offered is None:
