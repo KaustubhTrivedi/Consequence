@@ -17,11 +17,18 @@ def store(tmp_path):
     s.close()
 
 
+def quiet(engine, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := engine.current_conversation(timeline)) is not None and call.status == "ringing":
+        engine.decline_conversation(call.id)
+    return timeline
+
+
 @pytest.fixture
 def call(store):
     """A game where the lead has rung after Turn 1 and the Participant has answered."""
     engine = Engine(store, HOTEL)
-    timeline = engine.start_run(seed=1).timeline_id
+    timeline = quiet(engine, engine.start_run(seed=1).timeline_id)
     engine.submit(timeline, "compensate_guest", {"guest": "guest-ana", "kind": "meal", "amount": 20})
     ringing = engine.current_conversation(timeline)
     return engine, timeline, engine.answer_conversation(ringing.id).id
@@ -90,7 +97,7 @@ def test_a_call_with_every_party_room_in_service_says_nothing_is_open(store):
         return World(entities, base.relationships)
 
     engine = Engine(store, replace(HOTEL, build_world=world))
-    timeline = engine.start_run(seed=1).timeline_id
+    timeline = quiet(engine, engine.start_run(seed=1).timeline_id)
     call = engine.open_conversation(timeline, LEAD)
 
     assert engine.close_conversation(call.id, "hung up").recap == "Nothing was agreed.\nNothing is still open."

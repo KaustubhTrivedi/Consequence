@@ -8,7 +8,8 @@ from pathlib import Path
 from consequence.demo import build_demo
 from consequence.engine import Engine
 from consequence.graph_store import GraphStore
-from consequence.scenarios.hotel import HOTEL, LEAD
+from consequence.scenarios.hotel import HOTEL, LEAD, LEES, TECHNICIAN
+from consequence.scenarios.hotel_script import LEAD_SCRIPT
 
 ROOT = Path(__file__).parent.parent
 
@@ -102,17 +103,23 @@ def test_main_has_the_scripted_call_answered_with_the_leads_agreement_and_the_br
     data, _ = read_everything(path)
     main_calls, branch_calls = data["conversations"]
 
-    [call] = main_calls
+    # The technician and the Lees ring at Turn 0 and are declined: the demo's story predates the cast.
+    technician, lees, call = main_calls
+    assert [(c.character, c.after_turn, c.outcome) for c in (technician, lees)] == [
+        (TECHNICIAN, 0, "declined"), (LEES, 0, "declined"),
+    ]
     assert (call.character, call.opened_by, call.after_turn, call.outcome) == (LEAD, "scenario", 1, "answered")
     assert (call.status, call.close_reason) == ("closed", "hung up")
     assert [x.speaker for x in call.transcript] == ["participant", LEAD, "participant", LEAD]
     assert [x.text for x in call.transcript] == [
-        text for step in HOTEL.characters[0].script for text in (step.participant, step.character)
+        text for step in LEAD_SCRIPT for text in (step.participant, step.character)
     ]
     assert call.recap is not None and "Reservation 202 moved to Suite 501." in call.recap
 
-    # The Branch forked while the lead was ringing in Main, so it rang its own call, which nobody answered.
-    [own] = branch_calls
+    # The Branch inherits the declined Turn-0 calls. It forked while the lead was ringing in Main, so it rang
+    # its own call, which nobody answered.
+    *inherited, own = branch_calls
+    assert [c.id for c in inherited] == [technician.id, lees.id]
     assert own.id != call.id and own.timeline_id == demo.branch
     assert (own.character, own.opened_by, own.after_turn, own.outcome) == (LEAD, "scenario", 1, "missed")
     assert own.transcript == []
@@ -160,4 +167,4 @@ def test_the_scripted_call_is_the_same_in_every_build_and_is_not_empty(tmp_path)
     (a, ids_a), (b, ids_b) = read_everything(first), read_everything(second)
 
     assert plain(a["conversations"], ids_a) == plain(b["conversations"], ids_b)
-    assert a["conversations"][0][0].transcript  # the Transcript was compared, and it isn't empty
+    assert a["conversations"][0][-1].transcript  # the lead's Transcript was compared, and it isn't empty

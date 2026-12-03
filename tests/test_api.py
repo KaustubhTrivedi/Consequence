@@ -253,6 +253,9 @@ def test_compare_two_branches_score_first_then_the_graph(tmp_path):
 def test_a_character_submits_with_an_actor_and_history_and_explain_name_it(tmp_path):
     with TestClient(create_app(tmp_path / "api-actor.rl")) as client:
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        # Decline the Turn-0 calls (the technician, then the Lee family), so the line is free for the lead.
+        while (ringing := client.get(f"/timelines/{timeline_id}/conversation").json()) is not None:
+            assert client.post(f"/conversations/{ringing['id']}/decline").status_code == 200
         url = f"/timelines/{timeline_id}/actions"
         change = {"type": "accept_room_change", "params": {"reservation": "res-202", "room": "room-303"}}
 

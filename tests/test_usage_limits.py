@@ -25,6 +25,12 @@ REPLY = "Floor 3 works for us."
 # Noon UTC on some day, so a few minutes either way stay within it.
 NOON = 20_000 * DAY_SECONDS + DAY_SECONDS / 2
 
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
+
 
 class Clock:
     def __init__(self, now: float = NOON) -> None:
@@ -97,7 +103,7 @@ def setup(tmp_path):
 
 
 def timeline(client):
-    return client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    return quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
 
 
 def translate(client, timeline_id, ip="10.0.0.1"):
