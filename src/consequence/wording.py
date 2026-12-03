@@ -12,12 +12,16 @@ from consequence.scenario import Scenario, WorldReader
 log = logging.getLogger(__name__)
 
 
-def describe(scenario: Scenario, world: WorldReader, action_type: str, params: dict[str, Any], actor: str) -> str:
-    """`action_type` with `params`, performed by `actor`, in plain words. A Scenario description that fails, or says
-    nothing, gives way to the mechanical one: a wording bug must never stop a line being said."""
+def describe(
+    scenario: Scenario, world: WorldReader, action_type: str, params: dict[str, Any], actor: str,
+    speaker: str | None = None,
+) -> str:
+    """`action_type` with `params`, performed by `actor`, in plain words, as `speaker` (a Character's entity uid, or
+    None for the light view) says it. A Scenario description that fails, or says nothing, gives way to the
+    mechanical one: a wording bug must never stop a line being said."""
     if scenario.describe_action is not None:
         try:
-            said = scenario.describe_action(world, action_type, params, actor)
+            said = scenario.describe_action(world, action_type, params, actor, speaker)
         except Exception:
             log.exception("describing %s failed", action_type)
             said = None

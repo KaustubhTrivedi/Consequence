@@ -31,6 +31,8 @@ that rang after Turn N is not inherited, so the Branch's triggers can ring it ag
 
 import json
 import logging
+from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from consequence.graph_store import Transaction
@@ -80,6 +82,40 @@ _READ = (
     "MATCH (c:Conversation {id: $c})-[h:HELD_IN]->(t:Timeline) "
     "RETURN properties(c) AS props, t.id AS timeline, h.after_turn AS after"
 )
+
+
+@dataclass(frozen=True)
+class SpokenOutcome:
+    """An exchange saved together with the Turn it agrees (implicit commitments, ADR-0005), so the outcome is said in
+    the same write as the Turn, even one that ends the Timeline and closes the call.
+
+    `before` are the exchange's own lines up to the agreement (the Participant's line). Then `speaker`, the call's
+    Character, says `accepted` if the Turn commits, or `refused(reasons)` after the refusal note if it is refused.
+    `refused` runs on the graph writer, so it must only build text.
+    """
+
+    before: tuple[TranscriptLine, ...]
+    speaker: str
+    accepted: str
+    refused: Callable[[list[str]], str]
+
+
+def save_accepted(tx: Transaction, conversation_id: str, spoken: SpokenOutcome) -> None:
+    """In the accepted Turn's transaction: the exchange and its acknowledgment, before anything can close the call."""
+    append(tx, conversation_id, [*spoken.before, TranscriptLine(spoken.speaker, spoken.accepted)])
+
+
+def save_refused(
+    tx: Transaction, scenario: Scenario, conversation_id: str, action_type: str, actor: str, reasons: list[str],
+    spoken: SpokenOutcome | None,
+) -> None:
+    """With a refusal's record: the exchange (if saved with it), the note telling the Character why, then the refusal
+    said aloud."""
+    if spoken is not None:
+        append(tx, conversation_id, list(spoken.before))
+    note_refusal(tx, scenario, conversation_id, action_type, actor, reasons)
+    if spoken is not None:
+        append(tx, conversation_id, [TranscriptLine(spoken.speaker, spoken.refused(reasons))])
 
 
 def character(scenario: Scenario, uid: str) -> Character:

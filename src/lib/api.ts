@@ -480,12 +480,10 @@ export interface Commitment {
 	params: Record<string, PropValue>;
 	actor: string;
 	paraphrase: string;
-	/** The server's submit of a committed Proposal. Null otherwise, or if the call moved on first (nothing recorded). */
+	/** The server's submit of a committed Proposal: accepted or rejected. Null for any other verdict. */
 	result: ActionResult | null;
 	/** The committed decision as one plain sentence for the light view. */
 	sentence: string | null;
-	/** What the Character says next, made by the server and saved to the Transcript: the outcome, the refusal, a read-back to confirm (unsure), or a plain question about the offer (not committed). Speak it after `reply`. Null when unjudged (the card stands) or the call moved on. */
-	line: string | null;
 }
 
 export interface SayResult {
@@ -494,7 +492,7 @@ export interface SayResult {
 	/** Whether the call closed with this exchange, and why. */
 	ended: boolean;
 	close_reason: string | null;
-	/** Present only in implicit mode, when the reply offered a Proposal. */
+	/** Present only in implicit mode, when the reply offered a Proposal. Committed or unsure, `reply` is then the server's line in the Character's voice (the outcome, or a read-back to confirm), never the Character's own words. */
 	commitment?: Commitment;
 }
 

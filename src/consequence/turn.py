@@ -12,7 +12,7 @@ from consequence.graph_store import Transaction
 from consequence.history import read_history
 from consequence.recorder import TurnRecorder
 from consequence.results import Accepted, ChanceOutcome, TimelineEnded, UnknownTimeline
-from consequence.scenario import CHANCE_RESOLVED, CLOCK_ADVANCED, EventSpec, Scenario, SuggestedAction
+from consequence.scenario import CHANCE_RESOLVED, CLOCK_ADVANCED, PARTICIPANT, EventSpec, Scenario, SuggestedAction
 from consequence.scoring import evaluate, store_score
 from consequence.timelines import timeline_status, turn_count
 from consequence.world import TimelineReader
@@ -39,6 +39,7 @@ def run_turn(
     actor: str,
     conversation_id: str | None = None,
     agreed_at: int | None = None,
+    spoken: conversations.SpokenOutcome | None = None,
 ) -> Accepted:
     """One Turn inside its transaction. Raises Refused for an actor, schema, agreement limit or precondition failure.
 
@@ -60,6 +61,12 @@ def run_turn(
     turn_cap = rows[0]["cap"]
     # Where the Action was agreed comes first: a submit that fails it is a request error and records nothing.
     call = conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at)
+    if spoken is not None:
+        if call is None:
+            raise ValueError("an exchange is saved with a Turn only in the call it was agreed in")
+        # Said before anything else in the Turn, at the Turn count the exchange happened at; rolled back with it if
+        # the Turn is refused, and in the call before an ending Turn closes it.
+        conversations.save_accepted(tx, conversation_id, spoken)
     # Who may act comes before what the Action says: an actor refusal reports nothing else.
     if refused := actors.refusal(scenario, actor, action_type):
         raise Refused([refused], params)
@@ -76,10 +83,15 @@ def run_turn(
     taken = turn_count(tx, timeline_id)
     start = taken * step
     reader = TimelineReader(tx, timeline_id, start, turn_rng(rows[0]["seed"], taken + 1), actor)
-    # Whom it was agreed with comes before whether the world allows it: each Character agrees only what is theirs.
+    # Whom it was agreed with comes before whether the world allows it: each Character agrees only what is theirs,
+    # a concession only within its scope (the same scope its tools offer), then within its limits.
     if call is not None:
         dumped = validated.model_dump(mode="json")
-        if reasons := conversations.character(scenario, call.character).agreement_limits(reader, action_type, dumped):
+        spec = conversations.character(scenario, call.character)
+        scope = spec.participant_action_types
+        if actor == PARTICIPANT and scope is not None and action_type not in scope:
+            raise Refused([f"{spec.name} can't agree to {action_type.replace('_', ' ')}"], dumped)
+        if reasons := spec.agreement_limits(reader, action_type, dumped):
             raise Refused(list(reasons), dumped)
     if reasons := kind.preconditions(reader, validated):
         raise Refused(reasons, validated.model_dump(mode="json"))
