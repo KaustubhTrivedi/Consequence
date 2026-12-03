@@ -242,7 +242,9 @@ def test_the_housekeeper_hears_when_one_more_job_would_put_her_over_her_hours(ga
     assert "worked 10 hours" in over
     assert "takes you to 14 hours: 4 hours over your cap" in over
     assert "Suite 501 [id room-501] (ready, prepared)" in over
-    assert "The overtime cap [id policy-overtime] is lifted for today" in lifted
+    assert "[id policy-overtime] is lifted for today" in lifted
+    assert "still overtime that costs the hotel pay and tires you" in lifted
+    assert "takes you to 14 hours, 4 of them overtime" in lifted
 
 
 # Scoped tools

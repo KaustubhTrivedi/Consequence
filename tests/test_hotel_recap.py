@@ -101,3 +101,41 @@ def test_a_call_with_every_party_room_in_service_says_nothing_is_open(store):
     call = engine.open_conversation(timeline, LEAD)
 
     assert engine.close_conversation(call.id, "hung up").recap == "Nothing was agreed.\nNothing is still open."
+
+
+def test_the_housekeepers_recap_says_what_she_will_do_whether_the_cap_was_lifted_and_what_is_left(store):
+    from consequence.scenarios.hotel import HOUSEKEEPER
+
+    engine = Engine(store, HOTEL)
+    timeline = quiet(engine, engine.start_run(seed=1).timeline_id)
+    call = engine.open_conversation(timeline, HOUSEKEEPER).id
+    prepare = {"staff": HOUSEKEEPER, "task": "prepare_room", "target": "room-501"}
+    assert engine.submit(timeline, "assign_staff", prepare, conversation_id=call).status == "accepted"
+    refused = engine.submit(
+        timeline, "assign_staff", {**prepare, "task": "guest_services", "target": "guest-lee"}, conversation_id=call
+    )
+    assert refused.status == "rejected"
+
+    capped = engine.close_conversation(call, "hung up").recap
+
+    assert capped == (
+        "Agreed:\n"
+        "- You agreed to have the housekeeper prepare Suite 501.\n"
+        "Still open:\n"
+        "- The overtime cap still stands, so the housekeeper can't take another job today."
+    )
+
+    quiet(engine, timeline)  # the lead rang after Turn 1
+    call = engine.open_conversation(timeline, HOUSEKEEPER).id
+    assert engine.submit(timeline, "override_policy", {"policy": "policy-overtime"}, conversation_id=call).status == "accepted"
+    lee = {"staff": HOUSEKEEPER, "task": "guest_services", "target": "guest-lee"}
+    assert engine.submit(timeline, "assign_staff", lee, conversation_id=call).status == "accepted"
+
+    lifted = engine.close_conversation(call, "hung up").recap
+
+    assert lifted == (
+        "Agreed:\n"
+        "- You agreed to lift the overtime cap.\n"
+        "- You agreed to have the housekeeper look after the Lee family.\n"
+        "Nothing is still open."
+    )
