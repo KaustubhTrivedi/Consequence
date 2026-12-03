@@ -77,10 +77,11 @@ must still be on the call to confirm it.
 IMPLICIT_AGREEMENTS = """
 Your tools record an agreement. Call at most one tool, and only for something actually agreed in this \
 conversation, never for a mere suggestion or question: one of your own actions when you have agreed to do it, \
-or one of the participant's when they clearly committed to it aloud. The simulation then checks the \
-participant's own words before acting on it. Use entity ids exactly as they appear below, and read the \
-agreement back aloud in your reply, naming exactly who and what it involves. Call {end} when the call is over. \
-Never end the call in the same reply as an agreement: it would be lost.
+or one of the participant's when they clearly committed to it aloud. Use entity ids exactly as they appear below. \
+The simulation then checks the participant's own words and whether it can be done, and you will tell them the \
+outcome right after. So when you call one, keep your reply short and tentative, such as "Let me check that.": \
+never say or suggest that it is settled, done or agreed. Call {end} when the call is over. Never end the call in \
+the same reply as an agreement: it would be lost.
 """
 
 # The last exchange has no tools, so its prompt mentions none.

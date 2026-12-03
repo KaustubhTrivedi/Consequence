@@ -20,6 +20,7 @@ from consequence.character_service import MAX_LINE_CHARS, CharacterService
 from consequence.character_service import Proposal as CharacterProposal
 from consequence.engine import (
     HUNG_UP,
+    SYSTEM,
     Accepted,
     BranchCreated,
     Calls,
@@ -41,6 +42,7 @@ from consequence.engine import (
     Score,
     TimelineEnded,
     TimelineStatus,
+    TranscriptLine,
     UnknownCharacter,
     UnknownConversation,
     UnknownEvent,
@@ -119,10 +121,14 @@ class ConversationProposal(BaseModel):
 class CommitmentResult(BaseModel):
     """The commitment judge's verdict on the Proposal the reply offered (implicit mode only).
 
-    `verdict` is committed, unsure or not_committed, or unjudged if the judge was unavailable or unreadable. Only
-    a committed Proposal is submitted, by the server, exactly as offered and linked to the call: `result` is the
-    Action's result, accepted or rejected, and `sentence` says it plainly for the light view. Both are null
-    otherwise, and also when the call moved on before it could be submitted (nothing was recorded then).
+    `verdict` is committed, unsure or not_committed, or unjudged if the judge was unavailable or its verdict
+    malformed. Only a committed Proposal is submitted, by the server, exactly as offered and linked to the call:
+    `result` is the Action's result, accepted or rejected, and `sentence` says it plainly for the light view.
+
+    `line` is what the Character says next, made by the server from the offer (no LLM) and saved to the Transcript
+    after `reply`, for the client to speak after it: the outcome, the refusal and why, or (unsure) a read-back of
+    the exact terms to confirm. Null when there is nothing to say (not committed, unjudged), and, like `result` and
+    `sentence`, when the call moved on before it could be done (nothing was recorded then).
     """
 
     verdict: Literal["committed", "unsure", "not_committed", "unjudged"]
@@ -133,6 +139,7 @@ class CommitmentResult(BaseModel):
     paraphrase: str
     result: Accepted | Rejected | None = None
     sentence: str | None = None
+    line: str | None = None
 
 
 class SayResult(BaseModel):
@@ -193,8 +200,6 @@ def create_app(
     usage = limits or UsageLimits()
     # Proposals offered in each Conversation: in memory only, so a restart forgets them (AGENTS.md, Provenance).
     offers = ProposalOffers()
-    # The commitment judge's follow-up hints, for a Character's next exchange: in memory only, like the offers.
-    follow_ups = commitments.FollowUps()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -514,33 +519,77 @@ def create_app(
 
     def judged(
         request: Request, sim: Engine, call: ConversationView, proposal: CharacterProposal, offer_id: str,
-        generation: int,
+        generation: int, pending: commitments.ReadBack | None,
     ) -> CommitmentResult:
-        """Implicit mode: the commitment judge's verdict on the Proposal just offered as `offer_id`, and, if the
-        Participant committed, the server's submit of it, through `redeem` like a confirmed card.
+        """Implicit mode: the commitment judge's verdict on the Proposal just offered as `offer_id` in the exchange
+        that left the Transcript at `generation`; the server's submit of it if the Participant committed, through
+        `redeem` like a confirmed card; and the line the Character says for it. `pending` is the read-back the
+        server said before this exchange, if one was still attached.
 
         No lock is held across the judge's LLM call. If the call moves on meanwhile, the offer is out of date and
-        nothing is recorded. A judge that fails or is over a usage limit judges nothing: the reply stands."""
-        what = {"type": proposal.type, "params": proposal.params, "actor": proposal.actor,
-                "paraphrase": proposal.paraphrase}
+        nothing is recorded or said. A judge that fails, is over a usage limit or answers malformed judges nothing:
+        the reply stands.
+
+        Deferred (aa8.12, the reviewer's recommendation): judging a standing offer against the Participant's line
+        before the Character replies, so a reply could already know the outcome. For now the judge runs after the
+        reply, which is why that reply stays tentative and the outcome comes as the server's line.
+        """
+        offer = Offer(proposal.type, proposal.params, proposal.actor)
+        what = {"type": offer.type, "params": offer.params, "actor": offer.actor, "paraphrase": proposal.paraphrase}
+        offer_terms = commitments.terms(sim, call.timeline_id, offer)
+        said = commitments.read_back(offer, offer_terms)
+        lines = call.transcript[:generation]
+        # A bare yes counts only as the very next line after the server's read-back of exactly this offer.
+        after_read_back = (
+            pending is not None and pending.offer == offer and pending.at == generation - 2
+            and (lines[-3].speaker, lines[-3].text) == (call.character, pending.line)
+        )
         try:
-            judgement = commitments.judge(metered_llm(request), sim.scenario, call, generation, proposal)
+            judgement = commitments.judge(metered_llm(request), offer, offer_terms, lines[-2].text, after_read_back)
         except (ProviderUnavailable, RateLimited):
             judgement = None
         if judgement is None:
             return CommitmentResult(verdict="unjudged", reason="", **what)
         verdict = CommitmentResult(verdict=judgement.verdict, reason=judgement.reason, **what)
         if judgement.verdict == commitments.UNSURE:
-            follow_ups.leave(call.id, offer_id, commitments.unsure_note(proposal))
+            clarify = commitments.CLARIFY.format(read_back=said)
+            if not say_next(sim, call, clarify, generation):
+                return verdict
+            # Attached only while this exchange's offer is still the call's current one, after every close.
+            sim.while_open(
+                call.id,
+                lambda: offers.attach(call.id, offer_id, generation, commitments.ReadBack(offer, clarify, generation + 1)),
+                generation + 1,
+            )
+            return verdict.model_copy(update={"line": clarify})
         if judgement.verdict != commitments.COMMITTED:
             return verdict
-        offer = Offer(proposal.type, proposal.params, proposal.actor)
         try:
-            result = redeem(sim, call.timeline_id, call.id, offer_id, offer, proposal.params)
+            result = redeem(sim, call.timeline_id, call.id, offer_id, offer, offer.params)
         except (NotOffered, ConversationChanged, *REFUSED_BEFORE_RECORDING):
             return verdict
-        reasons = result.reasons if isinstance(result, Rejected) else None
-        return verdict.model_copy(update={"result": result, "sentence": commitments.sentence(proposal.paraphrase, reasons)})
+        if isinstance(result, Rejected):
+            line, outcome = commitments.REFUSED.format(reasons="; ".join(result.reasons)), result.reasons
+        else:
+            line, outcome = commitments.DONE.format(read_back=said), None
+        # The Turn may have added its refusal note, and an ending Turn closes the call: then nothing is said.
+        now = sim.conversation(call.id)
+        added = now.transcript[generation:]
+        spoken = len(added) <= 1 and all(x.speaker == SYSTEM for x in added) and say_next(
+            sim, call, line, len(now.transcript)
+        )
+        return verdict.model_copy(update={
+            "result": result, "sentence": commitments.sentence(said, outcome), "line": line if spoken else None,
+        })
+
+    def say_next(sim: Engine, call: ConversationView, line: str, after: int) -> bool:
+        """Save a line the server says for the Character, only if the Transcript is still `after` lines long and
+        the call open. Returns whether it was saved."""
+        try:
+            sim.append_exchange(call.id, [TranscriptLine(call.character, line)], after=after)
+        except (ConversationChanged, ConversationClosed, UnknownConversation):
+            return False
+        return True
 
     @app.post("/conversations/{conversation_id}/say")
     def say(conversation_id: str, body: SayRequest, request: Request) -> SayResult:
@@ -551,15 +600,19 @@ def create_app(
         Character ended the call or it reached its exchange cap. A 409 means the call has closed, or
         another exchange got in first.
 
-        With `commit: "implicit"`, a reply that offers a Proposal is also judged: `commitment` reports the verdict,
-        and a committed Proposal is submitted by the server, so `proposal` is then null. Talking itself still
-        changes nothing.
+        With `commit: "implicit"`, a reply that offers a Proposal is also judged from the Participant's line alone:
+        `commitment` reports the verdict, a committed Proposal is submitted by the server, and `commitment.line` is
+        what the Character says next (the outcome, or a read-back to confirm), already in the Transcript, for the
+        client to speak after `reply`. `proposal` is then null. Talking itself still changes nothing.
         """
         sim = engine(request)
-        note = follow_ups.for_next(conversation_id, offers.offer_ids(conversation_id))
+        implicit = body.commit == "implicit"
+        # A read-back the server said last, still attached to its offer: the Character is told it awaits an answer.
+        pending = offers.attached(conversation_id) if implicit else None
+        note = commitments.READ_BACK_NOTE if isinstance(pending, commitments.ReadBack) else None
         try:
             reply = CharacterService(metered_llm(request)).say(
-                sim, conversation_id, body.text, implicit=body.commit == "implicit", note=note
+                sim, conversation_id, body.text, implicit=implicit, note=note
             )
             call = sim.conversation(conversation_id)
             timeline_id = call.timeline_id
@@ -576,7 +629,6 @@ def create_app(
         commitment = None
         if reply.ended:
             offers.retire(conversation_id)
-            follow_ups.forget(conversation_id)
         else:
             # The line was saved: earlier offers go, and this reply's Proposal, if any, stands instead, unless a
             # later exchange has published already or the call has closed since. Then it was never offered.
@@ -589,10 +641,14 @@ def create_app(
                 proposal = None
             elif proposal:
                 [offer_id] = ids
-        if body.commit == "implicit" and proposal and offer_id:
-            commitment = judged(request, sim, call, proposal, offer_id, reply.generation)
-            if commitment.verdict == commitments.COMMITTED:
-                # The server used the offer (or found it out of date): there is no card left to confirm.
+        if implicit and proposal and offer_id:
+            commitment = judged(
+                request, sim, call, proposal, offer_id, reply.generation,
+                pending if isinstance(pending, commitments.ReadBack) else None,
+            )
+            if commitment.verdict in (commitments.COMMITTED, commitments.UNSURE):
+                # The server used the offer, or read it back (a newer line, so the card is out of date), or found the
+                # call had moved on: there is no card left to confirm.
                 proposal = None
         return SayResult(
             reply=reply.text,

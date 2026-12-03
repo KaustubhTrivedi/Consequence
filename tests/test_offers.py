@@ -174,3 +174,62 @@ def test_an_unoffered_submit_is_refused_and_leaves_offers_alone():
         offers.redeem("c1", "nope", A, lambda generation: "ran")
 
     assert offers.offered("c1") == [A]
+
+
+# A follow-up attached to an offer (implicit commitments' read-back, aa8.12): it rides on the publication, so it
+# holds only while that offer is current and goes with it.
+
+
+def test_a_follow_up_attaches_to_the_current_offer_and_reads_back():
+    offers = ProposalOffers()
+    [a] = offers.publish("c1", "t1", [A], generation=2)
+
+    assert offers.attach("c1", a, 2, "read back A")
+
+    assert offers.attached("c1") == "read back A"
+
+
+def test_a_follow_up_is_refused_for_a_stale_generation_or_offer_id():
+    offers = ProposalOffers()
+    [a] = offers.publish("c1", "t1", [A], generation=2)
+    [b] = offers.publish("c1", "t1", [B], generation=4)
+
+    # An older exchange's judge finishing late: its offer and generation are no longer the current ones.
+    assert not offers.attach("c1", a, 2, "late")
+    assert not offers.attach("c1", a, 4, "late")
+    assert not offers.attach("c1", b, 2, "late")
+    assert not offers.attach("c2", b, 4, "unknown call")
+    assert offers.attached("c1") is None
+
+
+def test_a_follow_up_goes_with_a_newer_publication():
+    offers = ProposalOffers()
+    [a] = offers.publish("c1", "t1", [A], generation=2)
+    offers.attach("c1", a, 2, "read back A")
+
+    offers.publish("c1", "t1", [], generation=4)
+
+    assert offers.attached("c1") is None
+
+
+def test_a_follow_up_goes_once_its_offer_is_used():
+    offers = ProposalOffers()
+    [a] = offers.publish("c1", "t1", [A], generation=2)
+    offers.attach("c1", a, 2, "read back A")
+
+    offers.redeem("c1", a, A, lambda generation: None)
+
+    assert offers.attached("c1") is None
+    assert not offers.attach("c1", a, 2, "again")
+
+
+@pytest.mark.parametrize("retire", [lambda o: o.retire("c1"), lambda o: o.retire_timeline("t1")])
+def test_a_follow_up_goes_when_the_call_is_retired(retire):
+    offers = ProposalOffers()
+    [a] = offers.publish("c1", "t1", [A], generation=2)
+    offers.attach("c1", a, 2, "read back A")
+
+    retire(offers)
+
+    assert offers.attached("c1") is None
+    assert not offers.attach("c1", a, 2, "after retirement")
