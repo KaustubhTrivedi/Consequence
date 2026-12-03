@@ -160,3 +160,35 @@ export function describeAction(
 export function describeChance(outcome: ChanceOutcome): string {
 	return `${Math.round(outcome.probability * 100)}% chance, rolled ${outcome.roll.toFixed(2)}: ${outcome.happened ? "happened" : "didn't happen"}`;
 }
+
+/** Simulated minutes after the pipe burst at which the VIP wedding party checks in. The Hotel Scenario's own number. */
+export const PARTY_ARRIVES_AT = 60;
+
+export interface KeyFacts {
+	budget: number;
+	/** Rooms out of service. */
+	roomsOut: number;
+	/** Guests still in a flooded room. */
+	guestsStranded: number;
+}
+
+/** The few facts a hotel manager keeps an eye on, read off the world view. */
+export function keyFacts(world: WorldView): KeyFacts {
+	const hotel = world.entities.find((e) => e.label === "Hotel");
+	const budget =
+		typeof hotel?.props.budget === "number" ? hotel.props.budget : 0;
+	const rooms = world.entities.filter((e) => e.label === "Room");
+	const flooded = new Set(
+		rooms.filter((r) => r.props.flooded === true).map((r) => r.id),
+	);
+	const stranded = new Set(
+		world.relationships
+			.filter((r) => r.type === "STAYS_IN" && flooded.has(r.target))
+			.map((r) => r.source),
+	);
+	return {
+		budget,
+		roomsOut: rooms.filter((r) => r.props.in_service === false).length,
+		guestsStranded: stranded.size,
+	};
+}

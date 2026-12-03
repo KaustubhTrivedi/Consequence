@@ -1,0 +1,172 @@
+// The play screen for one Timeline: voice plus a light view. Judge mode shows this same view beside the graph.
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import {
+	fetchCalls,
+	fetchHistory,
+	fetchScore,
+	fetchTimeline,
+	fetchWorld,
+	openConversation,
+} from "#/lib/api";
+import { actorName, describeAction, keyFacts } from "#/showcase/hotel";
+import { CallStage } from "./CallStage";
+import { Clock, Decisions, Facts, Reachable, Waiting } from "./LightView";
+import { ShiftSummary } from "./ShiftSummary";
+import { useCallCard } from "./useCallCard";
+
+/** Every query of one Timeline's play screen shares this prefix, so one invalidation re-reads them all. */
+const playKey = (timelineId: string) => ["play", timelineId];
+
+export function PlayView({
+	timelineId,
+	onPlayAgain,
+	playingAgain,
+}: {
+	timelineId: string;
+	/** Shown at the end of the shift. */
+	onPlayAgain?: () => void;
+	playingAgain?: boolean;
+}) {
+	const queryClient = useQueryClient();
+	const status = useQuery({
+		queryKey: [...playKey(timelineId), "status"],
+		queryFn: () => fetchTimeline(timelineId),
+	});
+	const world = useQuery({
+		queryKey: [...playKey(timelineId), "world"],
+		queryFn: () => fetchWorld(timelineId),
+	});
+	const calls = useQuery({
+		queryKey: [...playKey(timelineId), "calls"],
+		queryFn: () => fetchCalls(timelineId),
+	});
+	const history = useQuery({
+		queryKey: [...playKey(timelineId), "history"],
+		queryFn: () => fetchHistory(timelineId),
+	});
+	const ended = status.data?.status === "ended";
+	const score = useQuery({
+		queryKey: [...playKey(timelineId), "score"],
+		queryFn: () => fetchScore(timelineId),
+		enabled: ended,
+	});
+
+	const refresh = () =>
+		queryClient.invalidateQueries({ queryKey: playKey(timelineId) });
+
+	// The decisions' own sentences, by Action id. A Turn this tab didn't hear committed (after a reload)
+	// reads from the history instead.
+	const [sentences, setSentences] = useState<Record<string, string>>({});
+	// Kept for the tab's session, so a reload doesn't swap them for the dry fallback below.
+	const storeKey = `consequence:decisions:${timelineId}`;
+	useEffect(() => {
+		try {
+			const saved = sessionStorage.getItem(storeKey);
+			if (saved) setSentences((now) => ({ ...JSON.parse(saved), ...now }));
+		} catch {
+			// Storage blocked or unreadable: the fallback wording is used.
+		}
+	}, [storeKey]);
+	useEffect(() => {
+		if (Object.keys(sentences).length === 0) return;
+		try {
+			sessionStorage.setItem(storeKey, JSON.stringify(sentences));
+		} catch {
+			// Storage blocked or full: nothing to do.
+		}
+	}, [storeKey, sentences]);
+	const decisions = useMemo(
+		() =>
+			(history.data?.turns ?? []).map(
+				(turn) =>
+					sentences[turn.action.id] ??
+					(world.data
+						? `${actorName(turn.action.actor, world.data)}: ${describeAction(turn.action, world.data)}`
+						: turn.action.type.replaceAll("_", " ")),
+			),
+		[history.data, sentences, world.data],
+	);
+
+	const { card, setCard, dismiss } = useCallCard(
+		calls.isSuccess ? calls.data.current : undefined,
+	);
+	const names = useMemo(
+		() => new Map((calls.data?.reachable ?? []).map((c) => [c.uid, c.name])),
+		[calls.data],
+	);
+
+	const call = useMutation({
+		mutationFn: (character: string) => openConversation(timelineId, character),
+		// A 409 means someone rang first: the refresh shows it.
+		onSettled: () => refresh(),
+	});
+
+	if (status.isError && !status.data)
+		return (
+			<div className="p-6">
+				<p className="text-red-700">This shift couldn't be loaded.</p>
+				{onPlayAgain && (
+					<button
+						type="button"
+						onClick={onPlayAgain}
+						className="mt-3 rounded bg-gray-900 px-4 py-2 text-white hover:bg-gray-700"
+					>
+						Start a new shift
+					</button>
+				)}
+			</div>
+		);
+
+	return (
+		<div className="@container flex flex-col gap-5 p-4 sm:p-6">
+			<header className="flex flex-col gap-3">
+				{status.data ? (
+					<Clock status={status.data} />
+				) : (
+					<p className="text-gray-500">Loading…</p>
+				)}
+				<Facts facts={world.data ? keyFacts(world.data) : undefined} />
+			</header>
+			<div className="grid gap-5 @3xl:grid-cols-[minmax(0,1fr)_18rem]">
+				<div className="flex flex-col gap-4">
+					{status.data && ended && (
+						<ShiftSummary
+							status={status.data}
+							score={score.data}
+							scoreFailed={score.isError}
+							onPlayAgain={onPlayAgain}
+							playingAgain={playingAgain}
+						/>
+					)}
+					<CallStage
+						timelineId={timelineId}
+						ringing={calls.data?.current ?? null}
+						card={card}
+						nameOf={(uid) => names.get(uid) ?? uid}
+						onChanged={refresh}
+						onDecision={(actionId, sentence) =>
+							setSentences((prev) => ({ ...prev, [actionId]: sentence }))
+						}
+						onHungUp={setCard}
+						onDismiss={dismiss}
+						ended={ended}
+					/>
+					{calls.isError && !calls.data && (
+						<p className="text-red-700">Couldn't reach the hotel line.</p>
+					)}
+				</div>
+				<aside className="flex flex-col gap-5">
+					<Waiting waiting={calls.data?.waiting ?? []} />
+					<Reachable
+						reachable={calls.data?.reachable ?? []}
+						calling={call.isPending ? (call.variables ?? null) : null}
+						onCall={(uid) => call.mutate(uid)}
+					/>
+					<Decisions sentences={decisions} />
+				</aside>
+			</div>
+		</div>
+	);
+}
