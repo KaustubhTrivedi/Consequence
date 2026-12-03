@@ -585,3 +585,29 @@ export function closeConversation(
 		method: "POST",
 	});
 }
+
+/** A Character whose call is ready but who can't ring yet because a call is going. */
+export interface WaitingCharacter {
+	uid: string;
+	name: string;
+	/** Why the Scenario would ring, as its trigger gives it now. */
+	opening_reason: string;
+}
+
+/** A Character the Participant may call. `available` is false while a call is open or ringing, or once the Timeline has ended. */
+export interface CharacterAvailability {
+	uid: string;
+	name: string;
+	available: boolean;
+}
+
+/** The light view's calls in one read: the open or ringing call, who is waiting (in ring order), and who can be reached. */
+export interface Calls {
+	current: Conversation | null;
+	waiting: WaitingCharacter[];
+	reachable: CharacterAvailability[];
+}
+
+export function fetchCalls(timelineId: string): Promise<Calls> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}/calls`);
+}

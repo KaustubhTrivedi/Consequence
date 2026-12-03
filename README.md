@@ -40,7 +40,7 @@ npm install
 npm run dev
 ```
 
-Open http://localhost:3000, start the crisis and click a suggested Action. Suggestions bypass the LLM but are fully validated.
+Open http://localhost:3000 and press **Start your shift**: the play screen. The technician rings; answer, talk (or type) and decide. With no LLM key the calls play from a script (press Next). The developer view, with the graph, Suggested Actions and Proposal cards, is at http://localhost:3000/dev. Suggestions bypass the LLM but are fully validated.
 
 Free-text decisions go through the Translator, which needs a Claude API key. Without one the app still works through the suggestion buttons:
 

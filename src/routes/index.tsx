@@ -1,16 +1,13 @@
-import { createFileRoute, Link } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
+import { z } from "zod";
+import { PlayScreen } from "#/components/play/PlayScreen";
 
-export const Route = createFileRoute("/")({ component: Home });
+export const Route = createFileRoute("/")({
+	validateSearch: z.object({ timeline: z.string().optional() }),
+	component: Play,
+});
 
-function Home() {
-	return (
-		<main className="p-8">
-			<h1 className="text-xl font-semibold">Play screen coming soon</h1>
-			<p className="mt-2">
-				<Link to="/dev" className="underline">
-					Open the developer view
-				</Link>
-			</p>
-		</main>
-	);
+function Play() {
+	const { timeline } = Route.useSearch();
+	return <PlayScreen timeline={timeline} />;
 }
