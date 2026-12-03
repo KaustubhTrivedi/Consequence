@@ -1,0 +1,114 @@
+// Judge mode at `/judge`: the play screen on the left, the live graph of the same Timeline on the right.
+// Split 50/50 on wide screens, stacked on narrow ones. The Timeline is in the URL, like the play screen.
+
+import { useMutation } from "@tanstack/react-query";
+import { Link, useNavigate } from "@tanstack/react-router";
+import { useState } from "react";
+import { PlayView } from "#/components/play/PlayView";
+import { startRun } from "#/lib/api";
+import { JudgeGraph } from "./JudgeGraph";
+
+export function JudgeScreen({ timeline }: { timeline?: string }) {
+	const navigate = useNavigate({ from: "/judge" });
+	const start = useMutation({
+		mutationFn: () => startRun(),
+		onSuccess: (run) => navigate({ search: { timeline: run.timeline_id } }),
+	});
+
+	if (!timeline)
+		return (
+			<main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-5 p-8">
+				<h1 className="text-3xl font-semibold">
+					The Linden Hotel · judge mode
+				</h1>
+				<p className="text-gray-700">
+					The shift on the left, the graph that runs it on the right. Every
+					decision lights up its Cascade as a path through the hotel's graph.
+				</p>
+				<button
+					type="button"
+					onClick={() => start.mutate()}
+					disabled={start.isPending}
+					className="self-start rounded bg-gray-900 px-5 py-2.5 text-white hover:bg-gray-700 disabled:opacity-50"
+				>
+					{start.isPending ? "Starting…" : "Start a shift"}
+				</button>
+				{start.isError && (
+					<p className="text-red-700">Couldn't start: {start.error.message}</p>
+				)}
+			</main>
+		);
+
+	return (
+		<Split
+			// Keyed so a new shift starts with a clean screen.
+			key={timeline}
+			timeline={timeline}
+			onPlayAgain={() => start.mutate()}
+			playingAgain={start.isPending}
+			error={start.isError ? start.error.message : null}
+		/>
+	);
+}
+
+function Split({
+	timeline,
+	onPlayAgain,
+	playingAgain,
+	error,
+}: {
+	timeline: string;
+	onPlayAgain: () => void;
+	playingAgain: boolean;
+	error: string | null;
+}) {
+	// The decisions' own sentences, so the caption on the right reads as the trainee heard it.
+	const [sentences, setSentences] = useState<Record<string, string>>({});
+	return (
+		<div className="flex flex-col lg:h-screen">
+			<header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b bg-gray-900 px-4 py-2 text-sm text-white">
+				<span className="font-semibold">Judge mode</span>
+				<span className="text-gray-300">The Linden Hotel</span>
+				<span className="ml-auto flex gap-4 text-gray-300">
+					<Link
+						to="/"
+						search={{ timeline }}
+						className="underline hover:text-white"
+					>
+						Player view
+					</Link>
+					<Link
+						to="/dev"
+						search={{ timeline }}
+						className="underline hover:text-white"
+					>
+						Developer view
+					</Link>
+				</span>
+			</header>
+			<div className="grid min-h-0 flex-1 lg:grid-cols-2">
+				<section
+					aria-label="The Scenario"
+					className="min-w-0 border-b lg:overflow-y-auto lg:border-r lg:border-b-0"
+				>
+					<PlayView
+						timelineId={timeline}
+						onPlayAgain={onPlayAgain}
+						playingAgain={playingAgain}
+						onDecision={(id, sentence) =>
+							setSentences((prev) => ({ ...prev, [id]: sentence }))
+						}
+					/>
+					{error && (
+						<p className="px-6 pb-6 text-red-700">
+							Couldn't start a new shift: {error}
+						</p>
+					)}
+				</section>
+				<section aria-label="The graph" className="min-h-0 min-w-0">
+					<JudgeGraph timelineId={timeline} sentences={sentences} />
+				</section>
+			</div>
+		</div>
+	);
+}

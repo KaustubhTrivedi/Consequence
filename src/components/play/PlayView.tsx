@@ -23,11 +23,14 @@ export function PlayView({
 	timelineId,
 	onPlayAgain,
 	playingAgain,
+	onDecision,
 }: {
 	timelineId: string;
 	/** Shown at the end of the shift. */
 	onPlayAgain?: () => void;
 	playingAgain?: boolean;
+	/** Told of each decision's own sentence as it commits (judge mode captions the graph with it). */
+	onDecision?: (actionId: string, sentence: string) => void;
 }) {
 	const queryClient = useQueryClient();
 	const status = useQuery({
@@ -146,9 +149,10 @@ export function PlayView({
 						card={card}
 						nameOf={(uid) => names.get(uid) ?? uid}
 						onChanged={refresh}
-						onDecision={(actionId, sentence) =>
-							setSentences((prev) => ({ ...prev, [actionId]: sentence }))
-						}
+						onDecision={(actionId, sentence) => {
+							setSentences((prev) => ({ ...prev, [actionId]: sentence }));
+							onDecision?.(actionId, sentence);
+						}}
 						onHungUp={setCard}
 						onDismiss={dismiss}
 						ended={ended}
