@@ -11,6 +11,10 @@ client's key, and the wrapper spends just before it calls through.
   were missing and the existing fallbacks take over. A provider reports itself unavailable while its cap is
   used up.
 
+- Tracked client identities are bounded (`max_clients`, default 10,000). At capacity a client not already
+  tracked is refused with the same 429, and the buckets of active clients are kept. Idle clients are forgotten
+  from the oldest end, a bounded number per call, so no call scans the whole map under the lock.
+
 Counters live in this process's memory (one process, ADR-0002) and reset on restart. 0 means unlimited.
 """
 
@@ -27,6 +31,8 @@ from consequence.speech import SpeechProvider
 
 DAY_SECONDS = 86_400
 WINDOW_SECONDS = 60
+# The most idle clients one call forgets, so the admission lock is never held for an unbounded scan.
+SWEEP_BATCH = 64
 
 LLM_CALLS = "llm_calls"
 SPEECH_CHARS = "speech_chars"
@@ -59,17 +65,26 @@ class LimitSettings:
     daily_llm_calls: int = 0
     daily_speech_chars: int = 0
     daily_speech_tokens: int = 0
+    # Whenever the per-client limit is on: how many client identities are tracked at once. 0 is unbounded.
+    max_clients: int = 10_000
 
     ENV = {
         "rate_per_minute": "CONSEQUENCE_RATE_LIMIT_PER_MINUTE",
         "daily_llm_calls": "CONSEQUENCE_DAILY_LLM_CALLS",
         "daily_speech_chars": "CONSEQUENCE_DAILY_SPEECH_CHARS",
         "daily_speech_tokens": "CONSEQUENCE_DAILY_SPEECH_TOKENS",
+        "max_clients": "CONSEQUENCE_RATE_LIMIT_MAX_CLIENTS",
     }
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] = os.environ) -> "LimitSettings":
-        return cls(**{f.name: env_count(environ, cls.ENV[f.name]) for f in fields(cls)})
+        # A blank or unset variable keeps the field's default (unlimited for most, 10,000 for max_clients).
+        values = {
+            f.name: env_count(environ, cls.ENV[f.name])
+            for f in fields(cls)
+            if environ.get(cls.ENV[f.name], "").strip()
+        }
+        return cls(**values)
 
 
 class RateLimited(Exception):
@@ -98,9 +113,9 @@ class UsageLimits:
         }
         self._day = -1
         self._used: dict[str, int] = {}
-        # Each client's call times within the last window, oldest first.
+        # Each client's call times within the last window, oldest first. The dict itself is ordered by each
+        # client's latest call (a client moves to the end whenever it is admitted), so idle ones sit at the front.
         self._calls: dict[str, deque[float]] = {}
-        self._swept = 0.0
 
     def _roll(self, now: float) -> None:
         day = math.floor(now / DAY_SECONDS)
@@ -128,23 +143,36 @@ class UsageLimits:
             cap = self._caps[kind]
             if cap and self._used[kind] + amount > cap:
                 raise DailyCapReached(f"today's limit on {KIND_NAMES[kind]} has been reached")
-            rate = self.settings.rate_per_minute
-            if rate:
-                self._sweep(now)
-                calls = self._calls.setdefault(client, deque())
-                while calls and calls[0] <= now - WINDOW_SECONDS:
-                    calls.popleft()
-                if len(calls) >= rate:
-                    raise RateLimited(max(1, math.ceil(calls[0] + WINDOW_SECONDS - now)))
-                calls.append(now)
+            if self.settings.rate_per_minute:
+                self._admit(client, now)
             self._used[kind] += amount
 
-    def _sweep(self, now: float) -> None:
-        """Forget clients with no call in the window, at most once a window."""
-        if now - self._swept < WINDOW_SECONDS:
-            return
-        self._swept = now
-        for client in [c for c, calls in self._calls.items() if not calls or calls[-1] <= now - WINDOW_SECONDS]:
+    def _admit(self, client: str, now: float) -> None:
+        """Count a call by `client` against its rate, or raise RateLimited and change nothing for it."""
+        self._forget_idle(now)
+        calls = self._calls.get(client)
+        if calls is None:
+            limit = self.settings.max_clients
+            if limit and len(self._calls) >= limit:
+                oldest = next(iter(self._calls.values()))[-1]
+                raise RateLimited(max(1, math.ceil(oldest + WINDOW_SECONDS - now)))
+            calls = deque()
+        else:
+            while calls and calls[0] <= now - WINDOW_SECONDS:
+                calls.popleft()
+        if len(calls) >= self.settings.rate_per_minute:
+            raise RateLimited(max(1, math.ceil(calls[0] + WINDOW_SECONDS - now)))
+        calls.append(now)
+        # Re-insert at the end, keeping the dict ordered by latest call.
+        self._calls.pop(client, None)
+        self._calls[client] = calls
+
+    def _forget_idle(self, now: float) -> None:
+        """Forget up to SWEEP_BATCH clients with no call in the window, oldest first."""
+        for _ in range(SWEEP_BATCH):
+            client = next(iter(self._calls), None)
+            if client is None or self._calls[client][-1] > now - WINDOW_SECONDS:
+                return
             del self._calls[client]
 
     def llm(self, provider: LLMProvider, client: str) -> "MeteredLLM":

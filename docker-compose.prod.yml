@@ -48,6 +48,7 @@ services:
       # endpoints that call a provider; daily caps across everyone (UTC). When a daily cap is reached,
       # the app falls back to scripted mode and text mode. 0 means unlimited.
       CONSEQUENCE_RATE_LIMIT_PER_MINUTE: ${CONSEQUENCE_RATE_LIMIT_PER_MINUTE:-20}
+      CONSEQUENCE_RATE_LIMIT_MAX_CLIENTS: ${CONSEQUENCE_RATE_LIMIT_MAX_CLIENTS:-10000}
       CONSEQUENCE_DAILY_LLM_CALLS: ${CONSEQUENCE_DAILY_LLM_CALLS:-500}
       CONSEQUENCE_DAILY_SPEECH_CHARS: ${CONSEQUENCE_DAILY_SPEECH_CHARS:-50000}
       CONSEQUENCE_DAILY_SPEECH_TOKENS: ${CONSEQUENCE_DAILY_SPEECH_TOKENS:-300}
