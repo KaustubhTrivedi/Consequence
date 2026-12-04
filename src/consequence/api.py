@@ -556,7 +556,9 @@ def create_app(
     def say_implicit(request: Request, sim: Engine, service: CharacterService, conversation_id: str, text: str) -> SayResult:
         """Implicit mode (ADR-0005): the exchange is saved only once the commitment judge's verdict is in.
 
-        - No Proposal in the reply: saved and answered as in confirm mode.
+        - No Proposal in the reply: saved and answered as in confirm mode. That includes a Proposal the engine would
+          refuse (`Engine.dry_run`): the Character service drops it and the Character explains, so it is never judged,
+          read back or recorded.
         - Not committed, or unjudged (the judge failed, is over a usage limit, or answered malformed): the
           Character's own reply stands, saved as said, and its card is offered. It is the one follow-up.
         - Unsure: the Character's reply is never said. The server's read-back of exactly the offer is saved in its

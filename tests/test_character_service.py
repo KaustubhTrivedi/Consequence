@@ -358,3 +358,51 @@ def test_ordinary_talk_about_a_system_note_is_left_alone(call):
 
     [said] = provider.calls[0][1]
     assert said.text == 'Participant said: "I will make a system note of that, thanks."'
+
+
+# A Proposal the engine would refuse is never offered (Engine.dry_run): the Character is told why and replies again.
+
+
+def test_a_proposal_the_engine_would_refuse_is_not_offered_and_the_character_explains(store):
+    scenario = replace(
+        KEEPERS,
+        action_types=(
+            *KEEPERS.action_types[:1],
+            ActionType(
+                "poke", "Poke a counter.", Target, lambda w, p: [], performer="character",
+                preconditions=lambda w, p: [] if p.counter in w.entities("Counter") else [f"there is no counter {p.counter}"],
+            ),
+        ),
+    )
+    engine = Engine(store, scenario)
+    timeline = engine.start_run(seed=1).timeline_id
+    conversation = engine.open_conversation(timeline, "keeper").id
+    provider = Scripted(
+        ChatReply("Poking counter 9!", ToolCall("poke", {"counter": "9", "paraphrase": "Poke 9."})),
+        ChatReply("Sorry, there is no counter 9."),
+    )
+
+    reply = CharacterService(provider).say(engine, conversation, "Poke counter 9.")
+
+    assert reply.proposal is None and reply.text == "Sorry, there is no counter 9."
+    # The Character is told why in a second call that has no tools, and its first words are never saved.
+    [first, second] = provider.calls
+    assert first[2] and second[2] == []
+    note = second[1][-1]
+    assert note.role == "user" and "there is no counter 9" in note.text
+    assert '[System note] The simulation checked what you just tried to agree' in note.text
+    assert [(x.speaker, x.text) for x in engine.conversation(conversation).transcript] == [
+        ("participant", "Poke counter 9."), ("keeper", "Sorry, there is no counter 9."),
+    ]
+    # Nothing was recorded, rejected or otherwise.
+    assert engine.history(timeline).turns == [] and engine.history(timeline).rejected_after == []
+
+
+def test_a_proposal_the_engine_would_accept_is_offered_after_one_call(call):
+    engine, conversation = call
+    provider = Scripted(ChatReply("Poking.", ToolCall("poke", {"counter": "a", "paraphrase": "Poke a."})))
+
+    reply = CharacterService(provider).say(engine, conversation, "Poke a.")
+
+    assert len(provider.calls) == 1
+    assert reply.proposal is not None and reply.proposal.params == {"counter": "a"}

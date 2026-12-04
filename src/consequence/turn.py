@@ -11,8 +11,16 @@ from consequence import actors, conversations
 from consequence.graph_store import Transaction
 from consequence.history import read_history
 from consequence.recorder import TurnRecorder
-from consequence.results import Accepted, ChanceOutcome, TimelineEnded, UnknownTimeline
-from consequence.scenario import CHANCE_RESOLVED, CLOCK_ADVANCED, PARTICIPANT, EventSpec, Scenario, SuggestedAction
+from consequence.results import Accepted, ChanceOutcome, ConversationView, TimelineEnded, UnknownTimeline
+from consequence.scenario import (
+    CHANCE_RESOLVED,
+    CLOCK_ADVANCED,
+    PARTICIPANT,
+    ActionType,
+    EventSpec,
+    Scenario,
+    SuggestedAction,
+)
 from consequence.scoring import evaluate, store_score
 from consequence.timelines import timeline_status, turn_count
 from consequence.world import TimelineReader
@@ -67,34 +75,9 @@ def run_turn(
         # Said before anything else in the Turn, at the Turn count the exchange happened at; rolled back with it if
         # the Turn is refused, and in the call before an ending Turn closes it.
         conversations.save_accepted(tx, conversation_id, spoken)
-    # Who may act comes before what the Action says: an actor refusal reports nothing else.
-    if refused := actors.refusal(scenario, actor, action_type):
-        raise Refused([refused], params)
-    kind = next((a for a in scenario.action_types if a.name == action_type), None)
-    if kind is None:
-        raise Refused([f"unknown action type {action_type!r}"], params)
-    try:
-        validated = kind.params.model_validate(params)
-    except ValidationError as err:
-        raise Refused(
-            [".".join(str(p) for p in e["loc"]) + f": {e['msg']}" for e in err.errors()], params
-        ) from err
+    kind, validated, reader = validate(tx, scenario, timeline_id, rows[0]["seed"], actor, action_type, params, call)
     step = scenario.clock_step
-    taken = turn_count(tx, timeline_id)
-    start = taken * step
-    reader = TimelineReader(tx, timeline_id, start, turn_rng(rows[0]["seed"], taken + 1), actor)
-    # Whom it was agreed with comes before whether the world allows it: each Character agrees only what is theirs,
-    # a concession only within its scope (the same scope its tools offer), then within its limits.
-    if call is not None:
-        dumped = validated.model_dump(mode="json")
-        spec = conversations.character(scenario, call.character)
-        scope = spec.participant_action_types
-        if actor == PARTICIPANT and scope is not None and action_type not in scope:
-            raise Refused([f"{spec.name} can't agree to {action_type.replace('_', ' ')}"], dumped)
-        if reasons := spec.agreement_limits(reader, action_type, dumped):
-            raise Refused(list(reasons), dumped)
-    if reasons := kind.preconditions(reader, validated):
-        raise Refused(reasons, validated.model_dump(mode="json"))
+    start = reader.sim_time
     recorder = TurnRecorder(tx, timeline_id, cascade_limit)
     recorder.start(
         action_type, validated.model_dump(mode="json"), input_text, start, start + step,
@@ -149,6 +132,81 @@ def run_turn(
         events = {e.id: e for t in history.turns for e in t.cascade}
         store_score(tx, timeline_id, evaluate(tx, scenario, timeline_id, history, events))
     return recorder.result(now, reason)
+
+
+def validate(
+    tx: Transaction,
+    scenario: Scenario,
+    timeline_id: str,
+    seed: int,
+    actor: str,
+    action_type: str,
+    params: dict[str, Any],
+    call: ConversationView | None,
+) -> tuple[ActionType, Any, TimelineReader]:
+    """Everything that decides whether the Action may run, and nothing that changes the world: the actor check, the
+    schema check, the call's scope and agreement limits (when it was agreed in `call`), then the preconditions.
+    Returns the Action type, its validated params and the reader the Turn would run with (at the Timeline's current
+    time, with the Turn's own RNG). Raises Refused. The one place both a Turn and a dry run check an Action, so
+    they can't disagree."""
+    # Who may act comes before what the Action says: an actor refusal reports nothing else.
+    if refused := actors.refusal(scenario, actor, action_type):
+        raise Refused([refused], params)
+    kind = next((a for a in scenario.action_types if a.name == action_type), None)
+    if kind is None:
+        raise Refused([f"unknown action type {action_type!r}"], params)
+    try:
+        validated = kind.params.model_validate(params)
+    except ValidationError as err:
+        raise Refused(
+            [".".join(str(p) for p in e["loc"]) + f": {e['msg']}" for e in err.errors()], params
+        ) from err
+    taken = turn_count(tx, timeline_id)
+    reader = TimelineReader(tx, timeline_id, taken * scenario.clock_step, turn_rng(seed, taken + 1), actor)
+    # Whom it was agreed with comes before whether the world allows it: each Character agrees only what is theirs,
+    # a concession only within its scope (the same scope its tools offer), then within its limits.
+    if call is not None:
+        dumped = validated.model_dump(mode="json")
+        spec = conversations.character(scenario, call.character)
+        scope = spec.participant_action_types
+        if actor == PARTICIPANT and scope is not None and action_type not in scope:
+            raise Refused([f"{spec.name} can't agree to {action_type.replace('_', ' ')}"], dumped)
+        if reasons := spec.agreement_limits(reader, action_type, dumped):
+            raise Refused(list(reasons), dumped)
+    if reasons := kind.preconditions(reader, validated):
+        raise Refused(reasons, validated.model_dump(mode="json"))
+    return kind, validated, reader
+
+
+def dry_run(
+    tx: Transaction,
+    scenario: Scenario,
+    timeline_id: str,
+    actor: str,
+    action_type: str,
+    params: dict[str, Any],
+    conversation_id: str | None = None,
+) -> list[str]:
+    """The reasons a Turn for this Action would be refused now, or [] if it would pass validation. Read-only: nothing
+    is written, so nothing is recorded, rejected or otherwise. Effects and Rules are not run (they can't refuse).
+
+    Provenance is checked first, as for a submit (raises UnknownTimeline, TimelineEnded, UnknownConversation,
+    ConversationClosed or ConversationMismatch); it is not a reason but a request error."""
+    rows = tx.execute(
+        "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) RETURN t.status AS status, t.end_reason AS reason, "
+        "r.seed AS seed",
+        {"t": timeline_id},
+    )
+    if not rows:
+        raise UnknownTimeline(timeline_id)
+    if rows[0]["status"] == "ended":
+        raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
+    call = conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id)
+    try:
+        validate(tx, scenario, timeline_id, rows[0]["seed"], actor, action_type, params, call)
+    except Refused as refused:
+        return refused.reasons
+    return []
 
 
 def turn_rng(seed: int, turn_number: int) -> random.Random:

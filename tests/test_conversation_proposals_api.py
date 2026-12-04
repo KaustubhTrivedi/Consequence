@@ -187,7 +187,7 @@ def test_confirming_a_proposal_submits_it_linked_to_the_conversation(tmp_path):
         assert client.get(f"/conversations/{conversation}").json()["status"] == "open"
 
 
-def test_a_rejection_reason_reaches_the_characters_next_prompt(tmp_path):
+def test_a_rejection_reason_reaches_the_characters_next_prompt(tmp_path, offers_gone_stale):
     provider = ScriptedChat(
         ChatReply("Room 201 then.", ToolCall("accept_room_change", {"reservation": "res-202", "room": "room-201",
                                                                        "paraphrase": "Room 201."})),

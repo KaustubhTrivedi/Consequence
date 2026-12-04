@@ -310,6 +310,26 @@ class Engine:
             self._update_calls(timeline_id)
         return result
 
+    def dry_run(
+        self,
+        timeline_id: str,
+        action_type: str,
+        params: dict[str, Any],
+        actor: str = PARTICIPANT,
+        conversation_id: str | None = None,
+    ) -> list[str]:
+        """The reasons a submit of this Action would be refused right now, or [] if it would pass validation.
+
+        The same actor, schema, call scope, agreement limit and precondition checks as `submit`, in the same order
+        (one shared function), but read-only: no Turn runs, nothing is recorded (no Rejected Action, no note in the
+        call) and the world is untouched. It is advice, not a reservation: the world can change before a real
+        submit, which validates again. Effects and Rules are not run. Raises what a submit's provenance check
+        would (UnknownTimeline, TimelineEnded, UnknownConversation, ConversationClosed, ConversationMismatch).
+        """
+        return self._store.run(
+            lambda tx: turn.dry_run(tx, self._scenario, timeline_id, actor, action_type, params, conversation_id)
+        )
+
     # Conversations (ADR-0004). Each operation is its own small transaction outside any Turn: talking
     # takes no Turn and never changes world state.
 

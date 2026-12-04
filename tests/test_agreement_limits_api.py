@@ -84,7 +84,7 @@ def transcript(client, conversation):
     return [(x["speaker"], x["text"]) for x in client.get(f"/conversations/{conversation}").json()["transcript"]]
 
 
-def test_a_confirmed_card_for_the_housekeepers_work_in_the_technicians_call_is_refused(tmp_path):
+def test_a_confirmed_card_for_the_housekeepers_work_in_the_technicians_call_is_refused(tmp_path, offers_gone_stale):
     provider = Scripted([offering("assign_staff", PREPARE_501)])
     with TestClient(create_app(tmp_path / "l.rl", provider=provider)) as client:
         timeline, conversation = answered(client, TECHNICIAN)
@@ -102,7 +102,7 @@ def test_a_confirmed_card_for_the_housekeepers_work_in_the_technicians_call_is_r
         assert speaker == "system" and ASK_HOUSEKEEPER in note
 
 
-def test_a_confirmed_card_lifting_the_overtime_cap_in_the_lees_call_is_refused(tmp_path):
+def test_a_confirmed_card_lifting_the_overtime_cap_in_the_lees_call_is_refused(tmp_path, offers_gone_stale):
     provider = Scripted([offering("override_policy", {"policy": "policy-overtime"})])
     with TestClient(create_app(tmp_path / "l.rl", provider=provider)) as client:
         timeline, conversation = answered(client, LEES)
@@ -115,7 +115,7 @@ def test_a_confirmed_card_lifting_the_overtime_cap_in_the_lees_call_is_refused(t
         assert client.get(f"/timelines/{timeline}/history").json()["turns"] == []
 
 
-def test_an_implicit_commitment_outside_the_limits_is_refused_and_the_character_says_whom_to_ask(tmp_path):
+def test_an_implicit_commitment_outside_the_limits_is_refused_and_the_character_says_whom_to_ask(tmp_path, offers_gone_stale):
     # Each string term quoted by its canonical words (aa8.16): "prepare ... room" for prepare_room.
     evidence = {"staff": "the housekeeper", "task": "prepare the room", "target": "Suite 501"}
     committed = ToolCall(

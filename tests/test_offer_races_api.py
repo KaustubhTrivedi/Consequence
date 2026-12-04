@@ -178,7 +178,7 @@ def end_the_timeline(client, timeline):
 # Live, then scripted.
 
 
-def test_a_scripted_exchange_wins_over_a_live_offer_published_late(tmp_path, background):
+def test_a_scripted_exchange_wins_over_a_live_offer_published_late(tmp_path, background, offers_gone_stale):
     # The live line is the script's first, so scripted mode can carry on from it.
     chat = Chat(proposing(FIRST.character, LIVE))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
@@ -205,7 +205,7 @@ def test_a_scripted_exchange_wins_over_a_live_offer_published_late(tmp_path, bac
         assert confirm(client, timeline, conversation, SCRIPTED, scripted_card).json()["status"] == "accepted"
 
 
-def test_an_exchange_a_newer_one_has_overtaken_gets_no_card_even_before_the_newer_one_publishes(tmp_path, background):
+def test_an_exchange_a_newer_one_has_overtaken_gets_no_card_even_before_the_newer_one_publishes(tmp_path, background, offers_gone_stale):
     chat = Chat(proposing("Suite 501 works.", SCRIPTED), proposing("Room 303, then.", LIVE))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)
@@ -515,7 +515,7 @@ def test_no_card_is_published_once_the_timelines_ending_turn_has_committed(tmp_p
 # A refusal is recorded, with its note in the call, before any other write: no exchange or close gets between.
 
 
-def test_a_late_refusal_note_cant_make_a_newer_offer_stale(tmp_path, background, monkeypatch):
+def test_a_late_refusal_note_cant_make_a_newer_offer_stale(tmp_path, background, monkeypatch, offers_gone_stale):
     # Room 303 is the Lees' after Turn 1, so accepting it is refused.
     chat = Chat(proposing("Room 303 it is.", LIVE), proposing("Suite 501, then.", SCRIPTED))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
@@ -537,7 +537,7 @@ def test_a_late_refusal_note_cant_make_a_newer_offer_stale(tmp_path, background,
         assert confirm(client, timeline, conversation, SCRIPTED, new).json()["status"] == "accepted"
 
 
-def test_a_hang_up_waits_for_a_refusal_to_be_recorded_so_the_call_keeps_its_note(tmp_path, background, monkeypatch):
+def test_a_hang_up_waits_for_a_refusal_to_be_recorded_so_the_call_keeps_its_note(tmp_path, background, monkeypatch, offers_gone_stale):
     chat = Chat(proposing("Room 303 it is.", LIVE))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)
