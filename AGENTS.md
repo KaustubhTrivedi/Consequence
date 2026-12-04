@@ -49,6 +49,7 @@ Agreed:
   - Hotel balance (owner decision, 2026-12-03): lifting the overtime cap only permits overtime; overtime still costs pay and causes fatigue.
   - Each Character has its own ElevenLabs voice. ElevenLabs stays speech only: Characters think through Claude in FastAPI, never ElevenLabs Agents.
   - Commitment safety bar (owner decision, 2026-12-03): the server errs towards asking (refusals, changes, questions, unmatched terms and stale read-backs never commit, and a read-back is redeemed once). A Character's spoken words are guarded by its prompt only: they can't change the world, and the light view shows only recorded decisions. No further adversarial review rounds on this area for the submission.
+  - Judging by meaning (owner decision, 2026-12-04; loosens the bar above): the judge model alone classifies the trainee's reply to a read-back as commit, decline or unsure, by meaning ("Yes, that's right." commits). The server drops its wording checks (no closed list of yeses, no custom NLP) and keeps only structural ones: a read-back was spoken, the reply answers the latest read-back, a read-back is redeemed once, and the engine validates the Action.
   - Outside judge mode the user's screen is voice plus a light view: the clock and key facts.
   - Submission scope: everything agreed so far goes into the 2026-12-11 submission; anything beyond it is to be discussed.
 - Showcase premise: a burst pipe floods floor 2 an hour before a VIP wedding party checks in.
