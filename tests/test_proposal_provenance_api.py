@@ -243,7 +243,7 @@ def test_a_submits_type_is_bounded(tmp_path):
         assert recorded(client)[0] == 0
 
 
-def test_a_rejected_result_consumes_its_offer(tmp_path):
+def test_a_rejected_result_consumes_its_offer(tmp_path, offers_gone_stale):
     # An Action that reaches validation and is rejected still used its offer: the Rejection is recorded.
     bad_room = {"reservation": "res-202", "room": "room-999"}
     agrees = ChatReply("Room 999.", ToolCall("accept_room_change", {**bad_room, "paraphrase": "Room 999."}))

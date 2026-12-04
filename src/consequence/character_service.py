@@ -8,6 +8,10 @@ Transcript, an annotation only, once the reply is in.
 The Character may call at most one tool per exchange: one of its own Action types (a Proposal it would
 perform), one of the Participant's (a concession the Participant made aloud), or `end_conversation`.
 A Proposal is returned to the Participant to confirm and is never recorded until it is submitted.
+
+Before a Proposal is offered, the engine dry-runs it against the Timeline's graph (`Engine.dry_run`: actor, schema,
+scope, limits and preconditions, read-only). One it would refuse is never offered, read back or recorded: the
+Character is told why, by a system note, and replies again without tools, so its line explains that it can't be done.
 """
 
 import json
@@ -94,6 +98,13 @@ OWN_ACTION = "{description} You ({name}) would do this yourself. Call it only on
 PARTICIPANT_ACTION = (
     "{description} The participant would do this. Call it only once the participant has clearly committed "
     "to it aloud in this conversation."
+)
+# What the Character is told when the simulation would refuse what it just tried to agree (the reasons are the
+# Scenario's own words). Nothing is recorded; its next line is what the participant hears.
+CANNOT_BE_DONE = (
+    "The simulation checked what you just tried to agree and it cannot be done: {reasons}. Nothing is agreed or "
+    "recorded. Tell the participant plainly and briefly that it can't be done and why, in your own words, and ask "
+    "what they would like instead. Never say or suggest that it is settled, and do not offer it again."
 )
 END_TOOL = ToolSpec(
     END_CONVERSATION,
@@ -195,7 +206,6 @@ class CharacterService:
         kinds, tools = ({}, []) if last else _tools(engine, character)
         reply = self._provider.converse(system, _messages(conversation, line, note), tools)
 
-        spoken = _spoken(reply.text, reply.cut_off)
         call = reply.tool_call
         proposal = None
         ended = last
@@ -206,6 +216,18 @@ class CharacterService:
             read = read_arguments(kind, call.arguments)
             if read is not None:
                 proposal = Proposal(kind.name, read[0], actor, read[1])
+        if proposal is not None and (
+            reasons := engine.dry_run(
+                conversation.timeline_id, proposal.type, proposal.params, proposal.actor, conversation.id
+            )
+        ):
+            # The engine would refuse it: it is not offered. The Character explains in its own words instead, with no
+            # tools, so it can neither offer anything again nor end the call in the same breath.
+            proposal = None
+            reply = self._provider.converse(
+                system, _messages(conversation, line, note, CANNOT_BE_DONE.format(reasons="; ".join(reasons))), []
+            )
+        spoken = _spoken(reply.text, reply.cut_off)
         reason = (EXCHANGE_CAP if last else CHARACTER_ENDED) if ended else None
         # A Proposal made as the call closes could never be confirmed.
         return Draft(conversation, line, spoken, None if reason else proposal, reason)
@@ -257,9 +279,11 @@ def _in_scope(character: Character, action_type: str) -> bool:
     return scope is None or action_type in scope
 
 
-def _messages(conversation: ConversationView, line: str, note: str | None = None) -> list[ChatMessage]:
+def _messages(
+    conversation: ConversationView, line: str, note: str | None = None, after_note: str | None = None
+) -> list[ChatMessage]:
     """The Transcript and the new line as alternating messages, starting with the Participant, with `note`, if
-    any, as a system note just before the new line.
+    any, as a system note just before the new line, and `after_note`, if any, as one just after it.
 
     A system note goes on the Participant's side, marked as such. A Participant line is quoted as data, so it
     can't pass for one; the Transcript itself keeps the line as said. Consecutive lines on the same side are merged, and a Transcript the Character started opens with a
@@ -267,7 +291,8 @@ def _messages(conversation: ConversationView, line: str, note: str | None = None
     """
     messages: list[ChatMessage] = []
     noted = [TranscriptLine(SYSTEM, note)] if note else []
-    lines = [*conversation.transcript, *noted, TranscriptLine(PARTICIPANT, line)]
+    after = [TranscriptLine(SYSTEM, after_note)] if after_note else []
+    lines = [*conversation.transcript, *noted, TranscriptLine(PARTICIPANT, line), *after]
     for x in lines:
         if x.speaker == SYSTEM:
             role, text = "user", f"{NOTE_PREFIX} {x.text}"

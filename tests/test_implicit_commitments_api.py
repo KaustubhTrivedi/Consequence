@@ -188,7 +188,7 @@ def test_a_committed_character_action_carries_the_character(tmp_path):
         assert agreed_in(client, conversation) == [(commitment["result"]["action_id"], "accepted", LEAD)]
 
 
-def test_a_refused_commitment_is_said_with_its_reason_and_can_be_spoken(tmp_path):
+def test_a_refused_commitment_is_said_with_its_reason_and_can_be_spoken(tmp_path, offers_gone_stale):
     evidence = {"reservation": "Reservation 202", "room": "Room 201"}
     provider = Judged([room("room-201", "Room 201, perfect, see you there!")], [verdict("committed", "Both.", evidence)])
     speech = Speech()
