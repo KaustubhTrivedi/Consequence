@@ -54,7 +54,7 @@ from consequence.engine import (
 )
 from consequence.graph_store import GraphStore
 from consequence.limits import DailyCapReached, LimitSettings, RateLimited, UsageLimits, env_count
-from consequence.llm import LLMProvider, ProviderUnavailable, default_provider
+from consequence.llm import LLMProvider, ProviderUnavailable, default_provider, judge_provider
 from consequence.conversations import TIMELINE_ENDED, SpokenOutcome
 from consequence.offers import REFUSED_BEFORE_RECORDING, NotOffered, Offer, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, SuggestedAction
@@ -196,6 +196,8 @@ def create_app(
     limits: UsageLimits | None = None,
 ) -> FastAPI:
     llm = provider or default_provider()
+    # The commitment judge may run a cheaper model (CONSEQUENCE_JUDGE_MODEL); an injected provider serves both.
+    judge_llm = judge_provider() if provider is None else llm
     speech_provider = speech if speech is not None else ElevenLabsSpeechProvider()
     # Unlimited unless the caller sets limits (the `app` factory reads them from the environment).
     usage = limits or UsageLimits()
@@ -235,6 +237,9 @@ def create_app(
     # The providers as one client's request sees them: each call through spends against the usage limits.
     def metered_llm(request: Request) -> LLMProvider:
         return usage.llm(llm, client_key(request))
+
+    def metered_judge(request: Request) -> LLMProvider:
+        return usage.llm(judge_llm, client_key(request))
 
     def metered_speech(request: Request) -> SpeechProvider:
         return usage.speech(speech_provider, client_key(request))
@@ -585,7 +590,7 @@ def create_app(
         offer_terms = commitments.terms(sim, timeline_id, offer)
         try:
             judgement = commitments.judge(
-                metered_llm(request), offer, offer_terms, draft.line, pending is not None and pending.offer == offer,
+                metered_judge(request), offer, offer_terms, draft.line, pending is not None and pending.offer == offer,
                 draft.character,
             )
         except (ProviderUnavailable, RateLimited):

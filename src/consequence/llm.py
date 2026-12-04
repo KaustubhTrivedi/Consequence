@@ -247,3 +247,17 @@ def default_provider() -> LLMProvider:
     if not os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("OPENROUTER_API_KEY"):
         return OpenRouterProvider(model=os.environ.get("CONSEQUENCE_LLM_MODEL") or OPENROUTER_MODEL)
     return ClaudeProvider()
+
+
+def judge_provider() -> LLMProvider:
+    """The commitment judge's provider: the same route as the Characters, on CONSEQUENCE_JUDGE_MODEL when set.
+
+    The id follows the route: OpenRouter ids (`anthropic/claude-haiku-5.5`) with only OPENROUTER_API_KEY,
+    Anthropic's own (`claude-haiku-5-5`) with ANTHROPIC_API_KEY. Unset, the judge uses the Characters' model.
+    """
+    model = os.environ.get("CONSEQUENCE_JUDGE_MODEL")
+    if not model:
+        return default_provider()
+    if not os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("OPENROUTER_API_KEY"):
+        return OpenRouterProvider(model=model)
+    return ClaudeProvider(model=model)

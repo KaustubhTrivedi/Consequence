@@ -56,6 +56,8 @@ Without a Claude Platform account, route Claude through OpenRouter instead. `ANT
 OPENROUTER_API_KEY=sk-or-... uv run uvicorn consequence.api:app --factory --port 8000
 ```
 
+The commitment judge (it reads the trainee's words and decides whether they committed to an Action) uses the Characters' model by default. `CONSEQUENCE_JUDGE_MODEL` runs it on another one, for example a cheaper `anthropic/claude-haiku-5.5` while the Characters stay on Sonnet. Use an OpenRouter model id with `OPENROUTER_API_KEY`, or Anthropic's own id (for example `claude-haiku-5-5`) with `ANTHROPIC_API_KEY`. Unset or empty, the judge falls back to the Characters' model.
+
 To browse the demo Run in the app, point the API at a copy so the committed file stays untouched:
 
 ```bash
