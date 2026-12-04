@@ -35,6 +35,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from consequence import wording
 from consequence.graph_store import Transaction
 from consequence.history import read_history
 from consequence.results import (
@@ -56,7 +57,7 @@ from consequence.results import (
 )
 from consequence.scenario import PARTICIPANT, AgreedAction, Character, Scenario
 from consequence.timelines import after_turn_windows, turn_count
-from consequence.world import TimelineReader
+from consequence.world import TimelineReader, read_world
 
 # Why a Conversation closed: the Participant hung up or declined it while it rang, the Character ended it,
 # it ran out of exchanges, or the Timeline ended.
@@ -471,17 +472,26 @@ def _close(tx: Transaction, scenario: Scenario, conversation: ConversationView, 
     _set(tx, conversation.id, {**props, "recap": _recap(tx, scenario, conversation)})
 
 
+def spoken_names_in(tx: Transaction, scenario: Scenario, timeline_id: str) -> dict[str, str]:
+    """How each entity of the Timeline is said aloud, by uid (`wording.spoken_names`), in the world as it stands."""
+    now = turn_count(tx, timeline_id) * scenario.clock_step
+    ids = [e.id for e in read_world(tx, timeline_id).entities]
+    return wording.spoken_names(scenario, TimelineReader(tx, timeline_id, now), ids)
+
+
 def _recap(tx: Transaction, scenario: Scenario, conversation: ConversationView) -> str:
-    """The plain-text recap of a call: the Scenario's, or else the engine's domain-free list of outcomes."""
+    """The plain-text recap of a call: the Scenario's, or else the engine's domain-free list of outcomes. Entity ids
+    in it are swapped for their spoken names, whichever wrote it."""
     agreed = agreed_actions(tx, conversation)
     spec = character(scenario, conversation.character)
+    names = spoken_names_in(tx, scenario, conversation.timeline_id)
     if spec.recap is None:
-        return default_recap(spec, agreed)
+        return wording.say_names(names, default_recap(spec, agreed))
     world = TimelineReader(tx, conversation.timeline_id, turn_count(tx, conversation.timeline_id) * scenario.clock_step)
     try:
-        return spec.recap(world, agreed)
+        return wording.say_names(names, spec.recap(world, agreed))
     except Exception:  # a Scenario's recap bug must never stop a call closing
-        return default_recap(spec, agreed)
+        return wording.say_names(names, default_recap(spec, agreed))
 
 
 def agreed_actions(tx: Transaction, conversation: ConversationView) -> list[AgreedAction]:

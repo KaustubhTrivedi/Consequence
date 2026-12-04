@@ -5,6 +5,8 @@ front ("you'll", "I'll", a Character's name), so one description serves the Char
 """
 
 import logging
+import re
+from collections.abc import Iterable
 from typing import Any
 
 from consequence.scenario import Scenario, WorldReader
@@ -49,3 +51,44 @@ def _spoken(world: WorldReader, value: Any) -> str:
     if isinstance(value, list):
         return ", ".join(_spoken(world, v) for v in value)
     return str(value)
+
+
+def spoken_names(scenario: Scenario, world: WorldReader, uids: Iterable[str]) -> dict[str, str]:
+    """For each entity uid, how it is said aloud: the Scenario's `spoken_name`, else the entity's `name` property.
+    A uid with no better name is left out, and so is left as it is. A Scenario hook that fails or says nothing
+    gives way to the `name` property: a wording bug must never stop a line being said."""
+    names: dict[str, str] = {}
+    for uid in uids:
+        said = None
+        if scenario.spoken_name is not None:
+            try:
+                said = scenario.spoken_name(world, uid)
+            except Exception:
+                log.exception("naming %s failed", uid)
+        if not isinstance(said, str) or not said.strip():
+            entity = world.entity(uid)
+            said = entity.get("name") if entity is not None else None
+        if isinstance(said, str) and said.strip() and said != uid:
+            names[uid] = " ".join(said.split())
+    return names
+
+
+def say_names(names: dict[str, str], text: str) -> str:
+    """`text` with every entity uid in `names` replaced by its spoken name, so no raw id is read aloud or shown.
+
+    A uid is matched whole (never inside a longer id such as "room-2031", never as part of a word), longest first,
+    and a name that opens a sentence gets a capital. Only an id that reads as an identifier is swapped, one with a
+    "-", "_" or a digit in it: an id that is a plain word ("hotel") can't be told from the word, so it is left."""
+    ids = sorted((u for u in names if re.search(r"[-_\d]", u)), key=len, reverse=True)
+    if not ids:
+        return text
+    found = re.compile(r"(?<![\w-])(" + "|".join(re.escape(u) for u in ids) + r")(?![\w-])")
+
+    def replace(match: re.Match[str]) -> str:
+        name = names[match.group(1)]
+        before = text[: match.start()].rstrip()
+        if (not before or before[-1] in ".!?\n") and name[:1].islower():
+            return name[0].upper() + name[1:]
+        return name
+
+    return found.sub(replace, text)

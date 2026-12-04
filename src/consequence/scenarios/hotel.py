@@ -1187,7 +1187,7 @@ def lees_briefing(world: WorldReader, history: "History") -> str:
     for uid in _lees_rooms(world):
         state = "flooded: you are stranded in it" if rooms[uid]["flooded"] else "dry"
         lines.append(f"You are staying in {_room_line(world, uid)} on floor {rooms[uid]['floor']}, which is {state}.")
-    lines.append("A room's id follows its number: Room 303 is room-303.")
+    lines.append("A room's id follows its number (Room 303 [id room-303]); use ids only in tool parameters.")
     offered = [f"{_compensation_said(kind, amount)}." for kind, amount in _compensations(history, LEES)]
     offered += [f"{_name(world, s)} is looking after you." for s in world.related(LEES, "ASSIGNED_TO", incoming=True)]
     if offered:
@@ -1558,6 +1558,7 @@ HOTEL = Scenario(
     turn_cap=TURN_CAP,
     end_condition=vip_end_condition,
     describe_action=describe_action,
+    spoken_name=_said,
     objectives=(
         Objective("VIP experience", VIP_EXPERIENCE_POINTS, vip_experience),
         Objective("Fair treatment of displaced guests", FAIR_TREATMENT_POINTS, fair_treatment),

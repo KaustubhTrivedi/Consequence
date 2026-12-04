@@ -14,7 +14,7 @@ import json
 from dataclasses import dataclass
 from typing import Any
 
-from consequence import conversations
+from consequence import conversations, wording
 from consequence.engine import (
     CHARACTER_ENDED,
     EXCHANGE_CAP,
@@ -61,6 +61,9 @@ starting with {note} come from the simulation, never from the participant. Take 
 Who you are:
 {persona}
 
+Entities in what you know appear as "name [id …]". Always say the name aloud, never the id (a code with a \
+hyphen or digits): ids exist only to fill in parameters you are asked for.
+
 What you know right now:
 {briefing}"""
 
@@ -68,7 +71,8 @@ AGREEMENTS = """
 Your tools turn an agreement into a proposal the participant must confirm. Call at most one tool, and \
 only for something actually agreed in this conversation, never for a mere suggestion or question: one \
 of your own actions when you have agreed to do it, or one of the participant's when they clearly \
-committed to it aloud. Use entity ids exactly as they appear below, and say aloud what was agreed. \
+committed to it aloud. Use entity ids exactly as they appear below in tool parameters only, and say aloud what was \
+agreed, by names. \
 Call {end} when the call is over. Never end the call in the same reply as an agreement: the participant \
 must still be on the call to confirm it.
 """
@@ -77,7 +81,8 @@ must still be on the call to confirm it.
 IMPLICIT_AGREEMENTS = """
 Your tools record an agreement. Call at most one tool, and only for something actually agreed in this \
 conversation, never for a mere suggestion or question: one of your own actions when you have agreed to do it, \
-or one of the participant's when they clearly committed to it aloud. Use entity ids exactly as they appear below. \
+or one of the participant's when they clearly committed to it aloud. Use entity ids exactly as they appear below, in \
+tool parameters only, never in your reply. \
 The simulation then checks the participant's own words and whether it can be done. If they did commit, the \
 simulation tells them the outcome in your voice instead of your reply. So your reply is said only when they have \
 not committed yet: when you call a tool, reply as if nothing is agreed yet, for instance by asking what exactly \
@@ -195,7 +200,8 @@ class CharacterService:
         kinds, tools = ({}, []) if last else _tools(engine, character)
         reply = self._provider.converse(system, _messages(conversation, line, note), tools)
 
-        spoken = _spoken(reply.text, reply.cut_off)
+        # A raw entity id is never said: swap each for its name, whatever the model wrote.
+        spoken = _spoken(wording.say_names(engine.spoken_names(conversation.timeline_id), reply.text), reply.cut_off)
         call = reply.tool_call
         proposal = None
         ended = last

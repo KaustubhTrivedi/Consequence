@@ -477,6 +477,17 @@ class Engine:
 
         return self._store.run(run)
 
+    def spoken_names(self, timeline_id: str) -> dict[str, str]:
+        """How each of the Timeline's entities is said aloud, by uid: the Scenario's `spoken_name`, else the entity's
+        name. Pass it to `wording.say_names` to keep raw ids out of any line spoken or shown to the Participant.
+        Raises UnknownTimeline."""
+
+        def run(tx: Transaction) -> dict[str, str]:
+            timelines.require_timeline(tx, timeline_id)
+            return conversations.spoken_names_in(tx, self._scenario, timeline_id)
+
+        return self._store.run(run)
+
     def describe_action(
         self, timeline_id: str, action_type: str, params: dict[str, Any], actor: str, speaker: str | None = None
     ) -> str:

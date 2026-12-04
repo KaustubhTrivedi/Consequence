@@ -16,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StringConstraints
 
-from consequence import commitments, conversations
+from consequence import commitments, conversations, wording
 from consequence.character_service import MAX_LINE_CHARS, CharacterService, Reply
 from consequence.character_service import save as save_exchange
 from consequence.character_service import Proposal as CharacterProposal
@@ -599,7 +599,11 @@ def create_app(
 
         verdict = CommitmentResult(verdict=judgement.verdict, reason=judgement.reason, **what)
         # The offer in the Scenario's plain words, as the Character says it (speaking of itself as "me").
-        said = sim.describe_action(timeline_id, offer.type, offer.params, offer.actor, speaker=draft.character)
+        # Spoken text never carries a raw entity id: each is swapped for its name (aa8.23).
+        names = sim.spoken_names(timeline_id)
+        said = wording.say_names(
+            names, sim.describe_action(timeline_id, offer.type, offer.params, offer.actor, speaker=draft.character)
+        )
         participant = TranscriptLine(PARTICIPANT, draft.line)
         if judgement.verdict == commitments.UNSURE:
             question = commitments.clarify(offer, said)
@@ -632,7 +636,10 @@ def create_app(
             if not ids:
                 raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
             offer_id = ids[0]
-        spoken = SpokenOutcome((participant,), draft.character, commitments.done(offer, said), commitments.refused)
+        spoken = SpokenOutcome(
+            (participant,), draft.character, commitments.done(offer, said),
+            lambda reasons: wording.say_names(names, commitments.refused(reasons)),
+        )
         try:
             result = redeem(sim, timeline_id, conversation_id, offer_id, offer, offer.params, spoken=spoken)
         except NotOffered:
@@ -646,7 +653,7 @@ def create_app(
             reply = save_exchange(sim, draft)
             return finish(sim, conversation_id, timeline_id, replace(reply, proposal=None), used)
         if isinstance(result, Rejected):
-            line, reasons = commitments.refused(result.reasons), result.reasons
+            line, reasons = wording.say_names(names, commitments.refused(result.reasons)), result.reasons
         else:
             line, reasons = spoken.accepted, None
         # The light view's sentence, where "you" is the Participant and a Character is named.
@@ -656,7 +663,10 @@ def create_app(
         return SayResult(
             reply=line, proposal=None, ended=ended, close_reason=TIMELINE_ENDED if ended else None,
             commitment=verdict.model_copy(
-                update={"result": result, "sentence": commitments.sentence(offer, light, performer, reasons)}
+                update={
+                    "result": result,
+                    "sentence": wording.say_names(names, commitments.sentence(offer, light, performer, reasons)),
+                }
             ),
         )
 
