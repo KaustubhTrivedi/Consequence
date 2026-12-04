@@ -10,10 +10,22 @@ import {
 	fetchWorld,
 	openConversation,
 } from "#/lib/api";
-import { actorName, describeAction, keyFacts } from "#/showcase/hotel";
+import {
+	actorName,
+	describeAction,
+	keyFacts,
+	roomStates,
+} from "#/showcase/hotel";
 import { CallStage } from "./CallStage";
 import { decisionsStoreKey } from "./decisionSentences";
-import { Clock, Decisions, Facts, Reachable, Waiting } from "./LightView";
+import {
+	Clock,
+	Decisions,
+	Facts,
+	Reachable,
+	Rooms,
+	Waiting,
+} from "./LightView";
 import { ShiftSummary } from "./ShiftSummary";
 import { useCallCards } from "./useCallCards";
 
@@ -181,6 +193,8 @@ function TimelinePlay({
 						calling={call.isPending ? (call.variables ?? null) : null}
 						onCall={(uid) => call.mutate(uid)}
 					/>
+					<Rooms rooms={world.data ? roomStates(world.data) : undefined} />
+					<Rooms rooms={world.data ? roomStates(world.data) : undefined} />
 					<Decisions sentences={decisions} />
 				</aside>
 			</div>

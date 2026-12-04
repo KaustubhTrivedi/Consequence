@@ -109,3 +109,13 @@ def test_relocating_a_stranded_guest_cascades_to_satisfaction_and_reputation(pla
     assert [s.params["guest"] for s in engine.suggested_actions(timeline) if s.type == "relocate_guest"] == [
         "guest-ana"
     ]
+
+
+def test_the_world_view_tells_which_rooms_are_free(world):
+    """The light view lists each room's state from this view: in service, no one staying, none reserved."""
+    rooms = entities(world, "Room")
+    occupied = {room for _, room in links(world, "STAYS_IN")}
+    reserved = {room for _, room in links(world, "RESERVED")}
+    free = sorted(uid for uid, p in rooms.items() if p["in_service"] and uid not in occupied | reserved)
+    assert free == ["room-303", "room-501"]
+    assert {uid: rooms[uid]["name"] for uid in free} == {"room-303": "Room 303", "room-501": "Suite 501"}

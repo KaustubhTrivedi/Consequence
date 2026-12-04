@@ -6,7 +6,12 @@ import type {
 	TimelineStatus,
 	WaitingCharacter,
 } from "#/lib/api";
-import { type KeyFacts, PARTY_ARRIVES_AT, PLAY_COPY } from "#/showcase/hotel";
+import {
+	type KeyFacts,
+	PARTY_ARRIVES_AT,
+	PLAY_COPY,
+	type RoomState,
+} from "#/showcase/hotel";
 
 export function Clock({ status }: { status: TimelineStatus }) {
 	const left = Math.max(0, PARTY_ARRIVES_AT - status.sim_time);
@@ -58,6 +63,48 @@ export function Facts({ facts }: { facts: KeyFacts | undefined }) {
 				</div>
 			))}
 		</dl>
+	);
+}
+
+/** One line for a room: who is in it, or that it is held, free or out of service. */
+function roomLine(room: RoomState): { text: string; tone: string } {
+	const guests = room.guests.join(", ");
+	if (room.outOfService)
+		return {
+			text: guests ? `out of service, ${guests} still in` : "out of service",
+			tone: "text-red-700",
+		};
+	if (guests) return { text: guests, tone: "text-gray-700" };
+	if (room.reservedFor.length > 0)
+		return {
+			text: `held for ${room.reservedFor.join(", ")}`,
+			tone: "text-amber-700",
+		};
+	return { text: "free", tone: "text-green-700" };
+}
+
+export function Rooms({ rooms }: { rooms: RoomState[] | undefined }) {
+	return (
+		<section aria-label="Rooms">
+			<h2 className="text-xs font-semibold uppercase tracking-wide text-gray-600">
+				Rooms
+			</h2>
+			{rooms === undefined ? (
+				<p className="mt-1 text-gray-500">Loading…</p>
+			) : (
+				<ul className="mt-1 space-y-0.5">
+					{rooms.map((room) => {
+						const { text, tone } = roomLine(room);
+						return (
+							<li key={room.id} className="wrap-anywhere">
+								<span className="font-medium">{room.name}</span>{" "}
+								<span className={tone}>{text}</span>
+							</li>
+						);
+					})}
+				</ul>
+			)}
+		</section>
 	);
 }
 
