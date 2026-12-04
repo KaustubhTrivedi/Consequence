@@ -285,3 +285,7 @@ class Scenario:
     # a Character says it or the light view shows it. None, or a blank answer or a failure: the engine renders the
     # type and params mechanically.
     describe_action: Callable[[WorldReader, str, dict[str, Any], str, str | None], str | None] | None = None
+    # How an entity is said aloud, from the world and the entity's uid ("the Lee family", "Room 203"). Spoken and shown
+    # text never carries a raw uid: the engine swaps each uid in it for this. None, or a blank answer or a failure:
+    # the entity's `name` property, and an entity without one keeps its uid.
+    spoken_name: Callable[[WorldReader, str], str | None] | None = None
