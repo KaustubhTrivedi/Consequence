@@ -592,8 +592,7 @@ def create_app(
         offer_terms = commitments.terms(sim, timeline_id, offer)
         try:
             judgement = commitments.judge(
-                metered_judge(request), offer, offer_terms, draft.line, pending is not None and pending.offer == offer,
-                draft.character,
+                metered_judge(request), offer, offer_terms, draft.line, pending is not None and pending.offer == offer
             )
         except (ProviderUnavailable, RateLimited):
             judgement = None
