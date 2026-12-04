@@ -437,3 +437,64 @@ export function keyFacts(world: WorldView): KeyFacts {
 		guestsStranded: stranded.size,
 	};
 }
+
+/** What the trainee needs to know about a room before offering it to someone. */
+export interface RoomState {
+	id: string;
+	name: string;
+	/** Out of service (the flooded rooms), whoever is still in them. */
+	outOfService: boolean;
+	/** Names of the guests staying there now. */
+	guests: string[];
+	/** Names of the guests a still-booked reservation holds it for. */
+	reservedFor: string[];
+}
+
+/**
+ * Every room and where it stands, read off the world view, in room-number order. A room can be offered
+ * only when it is in service, empty and not held by another guest's reservation, so those are the states
+ * shown. A room can be out of service and occupied at once: the guests stranded in the flooded rooms.
+ */
+export function roomStates(world: WorldView): RoomState[] {
+	const names = new Map(
+		world.entities.map((e) => [
+			e.id,
+			typeof e.props.name === "string" ? e.props.name : e.id,
+		]),
+	);
+	const nameOf = (id: string) => names.get(id) ?? id;
+	const booked = new Set(
+		world.entities
+			.filter((e) => e.label === "Reservation" && e.props.status === "booked")
+			.map((e) => e.id),
+	);
+	const guestsIn = new Map<string, string[]>();
+	const reservedFor = new Map<string, string[]>();
+	const push = (map: Map<string, string[]>, key: string, value: string) =>
+		map.set(key, [...(map.get(key) ?? []), value]);
+	for (const r of world.relationships) {
+		if (r.type === "STAYS_IN") push(guestsIn, r.target, nameOf(r.source));
+	}
+	const holders = new Map<string, string[]>();
+	for (const r of world.relationships) {
+		if (r.type === "HOLDS") push(holders, r.target, nameOf(r.source));
+	}
+	for (const r of world.relationships) {
+		if (r.type === "RESERVED" && booked.has(r.source)) {
+			for (const holder of holders.get(r.source) ?? [])
+				push(reservedFor, r.target, holder);
+		}
+	}
+	return world.entities
+		.filter((e) => e.label === "Room")
+		.map((e) => ({
+			id: e.id,
+			name: nameOf(e.id),
+			number: typeof e.props.number === "number" ? e.props.number : 0,
+			outOfService: e.props.in_service === false,
+			guests: guestsIn.get(e.id) ?? [],
+			reservedFor: reservedFor.get(e.id) ?? [],
+		}))
+		.sort((a, b) => a.number - b.number)
+		.map(({ number: _number, ...room }) => room);
+}
