@@ -556,9 +556,13 @@ def create_app(
     def say_implicit(request: Request, sim: Engine, service: CharacterService, conversation_id: str, text: str) -> SayResult:
         """Implicit mode (ADR-0005): the exchange is saved only once the commitment judge's verdict is in.
 
-        - No Proposal in the reply: saved and answered as in confirm mode. That includes a Proposal the engine would
-          refuse (`Engine.dry_run`): the Character service drops it and the Character explains, so it is never judged,
-          read back or recorded.
+        - No Proposal in the reply and no read-back pending: saved and answered as in confirm mode. That includes a
+          Proposal the engine would refuse (`Engine.dry_run`): the Character service drops it and the Character
+          explains, so it is never judged, read back or recorded.
+        - A read-back pending and the line is the direct reply to it: the line is judged against the read-back's own
+          offer even if the reply has no Proposal (the Character need not re-send the tool call for a spoken yes to
+          commit; aa8.20). A reply that does carry a Proposal is judged as offered: other terms are a changed offer and
+          the old read-back does not commit.
         - Not committed, or unjudged (the judge failed, is over a usage limit, or answered malformed): the
           Character's own reply stands, saved as said, and its card is offered. It is the one follow-up.
         - Unsure: the Character's reply is never said. The server's read-back of exactly the offer is saved in its
@@ -585,10 +589,19 @@ def create_app(
             sim, snapshot, text, implicit=True, note=commitments.READ_BACK_NOTE if pending is not None else None
         )
         timeline_id, proposal = snapshot.timeline_id, draft.proposal
-        if proposal is None:
+        if proposal is None and pending is None:
             return finish(sim, conversation_id, timeline_id, save_exchange(sim, draft))
-        offer = Offer(proposal.type, proposal.params, proposal.actor)
-        what = {"type": offer.type, "params": offer.params, "actor": offer.actor, "paraphrase": proposal.paraphrase}
+        # The line answers a pending read-back, so it is judged against that read-back's own offer, whether or not the
+        # Character re-sent the tool call. A reply carrying a Proposal is judged as offered: with other terms it is a
+        # changed offer, and the old read-back does not commit (`pending.offer == offer` below).
+        if proposal is not None:
+            offer, paraphrase = Offer(proposal.type, proposal.params, proposal.actor), proposal.paraphrase
+        else:
+            offer = pending.offer
+            paraphrase = wording.say_names(
+                sim.spoken_names(timeline_id), sim.describe_action(timeline_id, offer.type, offer.params, offer.actor)
+            )
+        what = {"type": offer.type, "params": offer.params, "actor": offer.actor, "paraphrase": paraphrase}
         offer_terms = commitments.terms(sim, timeline_id, offer)
         try:
             judgement = commitments.judge(
@@ -627,9 +640,13 @@ def create_app(
                 conversation_id, [participant, TranscriptLine(draft.character, question)], draft.after,
                 publish_and_attach,
             )
+            # The read-back's card is the offer it read back, in the Character's paraphrase or, if the Character sent
+            # no Proposal, the offer's plain words.
+            read_back_card = ConversationProposal(
+                type=offer.type, params=offer.params, actor=offer.actor, paraphrase=paraphrase, offer_id=ids[0]
+            ) if ids else None
             return SayResult(
-                reply=question, proposal=card(proposal, ids[0] if ids else None), ended=False, close_reason=None,
-                commitment=verdict,
+                reply=question, proposal=read_back_card, ended=False, close_reason=None, commitment=verdict,
             )
 
         # A commitment to exactly the offer just read back redeems the read-back's own offer: one read-back is used

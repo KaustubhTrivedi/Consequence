@@ -399,6 +399,138 @@ def test_a_yes_to_a_read_back_of_different_terms_is_not_an_answer_to_it(tmp_path
     assert commitments.NO_READ_BACK in user_text
 
 
+# A pending read-back is judged against the very next line even when the Character's reply carries no tool call
+# (aa8.20, owner decision 2026-12-05): "Yes, that's right." then "Great, I'll call them." must still commit.
+
+NO_TOOL = "Great, I'll call them."
+
+
+def test_a_yes_to_a_pending_read_back_commits_even_when_the_reply_has_no_tool_call(tmp_path):
+    provider = Judged([], [verdict("committed", "An affirmative reply to the read-back.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+        read_back_meal(client, conversation, provider)
+        provider.replies.append(ChatReply(NO_TOOL))
+
+        result = say(client, conversation, "Yes, that's right.")
+
+        commitment = result["commitment"]
+        assert commitment["verdict"] == "committed"
+        assert (commitment["type"], commitment["params"], commitment["actor"]) == ("compensate_guest", MEAL, PARTICIPANT)
+        assert commitment["result"]["status"] == "accepted"
+        assert commitment["sentence"] == f"Agreed: you'll {MEAL_SAID}."
+        # The Character's own words are never said: the outcome, in its voice, is.
+        assert result["reply"] == DONE_MEAL
+        assert result["proposal"] is None
+        assert actions_in_graph(client) == 1
+        assert agreed_in(client, conversation) == [(commitment["result"]["action_id"], "accepted", PARTICIPANT)]
+        assert transcript(client, conversation)[-2:] == [(PARTICIPANT, "Yes, that's right."), (LEAD, DONE_MEAL)]
+        assert NO_TOOL not in [text for _, text in transcript(client, conversation)]
+        assert client.app.state.offers.attached(conversation) is None
+    # The judge saw the pending read-back's own offer, told it was read back.
+    _, user_text, _ = provider.judged[-1]
+    assert commitments.READ_BACK in user_text and "amount: 200" in user_text
+
+
+@pytest.mark.parametrize("answer", ["unsure", "not_committed"])
+def test_a_pending_read_back_is_not_committed_unless_the_judge_commits(tmp_path, answer):
+    provider = Judged([], [verdict(answer, "Not clearly a yes.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+        read_back_meal(client, conversation, provider)
+        provider.replies.append(ChatReply(NO_TOOL))
+
+        result = say(client, conversation, "Yes, that's right.")
+
+        assert result["commitment"]["verdict"] == answer
+        assert result["commitment"]["result"] is None
+        assert actions_in_graph(client) == 0
+        if answer == "unsure":
+            # The offer is read back again, still pending.
+            assert result["reply"] == CLARIFY_MEAL
+            assert client.app.state.offers.attached(conversation) is not None
+        else:
+            assert result["reply"] == NO_TOOL
+            assert transcript(client, conversation)[-2:] == [(PARTICIPANT, "Yes, that's right."), (LEAD, NO_TOOL)]
+
+
+def test_a_second_yes_after_the_read_back_was_redeemed_commits_nothing_more(tmp_path):
+    provider = Judged([], [verdict("committed", "Yes.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+        read_back_meal(client, conversation, provider)
+        provider.replies.extend([ChatReply(NO_TOOL), ChatReply("Anything else?")])
+        say(client, conversation, "Yes, that's right.")
+
+        again = say(client, conversation, "Yes, that's right.")
+
+        # Nothing is pending any more: no second judgement (the script has none left) and no second Action.
+        assert "commitment" not in again
+        assert again["reply"] == "Anything else?"
+        assert actions_in_graph(client) == 1
+    assert len(provider.judged) == 2  # the read-back's own, then the first yes: never the second
+
+
+def test_a_line_that_does_not_answer_the_read_back_is_not_judged_against_it(tmp_path):
+    provider = Judged([], [verdict("committed", "Would commit.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+        read_back_meal(client, conversation, provider)
+        client.app.state.engine.append_exchange(conversation, [TranscriptLine("system", "Something happened.")])
+        provider.replies.append(ChatReply(NO_TOOL))
+
+        result = say(client, conversation, "Yes, that's right.")
+
+        assert "commitment" not in result
+        assert result["reply"] == NO_TOOL
+        assert actions_in_graph(client) == 0
+    assert len(provider.judged) == 1  # only the read-back's own judgement
+    _, messages, _ = provider.chats[-1]
+    assert commitments.READ_BACK_NOTE not in messages[-1].text
+
+
+def test_a_character_offering_different_terms_means_the_old_read_back_does_not_commit(tmp_path):
+    provider = Judged([meal(200)], [verdict("committed", "Judged on what it is shown.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        _, conversation = call(client)
+        read_back_meal(client, conversation, provider, amount=500)
+
+        result = say(client, conversation, "Yes, that's right.")
+
+        # The newer offer ($200) is what is judged, with no read-back behind it; the $500 read-back never commits.
+        assert result["commitment"]["params"]["amount"] == 200
+        assert [r for r in agreed_in(client, conversation) if r[1] == "accepted"] == agreed_in(client, conversation)
+        amounts = client.app.state.engine._store.run(
+            lambda tx: [r["a"] for r in tx.execute("MATCH (x:Action) RETURN x.params_json AS a")]
+        )
+        assert all("500" not in a for a in amounts)
+    _, user_text, _ = provider.judged[-1]
+    assert commitments.NO_READ_BACK in user_text and "amount: 200" in user_text
+
+
+def test_a_pending_read_back_used_by_its_card_meanwhile_is_not_redeemed_again_by_a_yes(tmp_path):
+    provider = Judged([], [verdict("committed", "Yes to the read-back.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+        provider.replies.append(ChatReply(NO_TOOL))
+        confirmed = {}
+
+        def confirm_meanwhile():
+            worker = threading.Thread(target=lambda: confirmed.update(response=confirm_card(client, timeline, card)))
+            worker.start()
+            worker.join(10)
+
+        provider.during_judge = confirm_meanwhile
+        result = say(client, conversation, "Yes.")
+
+        assert confirmed["response"].json()["status"] == "accepted"
+        assert actions_in_graph(client) == 1
+        assert result["commitment"]["result"] is None
+        assert result["reply"] == NO_TOOL and result["proposal"] is None
+
+
+
 def test_a_hung_up_call_drops_the_read_back_so_a_new_one_is_not_answered_by_it(tmp_path):
     provider = Judged([meal()], [by_read_back])
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
