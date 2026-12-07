@@ -175,6 +175,9 @@ class ScriptedResult(SayResult):
     participant: str
     # Exchanges of the script still to play.
     remaining: int
+    # True when the reply states an agreement (it needs an accepted Action) but no card was offered for it: the call
+    # closed or moved on before the offer was published. The reply must not be played or shown as agreed.
+    agreement_not_offered: bool = False
 
 
 class Capabilities(BaseModel):
@@ -782,16 +785,18 @@ def create_app(
         # As for `say`: an offer that lands after a later exchange's, or after the call closed, was never made.
         ids = publish(sim, conversation_id, call.timeline_id, [offer] if offer else [], step.generation)
         offer_id = ids[0] if ids else None
+        proposal = ConversationProposal(
+            type=offer.type, params=offer.params, actor=offer.actor, paraphrase=step.proposal.paraphrase,
+            offer_id=offer_id,
+        ) if offer and offer_id and step.proposal else None
         return ScriptedResult(
             participant=step.participant,
             reply=step.reply,
-            proposal=ConversationProposal(
-                type=offer.type, params=offer.params, actor=offer.actor, paraphrase=step.proposal.paraphrase,
-                offer_id=offer_id,
-            ) if offer and offer_id and step.proposal else None,
+            proposal=proposal,
             ended=False,
             close_reason=None,
             remaining=step.remaining,
+            agreement_not_offered=step.proposal is not None and proposal is None,
         )
 
     @app.post("/conversations/{conversation_id}/close")

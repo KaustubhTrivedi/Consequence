@@ -96,6 +96,7 @@ def test_next_plays_the_scripted_exchanges_into_the_transcript_and_offers_the_ag
         first = client.post(f"/conversations/{conversation}/scripted/next")
         assert first.status_code == 200, first.text
         assert first.json()["proposal"] is None
+        assert first.json()["agreement_not_offered"] is False
         assert first.json()["remaining"] == 1
         second = client.post(f"/conversations/{conversation}/scripted/next").json()
 
@@ -107,6 +108,7 @@ def test_next_plays_the_scripted_exchanges_into_the_transcript_and_offers_the_ag
             "offer_id": second["proposal"]["offer_id"],
         }
         assert second["remaining"] == 0
+        assert second["agreement_not_offered"] is False
         assert (second["ended"], second["close_reason"]) == (False, None)
         transcript = client.get(f"/conversations/{conversation}").json()["transcript"]
         assert [(x["speaker"], x["text"]) for x in transcript] == [
