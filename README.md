@@ -101,7 +101,31 @@ Set these variables in the FastAPI environment before starting the API:
 
 - `ANTHROPIC_API_KEY` (or `OPENROUTER_API_KEY`, see above) enables live Character replies and free-text decisions.
 - `ELEVENLABS_API_KEY` enables microphone transcription and spoken replies.
-- `ELEVENLABS_VOICE_GUEST_VIP_LEAD` optionally sets the Wedding party lead's voice. For any Character, uppercase its uid, replace non-alphanumeric characters with underscores, and append it to `ELEVENLABS_VOICE_`. Characters without an override use `ELEVENLABS_VOICE_ID` or the built-in default.
+- `ELEVENLABS_VOICE_<UID>` optionally overrides one Character's voice, and `ELEVENLABS_VOICE_ID` sets the fallback voice (see below).
+
+### Character voices
+
+Each Character speaks in its own ElevenLabs voice, a premade voice from ElevenLabs' default library. The Scenario sets it on the Character (`voice` in `src/consequence/scenarios/hotel.py`), and FastAPI uses it when it synthesizes that Character's lines. Speech is ElevenLabs text-to-speech only, never ElevenLabs Agents.
+
+| Character | uid | Voice | Voice id | Override variable |
+| --- | --- | --- | --- | --- |
+| Maintenance technician | `staff-maintenance` | Brian (deep, steady American man) | `nPczCjzI2devNBz1zQrb` | `ELEVENLABS_VOICE_STAFF_MAINTENANCE` |
+| Lee family (Mrs Lee) | `guest-lee` | Jessica (expressive American woman) | `cgSgspJ2msm6clMCkdW9` | `ELEVENLABS_VOICE_GUEST_LEE` |
+| Housekeeper | `staff-housekeeper` | Lily (warm British woman) | `pFZP5JQG7iQjIQuC4Bku` | `ELEVENLABS_VOICE_STAFF_HOUSEKEEPER` |
+| Wedding party lead | `guest-vip-lead` | Daniel (composed British man) | `onwK4e9ZLuTAKqWW03F9` | `ELEVENLABS_VOICE_GUEST_VIP_LEAD` |
+
+The voice for a line is the first of these that is set:
+
+1. `ELEVENLABS_VOICE_<UID>`: the Character's uid, uppercased, with every character other than A-Z, 0-9 and `_` replaced by an underscore. The API refuses to start if two Characters' uids give the same variable, or if one gives `ELEVENLABS_VOICE_ID`.
+2. The Character's own voice, from the table above.
+3. `ELEVENLABS_VOICE_ID`.
+4. The built-in fallback, George (`JBFqnCBsd6RMkjVDRZzb`), which none of the Characters use.
+
+A saved line from a Character the Scenario no longer has skips step 2. `scripts/speech_spike_check.py` speaks for no Character, so it uses `ELEVENLABS_VOICE_ID` when set and George otherwise.
+
+**Upgrading:** before each Character had its own voice, `ELEVENLABS_VOICE_ID` set the voice of every Character without an override. It no longer changes any of the four Hotel Characters, because each has its own voice. To customise one, set its `ELEVENLABS_VOICE_<UID>` variable from the table. An existing `ELEVENLABS_VOICE_GUEST_VIP_LEAD` still sets the lead's voice.
+
+Both compose files pass every override through, empty by default. Leave them empty to use the voices above. The ids come from ElevenLabs' published premade voices and were not checked against a live account when they were chosen. If one is missing from your account (ElevenLabs answers 404 and the API returns 502), set that Character's override to a voice from your Voice Library.
 
 In an open call, enable the microphone, hold **Hold to talk** while speaking, and release to send. You can type throughout the call. If speech or microphone access is unavailable, the panel uses text. If your browser blocks autoplay, use the reply's Play control.
 

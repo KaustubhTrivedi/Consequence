@@ -66,7 +66,7 @@ class CountingSpeech:
         self.tokens += 1
         return "sutkn_example"
 
-    def synthesize(self, character, text):
+    def synthesize(self, character, text, voice=None):
         self.chars += len(text)
         return b"mp3"
 

@@ -96,7 +96,7 @@ class Speech:
     def mint_token(self):
         return "token"
 
-    def synthesize(self, character, text):
+    def synthesize(self, character, text, voice=None):
         self.spoken.append((character, text))
         return b"audio"
 
