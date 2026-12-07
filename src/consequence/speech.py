@@ -2,7 +2,7 @@
 
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from typing import Protocol
 from urllib.parse import quote
@@ -37,17 +37,36 @@ class SpeechProvider(Protocol):
         ...
 
 
-def voice_override_variable(character: str) -> str:
+FALLBACK_VOICE_VARIABLE = "ELEVENLABS_VOICE_ID"
+
+
+def voice_override_variable(character: str) -> str | None:
     """The environment variable that overrides a Character's voice: ELEVENLABS_VOICE_ plus its uid, uppercased, with
-    every character other than A-Z, 0-9 and _ replaced by an underscore."""
-    return "ELEVENLABS_VOICE_" + re.sub(r"[^A-Z0-9_]", "_", character.upper())
+    every character other than A-Z, 0-9 and _ replaced by an underscore. None for a uid that would name the global
+    fallback, ELEVENLABS_VOICE_ID, which is never one Character's override."""
+    name = "ELEVENLABS_VOICE_" + re.sub(r"[^A-Z0-9_]", "_", character.upper())
+    return None if name == FALLBACK_VOICE_VARIABLE else name
+
+
+def check_voice_overrides(characters: Iterable[str]) -> None:
+    """Raise ValueError unless each Character uid has an override variable of its own: no two uids may normalise to
+    the same name, and none may normalise to ELEVENLABS_VOICE_ID."""
+    seen: dict[str, str] = {}
+    for uid in characters:
+        name = voice_override_variable(uid)
+        if name is None:
+            raise ValueError(f"Character {uid!r} would read {FALLBACK_VOICE_VARIABLE} as its voice override")
+        if name in seen:
+            raise ValueError(f"Characters {seen[name]!r} and {uid!r} would share the voice override {name}")
+        seen[name] = uid
 
 
 def voice_for(character: str | None, voice: str | None = None) -> str:
     """The voice id a line is spoken in, first set wins: the Character's ELEVENLABS_VOICE_<UID> override, the
     Character's own `voice` (from its Scenario), ELEVENLABS_VOICE_ID, then DEFAULT_VOICE_ID."""
-    override = os.environ.get(voice_override_variable(character)) if character is not None else None
-    return override or voice or os.environ.get("ELEVENLABS_VOICE_ID") or DEFAULT_VOICE_ID
+    name = voice_override_variable(character) if character is not None else None
+    override = os.environ.get(name) if name is not None else None
+    return override or voice or os.environ.get(FALLBACK_VOICE_VARIABLE) or DEFAULT_VOICE_ID
 
 
 def elevenlabs_client() -> httpx2.Client:

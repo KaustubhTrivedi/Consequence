@@ -60,7 +60,7 @@ from consequence.offers import REFUSED_BEFORE_RECORDING, NotOffered, Offer, Prop
 from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
 from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, ScriptOutdated, play_next
-from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider
+from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider, check_voice_overrides
 from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
 
 DEFAULT_STORE = "data/working.rl"
@@ -195,6 +195,8 @@ def create_app(
     speech: SpeechProvider | None = None,
     limits: UsageLimits | None = None,
 ) -> FastAPI:
+    # Each Character's ELEVENLABS_VOICE_<UID> must be its own, or one variable would voice two Characters.
+    check_voice_overrides(character.entity for character in HOTEL.characters)
     llm = provider or default_provider()
     # The commitment judge may run a cheaper model (CONSEQUENCE_JUDGE_MODEL); an injected provider serves both.
     judge_llm = judge_provider() if provider is None else llm
@@ -277,7 +279,11 @@ def create_app(
             raise HTTPException(403, "The Character did not say this line in the Conversation.") from None
         if not any(line.speaker == call.character and line.text == body.text for line in call.transcript):
             raise HTTPException(403, "The Character did not say this line in the Conversation.")
-        voice = conversations.character(sim.scenario, call.character).voice
+        try:
+            voice = conversations.character(sim.scenario, call.character).voice
+        except UnknownCharacter:
+            # A saved line from a Character the Scenario no longer has: the overrides and the fallback still voice it.
+            voice = None
         try:
             audio = speech.synthesize(call.character, body.text, voice)
         except DailyCapReached:

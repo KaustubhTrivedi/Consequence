@@ -2,12 +2,13 @@
 
 import json
 import os
+from dataclasses import replace
 
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
-from consequence import speech
+from consequence import api, speech
 from consequence.api import create_app
 from consequence.llm import ChatReply
 from consequence.scenarios.hotel import HOTEL
@@ -16,7 +17,13 @@ API_KEY = "server-only-test-secret"
 LEAD = "guest-vip-lead"
 REPLY = "Floor 3 works for us."
 AUDIO = b"fake mp3 bytes"
-VOICES = {character.entity: character.voice for character in HOTEL.characters}
+# The voices the README documents, written out so a swapped or mistyped id in the Scenario fails the URL tests.
+VOICES = {
+    "staff-maintenance": "nPczCjzI2devNBz1zQrb",
+    "guest-lee": "cgSgspJ2msm6clMCkdW9",
+    "staff-housekeeper": "pFZP5JQG7iQjIQuC4Bku",
+    "guest-vip-lead": "onwK4e9ZLuTAKqWW03F9",
+}
 
 def quiet(client, timeline):
     """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
@@ -160,9 +167,8 @@ def tts_handler(expected_voice):
 
 
 def test_every_character_has_its_own_voice():
+    assert {character.entity: character.voice for character in HOTEL.characters} == VOICES
     voices = list(VOICES.values())
-    assert set(VOICES) == {"staff-maintenance", "guest-lee", "staff-housekeeper", "guest-vip-lead"}
-    assert all(voices)
     assert len(set(voices)) == len(voices)
     # The fallback, used by Characters without a voice and the speech check script, sounds like none of them.
     assert speech.DEFAULT_VOICE_ID not in voices
@@ -218,6 +224,54 @@ def test_voice_resolution_order(monkeypatch, character, voice, env, expected):
         monkeypatch.setenv(name, value)
 
     assert speech.voice_for(character, voice) == expected
+
+
+@pytest.mark.parametrize(
+    ("env", "expected"),
+    [
+        ({}, speech.DEFAULT_VOICE_ID),
+        ({"ELEVENLABS_VOICE_ID": "fallback"}, "fallback"),
+        ({"ELEVENLABS_VOICE_ID": "fallback", "ELEVENLABS_VOICE_GUEST_VIP_LEAD": "lead"}, "lead"),
+    ],
+)
+def test_a_saved_line_still_plays_after_its_character_leaves_the_scenario(elevenlabs, monkeypatch, env, expected):
+    with elevenlabs(tts_handler(VOICES[LEAD])) as client:
+        conversation = open_call(client)
+        say(client, conversation)
+
+    without_lead = tuple(character for character in HOTEL.characters if character.entity != LEAD)
+    monkeypatch.setattr(api, "HOTEL", replace(HOTEL, characters=without_lead))
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    with elevenlabs(tts_handler(expected)) as client:
+        assert synthesize(client, conversation, "Never said.").status_code == 403
+        response = synthesize(client, conversation, REPLY)
+        assert response.status_code == 200
+        assert response.content == AUDIO
+
+
+def test_a_uid_that_normalises_to_id_never_reads_the_global_fallback_as_its_override(monkeypatch):
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "fallback")
+
+    assert speech.voice_override_variable("id") is None
+    assert speech.voice_for("id", "own") == "own"
+    assert speech.voice_for("i.d") == "fallback"
+
+
+@pytest.mark.parametrize("uids", [("guest-lee", "guest_lee"), ("Guest Lee", "guest-lee"), ("id",), ("ID", "other")])
+def test_override_variables_must_name_each_character_alone(uids):
+    with pytest.raises(ValueError):
+        speech.check_voice_overrides(uids)
+
+
+def test_the_hotel_cast_has_one_override_variable_each():
+    speech.check_voice_overrides(VOICES)
+    assert [speech.voice_override_variable(uid) for uid in VOICES] == [
+        "ELEVENLABS_VOICE_STAFF_MAINTENANCE",
+        "ELEVENLABS_VOICE_GUEST_LEE",
+        "ELEVENLABS_VOICE_STAFF_HOUSEKEEPER",
+        "ELEVENLABS_VOICE_GUEST_VIP_LEAD",
+    ]
 
 
 def test_an_unknown_character_falls_back_to_the_default_voice(monkeypatch):
