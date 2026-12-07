@@ -4,6 +4,7 @@ Handlers are sync on purpose: GraphStore blocks, so FastAPI runs them in its
 thread pool instead of on the event loop.
 """
 
+import logging
 import os
 from dataclasses import replace
 from collections.abc import AsyncIterator, Iterator
@@ -62,6 +63,8 @@ from consequence.scenarios.hotel import HOTEL
 from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, ScriptOutdated, play_next
 from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider, check_voice_overrides
 from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
+
+log = logging.getLogger(__name__)
 
 DEFAULT_STORE = "data/working.rl"
 DEFAULT_FRONTEND_ORIGIN = "http://localhost:3000"
@@ -303,7 +306,10 @@ def create_app(
 
         def audio() -> Iterator[bytes]:
             yield first
-            yield from chunks
+            try:
+                yield from chunks
+            except SpeechError:
+                log.warning("Character reply audio stream ended after a provider failure.")
 
         return StreamingResponse(
             audio(), media_type="audio/mpeg", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}

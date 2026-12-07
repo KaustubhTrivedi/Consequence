@@ -35,14 +35,12 @@ function closeMicrophone(capture: Capture) {
 type Playback = {
 	element?: HTMLAudioElement;
 	url?: string;
-	unlisten?: () => void;
 	active?: AbortSignal;
+	replayPending?: boolean;
 	mounted?: boolean;
 };
 
 function clearPlayback(player: Playback) {
-	player.unlisten?.();
-	player.unlisten = undefined;
 	player.element?.pause();
 	player.element?.removeAttribute("src");
 	player.element?.load();
@@ -126,7 +124,6 @@ export function useConversationVoice(
 	async function enableMicrophone() {
 		const mic = capture.current;
 		if (!available || mic.setup || mic.mic) return;
-		queue.interrupt();
 		const setup = new AbortController();
 		mic.setup = setup;
 		setNote("");
@@ -168,8 +165,8 @@ export function useConversationVoice(
 	}
 
 	function disableMicrophone() {
+		window.clearTimeout(holdTimer.current);
 		closeMicrophone(capture.current);
-		queue.interrupt();
 		setPartial("");
 		setNote("");
 		setPhase("off");
@@ -262,7 +259,6 @@ export function useConversationVoice(
 				setAudioNote("");
 			};
 			turn.addEventListener("abort", cancel, { once: true });
-			player.unlisten = () => turn.removeEventListener("abort", cancel);
 			const loading = new AbortController();
 			const signal = AbortSignal.any([
 				turn,
@@ -304,6 +300,7 @@ export function useConversationVoice(
 					);
 				}
 			} finally {
+				turn.removeEventListener("abort", cancel);
 				loading.abort();
 				playing.abort();
 				if (player.active === turn) {
@@ -355,20 +352,29 @@ export function useConversationVoice(
 	function replay() {
 		const player = playback.current;
 		const element = player.element;
-		if (!element || player.active) return;
+		if (!element || player.active || player.replayPending) return;
 		const turn = queue.signal;
-		player.active = turn;
+		player.replayPending = true;
 		void queue
 			.enqueue(async () => {
 				if (player.element !== element) return;
+				player.active = turn;
 				setAudioNote("");
-				await play(element, turn);
-			}, turn)
-			.finally(() => {
-				if (player.active === turn) {
+				const cancel = () => {
+					element.pause();
+					setAudioState("idle");
+				};
+				turn.addEventListener("abort", cancel, { once: true });
+				try {
+					await play(element, turn);
+				} finally {
+					turn.removeEventListener("abort", cancel);
 					player.active = undefined;
 					if (!player.mounted) clearPlayback(player);
 				}
+			}, turn)
+			.finally(() => {
+				player.replayPending = false;
 			});
 	}
 

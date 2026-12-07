@@ -14,11 +14,23 @@ test("the next character waits for the previous character's goodbye", async () =
 		played.push("greeting");
 	});
 
-	await Promise.resolve();
 	assert.deepEqual(played, ["goodbye"]);
 	goodbye.resolve();
 	await Promise.all([first, second]);
 	assert.deepEqual(played, ["goodbye", "greeting"]);
+});
+
+test("idle replay starts in the caller's click handler", async () => {
+	const queue = new ReplyQueue();
+	await queue.enqueue(async () => {});
+
+	let started = false;
+	const replay = queue.enqueue(async () => {
+		started = true;
+	});
+
+	assert.equal(started, true);
+	await replay;
 });
 
 test("barge-in cancels active, queued, and late replies from before the interrupt", async () => {
