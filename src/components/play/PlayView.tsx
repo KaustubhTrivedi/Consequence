@@ -17,6 +17,7 @@ import {
 	roomStates,
 } from "#/showcase/hotel";
 import { CallStage } from "./CallStage";
+import { DecisionImpact } from "./DecisionImpact";
 import { decisionsStoreKey } from "./decisionSentences";
 import {
 	Clock,
@@ -112,6 +113,9 @@ function TimelinePlay({
 		[history.data, sentences, world.data],
 	);
 
+	// The decision that committed last in this tab: "What changed" shows its impact until the next one.
+	const [lastDecision, setLastDecision] = useState<string | null>(null);
+
 	const { cards, close, dismiss } = useCallCards(
 		calls.isSuccess ? calls.data.current : undefined,
 	);
@@ -174,6 +178,7 @@ function TimelinePlay({
 						onChanged={refresh}
 						onDecision={(actionId, sentence) => {
 							setSentences((prev) => ({ ...prev, [actionId]: sentence }));
+							setLastDecision(actionId);
 							onDecision?.(actionId, sentence);
 						}}
 						onClosed={close}
@@ -187,13 +192,18 @@ function TimelinePlay({
 					)}
 				</div>
 				<aside className="flex min-w-0 flex-col gap-5">
+					<DecisionImpact
+						actionId={lastDecision}
+						turns={history.data?.turns}
+						world={world.data}
+						unavailable={history.isError || world.isError}
+					/>
 					<Waiting waiting={calls.data?.waiting ?? []} />
 					<Reachable
 						reachable={calls.data?.reachable ?? []}
 						calling={call.isPending ? (call.variables ?? null) : null}
 						onCall={(uid) => call.mutate(uid)}
 					/>
-					<Rooms rooms={world.data ? roomStates(world.data) : undefined} />
 					<Rooms rooms={world.data ? roomStates(world.data) : undefined} />
 					<Decisions sentences={decisions} />
 				</aside>
