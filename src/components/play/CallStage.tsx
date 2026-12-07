@@ -18,6 +18,7 @@ import {
 	declineConversation,
 	fetchCapabilities,
 	MAX_LINE_CHARS,
+	notAgreed,
 	openConversation,
 	PARTICIPANT,
 	playScriptedNext,
@@ -448,7 +449,9 @@ function CallCard({
 							speaker={line.speaker === PARTICIPANT ? "You" : name}
 							text={line.text}
 							mine={line.speaker === PARTICIPANT}
-							notCarriedOut={i === notCarriedOut}
+							notCarriedOut={
+								i === notCarriedOut || notAgreed(line, next.isPending)
+							}
 						/>
 					),
 				)}

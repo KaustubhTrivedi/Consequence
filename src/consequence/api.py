@@ -743,7 +743,7 @@ def create_app(
         """
         sim = engine(request)
         try:
-            step = play_next(sim, conversation_id)
+            step = play_next(sim, conversation_id, track_agreement=True)
             call = sim.conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err

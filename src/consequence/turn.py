@@ -84,6 +84,10 @@ def run_turn(
         actor, actors.character_entity(scenario, actor),
     )
     conversations.link_agreed(tx, recorder.action_id, conversation_id)
+    if conversation_id is not None and spoken is None:
+        # A confirmed card's scripted offering line now reads as agreed, as of this Turn. (An implicit commitment saves
+        # its own exchange, and its `agreed_at` doesn't point at an offering line.)
+        conversations.settle_offer(tx, conversation_id, agreed_at, None, recorder.number)
 
     queue: deque[tuple[EventSpec, str]] = deque()
 

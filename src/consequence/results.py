@@ -1,7 +1,9 @@
 """The engine's public results and errors: frozen views of world state and history, and what can go wrong."""
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
 
 
 class UnknownTimeline(LookupError):
@@ -369,10 +371,17 @@ class Explanation:
 @dataclass(frozen=True)
 class TranscriptLine:
     """One line of a Conversation. `speaker` is "participant", the Character's entity uid, or "system" for a
-    note from the engine, such as why an agreed Action was refused."""
+    note from the engine, such as why an agreed Action was refused.
+
+    `agreement` is set only on a scripted Character line that offered an agreement (aa8.18): "offered" until the
+    offer is confirmed, then "agreed" or "not_agreed" as the engine decided, saved in the same write that records
+    the Action. `refusal` is the refusal's reasons when not agreed. Both are left out of the JSON when unset.
+    """
 
     speaker: str
     text: str
+    agreement: Annotated[Literal["offered", "agreed", "not_agreed"] | None, Field(exclude_if=lambda v: v is None)] = None
+    refusal: Annotated[str | None, Field(exclude_if=lambda v: v is None)] = None
 
 
 @dataclass(frozen=True)

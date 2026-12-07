@@ -437,6 +437,24 @@ export const SYSTEM = "system";
 export interface TranscriptLine {
 	speaker: string;
 	text: string;
+	/**
+	 * Set only on a scripted Character line that offered an agreement: "offered" until its card is confirmed,
+	 * then the engine's outcome, saved with the line so it survives the next exchange and a reload.
+	 */
+	agreement?: "offered" | "agreed" | "not_agreed";
+	/** The refusal's reasons, when the agreement was not agreed. */
+	refusal?: string;
+}
+
+/**
+ * Whether a saved line offered an agreement that wasn't carried out: refused, or offered but never confirmed
+ * (`pending`: the offer may still be being confirmed, so it isn't counted yet).
+ */
+export function notAgreed(line: TranscriptLine, pending: boolean): boolean {
+	return (
+		line.agreement === "not_agreed" ||
+		(line.agreement === "offered" && !pending)
+	);
 }
 
 /** A Conversation between the Participant and one Character. Talking takes no Turn and changes nothing. */

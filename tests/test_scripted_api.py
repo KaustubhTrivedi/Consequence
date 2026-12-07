@@ -266,3 +266,91 @@ def test_next_still_plays_after_a_scripted_line_is_followed_by_an_engine_note(tm
         )
 
         assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 200
+
+
+def _lines(client, conversation):
+    return client.get(f"/conversations/{conversation}").json()["transcript"]
+
+
+def test_a_refused_scripted_agreement_is_saved_as_not_agreed_and_stays_so_on_the_next_step(tmp_path):
+    """aa8.18: the affirmative scripted line is never shown as accepted once the engine refuses its agreement. The
+    outcome is saved on that line in the Transcript, so it survives the next exchange (and a reload)."""
+    with make_client(tmp_path) as client:
+        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        call = client.get(f"/timelines/{timeline}/conversation").json()
+        assert call["character"] == "staff-maintenance"
+        client.post(f"/conversations/{call['id']}/answer")
+        client.post(f"/conversations/{call['id']}/scripted/next")
+        proposal = client.post(f"/conversations/{call['id']}/scripted/next").json()["proposal"]
+        assert proposal["type"] == "call_contractor"
+        # Offered, not yet confirmed: the line says so and nothing more.
+        assert _lines(client, call["id"])[3]["agreement"] == "offered"
+        # The contractor is called another way before the card is confirmed, so the agreement is refused.
+        direct = client.post(
+            f"/timelines/{timeline}/actions", json={"type": "call_contractor", "params": {"urgency": "emergency"}}
+        )
+        assert direct.json()["status"] == "accepted"
+
+        refused = confirm(client, timeline, call["id"], proposal)
+
+        assert refused.json()["status"] == "rejected"
+        line = _lines(client, call["id"])[3]
+        assert (line["speaker"], line["agreement"]) == ("staff-maintenance", "not_agreed")
+        assert line["refusal"] == "; ".join(refused.json()["reasons"])
+        # The script goes on, and the refused line still reads as not agreed.
+        assert client.post(f"/conversations/{call['id']}/scripted/next").status_code == 200
+        transcript = _lines(client, call["id"])
+        assert transcript[3]["agreement"] == "not_agreed"
+        assert all(x.get("agreement") != "agreed" for x in transcript)
+
+
+def test_a_refused_scripted_agreement_still_reads_as_not_agreed_after_a_reload(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline, conversation = answered(client)
+        client.post(f"/conversations/{conversation}/scripted/next")
+        proposal = client.post(f"/conversations/{conversation}/scripted/next").json()["proposal"]
+        client.post(
+            f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-ana", "room": "room-501"}}
+        )
+        assert confirm(client, timeline, conversation, proposal).json()["status"] == "rejected"
+        # The script is played in full; asking for more changes nothing.
+        assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 409
+
+    with make_client(tmp_path) as reloaded:
+        line = _lines(reloaded, conversation)[3]
+        assert (line["speaker"], line["agreement"]) == (LEAD, "not_agreed")
+        assert "occupied" in line["refusal"]
+
+
+def test_a_confirmed_scripted_agreement_is_saved_as_agreed_on_its_line(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline, conversation = answered(client)
+        client.post(f"/conversations/{conversation}/scripted/next")
+        proposal = client.post(f"/conversations/{conversation}/scripted/next").json()["proposal"]
+
+        assert confirm(client, timeline, conversation, proposal).json()["status"] == "accepted"
+
+        transcript = _lines(client, conversation)
+        assert transcript[3]["agreement"] == "agreed"
+        assert "refusal" not in transcript[3]
+        # Lines that offered nothing carry no agreement at all, so the response shape is unchanged for them.
+        assert all("agreement" not in x for x in transcript[:3])
+
+
+def test_a_branch_forked_before_the_agreement_sees_it_only_as_offered(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline, conversation = answered(client)
+        client.post(f"/conversations/{conversation}/scripted/next")
+        proposal = client.post(f"/conversations/{conversation}/scripted/next").json()["proposal"]
+        # A Turn mid-call, so there is a fork point inside the call and before the agreement.
+        other = client.post(
+            f"/timelines/{timeline}/actions", json={"type": "call_contractor", "params": {"urgency": "standard"}}
+        )
+        assert other.json()["status"] == "accepted"
+        before = client.get(f"/timelines/{timeline}").json()["turn"]
+        assert confirm(client, timeline, conversation, proposal).json()["status"] == "accepted"
+
+        engine = client.app.state.engine
+        branch = client.post(f"/timelines/{timeline}/fork", json={"at_turn": before}).json()["timeline_id"]
+        inherited = [c for c in engine.conversations(branch) if c.id == conversation]
+        assert [x.agreement for x in inherited[0].transcript] == [None, None, None, "offered"]
