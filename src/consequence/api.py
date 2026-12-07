@@ -7,7 +7,7 @@ thread pool instead of on the event loop.
 import os
 from dataclasses import replace
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from os import PathLike
 from typing import Annotated, Any, Literal
 
@@ -57,7 +57,7 @@ from consequence.graph_store import GraphStore
 from consequence.limits import DailyCapReached, LimitSettings, RateLimited, UsageLimits, env_count
 from consequence.llm import LLMProvider, ProviderUnavailable, default_provider, judge_provider
 from consequence.conversations import TIMELINE_ENDED, SpokenOutcome
-from consequence.offers import REFUSED_BEFORE_RECORDING, NotOffered, Offer, ProposalOffers, normalised
+from consequence.offers import NotOffered, Offer, OfferConflict, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
 from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, ScriptOutdated, play_next
@@ -379,13 +379,13 @@ def create_app(
         confirmed card and an implicit commitment alike. Raises NotOffered unless `offer` (the submit as read) is
         offered in the call as `offer_id`, and the engine refuses it if a newer line has joined the call since."""
 
-        def run(agreed_at: int) -> Accepted | Rejected:
-            assert offer is not None  # offers.redeem refuses a missing offer before running this
-            return sim.submit(
-                timeline_id, offer.type, params, input_text, offer.actor, conversation_id, agreed_at, spoken
+        with offers.reserve(conversation_id, timeline_id, offer_id, offer) as reservation:
+            assert offer is not None  # reserve refuses a missing offer
+            result = sim.submit(
+                timeline_id, offer.type, params, input_text, offer.actor, conversation_id,
+                reservation.generation, spoken, on_recorded=reservation.commit,
             )
 
-        result = offers.redeem(conversation_id, offer_id, offer, run)
         if isinstance(result, Accepted) and result.ended:
             # The ending Turn closed the Timeline's call.
             offers.retire_timeline(timeline_id)
@@ -395,8 +395,8 @@ def create_app(
     def submit(timeline_id: str, body: SubmitAction, request: Request) -> Accepted | Rejected:
         """Submit an Action. With `conversation_id`, it must exactly match a Proposal offered in that call
         (type, params after validation, actor) and name its `offer_id`, or it's a 422 and nothing is recorded;
-        each offer is used once, and one made before a newer line was said in the call is out of date (422,
-        nothing recorded).
+        an offer being redeemed or already redeemed returns 409. An offer made before a newer line
+        was said in the call is out of date (422, nothing recorded).
         A Character's Action needs a `conversation_id`."""
         sim = engine(request)
         if body.offer_id is not None and body.conversation_id is None:
@@ -412,6 +412,8 @@ def create_app(
                     )
                 except NotOffered:
                     raise refuse_unoffered(sim, timeline_id, body.conversation_id) from None
+        except OfferConflict as err:
+            raise HTTPException(409, str(err)) from err
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except UnknownConversation as err:
@@ -592,13 +594,27 @@ def create_app(
         """
         # The read-back pending on the call, read in the same writer job as the snapshot the exchange is built on: it
         # counts only if it is still the call's last line.
-        snapshot, attached = sim.conversation_and(conversation_id, lambda: offers.attached(conversation_id))
+        # Check before joining the graph writer queue as well. The offer may be redeemed by snapshot time.
+        observed = offers.attached(conversation_id, refuse_reserved=True)
+        snapshot, attached = sim.conversation_and(
+            conversation_id, lambda: offers.attached(
+                conversation_id, refuse_reserved=True, observed_id=observed.offer_id if observed else None,
+            ),
+        )
         last = snapshot.transcript[-1] if snapshot.transcript else None
         pending = attached if (
             isinstance(attached, commitments.ReadBack) and attached.at == len(snapshot.transcript)
             and last is not None and (last.speaker, last.text) == (snapshot.character, attached.line)
         ) else None
         timeline_id = snapshot.timeline_id
+        read_back = pending
+
+        def hold_read_back():
+            # An exchange based on this read-back may replace it only while it is still available.
+            if read_back is None:
+                return nullcontext()
+            return offers.reserve(conversation_id, timeline_id, read_back.offer_id, read_back.offer)
+
         # A stale read-back never commits: one the engine would now refuse is dropped, not judged or read back again.
         if pending is not None and sim.dry_run(
             timeline_id, pending.offer.type, pending.offer.params, pending.offer.actor, conversation_id
@@ -609,7 +625,8 @@ def create_app(
         )
         proposal = draft.proposal
         if proposal is None and pending is None:
-            return finish(sim, conversation_id, timeline_id, save_exchange(sim, draft))
+            with hold_read_back():
+                return finish(sim, conversation_id, timeline_id, save_exchange(sim, draft))
         if pending is not None:
             # The line answers the pending read-back, so it is judged against that read-back's own offer, whether the
             # Character re-sent the tool call, sent none, or sent other terms: a newer Proposal never displaces it.
@@ -631,7 +648,8 @@ def create_app(
             commitment = unjudged if judgement is None else CommitmentResult(
                 verdict=judgement.verdict, reason=judgement.reason, **what
             )
-            return finish(sim, conversation_id, timeline_id, save_exchange(sim, draft), commitment)
+            with hold_read_back():
+                return finish(sim, conversation_id, timeline_id, save_exchange(sim, draft), commitment)
 
         verdict = CommitmentResult(verdict=judgement.verdict, reason=judgement.reason, **what)
         # The offer in the Scenario's plain words, as the Character says it (speaking of itself as "me").
@@ -646,8 +664,7 @@ def create_app(
             generation = draft.after + 2
 
             def publish_and_attach() -> list[str] | None:
-                # Reading back a pending read-back again replaces its offer only while that is unused: if its card
-                # was confirmed meanwhile, NotOffered, and the read-back is not saved.
+                # Superseding this read-back during the exchange makes the transcript write roll back.
                 replacing = pending.offer_id if pending is not None else None
                 ids = offers.publish(conversation_id, timeline_id, [offer], generation, replacing)
                 if ids:
@@ -656,24 +673,19 @@ def create_app(
                     )
                 return ids
 
-            try:
-                # The offer is read back only if the engine would still take it, checked in the same writer job as
-                # the save: the world may have changed while the judge ran.
-                ids = sim.append_then(
-                    conversation_id, [participant, TranscriptLine(draft.character, question)], draft.after,
-                    publish_and_attach, allowed=(offer.type, offer.params, offer.actor),
-                )
-            except (NotOffered, ExchangeRefused) as err:
-                # Nothing is read back or offered. The Character's own reply stands, offering no card.
-                why = (
-                    "Its read-back was already used: nothing more was recorded." if isinstance(err, NotOffered)
-                    else f"It can no longer be done ({err}): it was not read back."
-                )
-                reply = save_exchange(sim, draft)
-                return finish(
-                    sim, conversation_id, timeline_id, replace(reply, proposal=None),
-                    verdict.model_copy(update={"reason": why}),
-                )
+            with hold_read_back():
+                try:
+                    # Check that the offer still fits the world in the same writer job as the save.
+                    ids = sim.append_then(
+                        conversation_id, [participant, TranscriptLine(draft.character, question)], draft.after,
+                        publish_and_attach, allowed=(offer.type, offer.params, offer.actor),
+                    )
+                except ExchangeRefused as err:
+                    reply = save_exchange(sim, draft)
+                    return finish(
+                        sim, conversation_id, timeline_id, replace(reply, proposal=None),
+                        verdict.model_copy(update={"reason": f"It can no longer be done ({err}): it was not read back."}),
+                    )
             # The read-back's card is the offer it read back, in the Character's paraphrase or, if the Character sent
             # no Proposal, the offer's plain words.
             read_back_card = ConversationProposal(
@@ -685,9 +697,8 @@ def create_app(
 
         # A commitment to the offer just read back redeems the read-back's own offer: one read-back is used once,
         # whether by its confirmed card or by this line (aa8.16). A commitment with no read-back is published first.
-        read_back = pending
-        if read_back is not None:
-            offer_id = read_back.offer_id
+        if pending is not None:
+            offer_id = pending.offer_id
         else:
             ids = publish(sim, conversation_id, timeline_id, [offer], draft.after)
             if not ids:
@@ -697,18 +708,7 @@ def create_app(
             (participant,), draft.character, commitments.done(offer, said),
             lambda reasons: wording.say_names(names, commitments.refused(reasons)),
         )
-        try:
-            result = redeem(sim, timeline_id, conversation_id, offer_id, offer, offer.params, spoken=spoken)
-        except NotOffered:
-            if read_back is None:
-                raise ConversationChanged(
-                    f"conversation {conversation_id} changed while this exchange was in progress"
-                ) from None
-            # The read-back was used meanwhile (its card confirmed): this line records nothing more. The Character's
-            # own reply stands, offering no card, so the same agreement can't be made twice from one read-back.
-            used = verdict.model_copy(update={"reason": "Its read-back was already used: nothing more was recorded."})
-            reply = save_exchange(sim, draft)
-            return finish(sim, conversation_id, timeline_id, replace(reply, proposal=None), used)
+        result = redeem(sim, timeline_id, conversation_id, offer_id, offer, offer.params, spoken=spoken)
         if isinstance(result, Rejected):
             line, reasons = wording.say_names(names, commitments.refused(result.reasons)), result.reasons
         else:
@@ -750,6 +750,10 @@ def create_app(
             timeline_id = sim.conversation(conversation_id).timeline_id
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+        except OfferConflict as err:
+            raise HTTPException(409, str(err)) from err
+        except NotOffered as err:
+            raise HTTPException(409, f"conversation {conversation_id} changed while this exchange was in progress") from err
         except (ConversationClosed, ConversationChanged, UnknownCharacter, TimelineEnded) as err:
             raise HTTPException(409, str(err)) from err
         except ProviderUnavailable as err:

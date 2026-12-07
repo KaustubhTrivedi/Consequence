@@ -246,6 +246,8 @@ class Engine:
         conversation_id: str | None = None,
         agreed_at: int | None = None,
         spoken: conversations.SpokenOutcome | None = None,
+        *,
+        on_recorded: Callable[[], None] | None = None,
     ) -> Accepted | Rejected:
         """Run one Turn: actor check, schema check, preconditions, effect, then Rules breadth-first until
         the Cascade is done.
@@ -284,6 +286,8 @@ class Engine:
         transaction: a Character's opening trigger may ring. Likewise after a call ends by any route
         (decline, hang-up, a Character ending it, the exchange cap): the next ready Character rings, in the
         Scenario's order, with no Turn. An ended Timeline rings nothing.
+
+        `on_recorded` runs after an accepted or rejected Action commits, before follow-up call updates.
         """
         def attempt(tx: Transaction) -> Accepted:
             return turn.run_turn(
@@ -306,6 +310,9 @@ class Engine:
             return rejected
 
         result = self._store.run_or_else(attempt, turn.Refused, record)
+        # A later call update can fail after the Action has already been recorded.
+        if on_recorded is not None:
+            on_recorded()
         if isinstance(result, Accepted):
             self._update_calls(timeline_id)
         return result
