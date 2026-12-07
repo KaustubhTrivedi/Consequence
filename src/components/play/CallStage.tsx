@@ -9,6 +9,7 @@ import {
 	ConversationReplyAudio,
 	ConversationVoiceControls,
 	useConversationVoice,
+	useReplyQueue,
 } from "#/components/ConversationVoice";
 import {
 	ApiError,
@@ -57,6 +58,7 @@ export interface StageProps {
 
 export function CallStage(props: StageProps) {
 	const { ringing, cards, ended } = props;
+	const replyQueue = useReplyQueue(props.timelineId);
 	const ring = ringing?.status === "ringing" ? ringing : null;
 	const onLine = cards.some((card) => card.status === "open");
 	return (
@@ -78,6 +80,7 @@ export function CallStage(props: StageProps) {
 				<CallCard
 					key={card.id}
 					{...props}
+					replyQueue={replyQueue}
 					conversation={card}
 					name={props.nameOf(card.character)}
 				/>
@@ -189,7 +192,12 @@ function CallCard({
 	onClosed,
 	onDismiss,
 	onFocusCall,
-}: StageProps & { conversation: Conversation; name: string }) {
+	replyQueue,
+}: StageProps & {
+	conversation: Conversation;
+	name: string;
+	replyQueue: ReturnType<typeof useReplyQueue>;
+}) {
 	const closed = conversation.status === "closed";
 	const [text, setText] = useState("");
 	// A line that failed to send, kept apart from the draft so a spoken line (or a draft typed since) isn't lost.
@@ -199,7 +207,7 @@ function CallCard({
 	// The transcript line of a scripted agreement the world refused: shown, but not as something that happened.
 	const [notCarriedOut, setNotCarriedOut] = useState<number | null>(null);
 	// The microphone closes with the call; the last reply stays playable.
-	const voice = useConversationVoice(conversation.id, !closed);
+	const voice = useConversationVoice(conversation.id, !closed, replyQueue);
 	const queryClient = useQueryClient();
 	const section = useRef<HTMLElement>(null);
 
@@ -226,8 +234,9 @@ function CallCard({
 		onMutate: () => {
 			setNotice("");
 			setUnsent(null);
+			return voice.replySignal();
 		},
-		onSuccess: async (result, line) => {
+		onSuccess: async (result, line, turn) => {
 			setOutage(false);
 			// Keep a draft typed while the reply was pending.
 			setText((draft) => (draft.trim() === line ? "" : draft));
@@ -240,7 +249,7 @@ function CallCard({
 						{ speaker: conversation.character, text: result.reply },
 					]),
 				);
-			void voice.playReply(result.reply);
+			voice.playReply(result.reply, false, turn);
 			const commitment = result.commitment;
 			if (commitment?.result?.status === "accepted" && commitment.sentence)
 				onDecision(commitment.result.action_id, commitment.sentence);
@@ -305,8 +314,9 @@ function CallCard({
 			setNotice("");
 			setNotCarriedOut(null);
 			setStopped(null);
+			return voice.replySignal();
 		},
-		onSuccess: async ({ step, before, result, failure }) => {
+		onSuccess: async ({ step, before, result, failure }, _variables, turn) => {
 			setRemaining(step.remaining);
 			const accepted = result?.status === "accepted";
 			if (accepted && step.proposal)
@@ -320,7 +330,7 @@ function CallCard({
 							{ speaker: conversation.character, text: step.reply },
 						]),
 					);
-				void voice.playReply(step.reply, true);
+				voice.playReply(step.reply, true, turn);
 			} else {
 				setNotCarriedOut(before + 1);
 				setNotice(
@@ -467,7 +477,10 @@ function CallCard({
 				)}
 				<li ref={end} />
 			</ol>
-			<ConversationReplyAudio voice={voice} />
+			<ConversationReplyAudio
+				voice={voice}
+				thinking={!closed && say.isPending}
+			/>
 			{closed && (
 				<div className="border-t p-4">
 					{conversation.recap ? (

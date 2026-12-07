@@ -6,14 +6,14 @@ thread pool instead of on the event loop.
 
 import os
 from dataclasses import replace
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import ExitStack, asynccontextmanager
 from os import PathLike
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 
 from consequence import commitments, conversations, wording
@@ -53,7 +53,7 @@ from consequence.engine import (
     WorldView,
 )
 from consequence.graph_store import GraphStore
-from consequence.limits import DailyCapReached, LimitSettings, RateLimited, UsageLimits, env_count
+from consequence.limits import DailyCapReached, LimitSettings, MeteredSpeech, RateLimited, UsageLimits, env_count
 from consequence.llm import LLMProvider, ProviderUnavailable, default_provider, judge_provider
 from consequence.conversations import TIMELINE_ENDED, SpokenOutcome
 from consequence.offers import REFUSED_BEFORE_RECORDING, NotOffered, Offer, ProposalOffers, normalised
@@ -243,7 +243,7 @@ def create_app(
     def metered_judge(request: Request) -> LLMProvider:
         return usage.llm(judge_llm, client_key(request))
 
-    def metered_speech(request: Request) -> SpeechProvider:
+    def metered_speech(request: Request) -> MeteredSpeech:
         return usage.speech(speech_provider, client_key(request))
 
     @app.get("/capabilities")
@@ -251,7 +251,7 @@ def create_app(
         """What's usable now: a missing key, or a daily cap used up, turns voice or the Character LLM off."""
         return Capabilities(voice=metered_speech(request).available, character_llm=metered_llm(request).available)
 
-    def require_speech(speech: SpeechProvider) -> None:
+    def require_speech(speech: MeteredSpeech) -> None:
         if not speech.available:
             raise HTTPException(503, SPEECH_UNAVAILABLE)
 
@@ -268,8 +268,15 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return {"token": token}
 
-    @app.post("/speech/synthesize", response_class=Response)
-    def synthesize(body: SynthesisRequest, request: Request) -> Response:
+    def speech_stream() -> Iterator[ExitStack]:
+        # A request-scoped dependency keeps the upstream open through streaming and closes it on disconnect.
+        with ExitStack() as stack:
+            yield stack
+
+    @app.post("/speech/synthesize", response_class=StreamingResponse)
+    def synthesize(
+        body: SynthesisRequest, request: Request, stream: Annotated[ExitStack, Depends(speech_stream)]
+    ) -> StreamingResponse:
         speech = metered_speech(request)
         require_speech(speech)
         sim = engine(request)
@@ -285,12 +292,22 @@ def create_app(
             # A saved line from a Character the Scenario no longer has: the overrides and the fallback still voice it.
             voice = None
         try:
-            audio = speech.synthesize(call.character, body.text, voice)
+            chunks = stream.enter_context(speech.stream_mp3(call.character, body.text, voice))
+            first = next(chunks, b"")
+            if not first:
+                raise SpeechError("ElevenLabs returned no audio.")
         except DailyCapReached:
             raise HTTPException(503, SPEECH_UNAVAILABLE) from None
         except SpeechError as err:
             raise HTTPException(502, str(err)) from None
-        return Response(audio, media_type="audio/mpeg", headers={"Cache-Control": "no-store"})
+
+        def audio() -> Iterator[bytes]:
+            yield first
+            yield from chunks
+
+        return StreamingResponse(
+            audio(), media_type="audio/mpeg", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+        )
 
     @app.post("/runs", status_code=201)
     def start_run(body: StartRun, request: Request) -> RunStarted:

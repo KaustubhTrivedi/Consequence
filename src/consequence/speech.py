@@ -138,12 +138,22 @@ class ElevenLabsSpeechProvider:
                 response.raise_for_status()
                 yield response
 
-    def synthesize(self, character: str, text: str, voice: str | None = None) -> bytes:
+    @contextmanager
+    def stream_mp3(self, character: str, text: str, voice: str | None = None) -> Iterator[Iterator[bytes]]:
         with self.stream_speech(text, output_format="mp3_22050_32", character=character, voice=voice) as response:
             content_type = response.headers.get("content-type", "").split(";", 1)[0].strip()
             if content_type and content_type not in {"audio/mpeg", "application/octet-stream"}:
                 raise SpeechError("ElevenLabs returned an unexpected audio format.")
-            audio = response.read()
+            yield self._audio_chunks(response)
+
+    @staticmethod
+    def _audio_chunks(response: httpx2.Response) -> Iterator[bytes]:
+        with provider_errors("speech synthesis"):
+            yield from response.iter_bytes()
+
+    def synthesize(self, character: str, text: str, voice: str | None = None) -> bytes:
+        with self.stream_mp3(character, text, voice) as chunks:
+            audio = b"".join(chunks)
         if not audio:
             raise SpeechError("ElevenLabs returned no audio.")
         return audio

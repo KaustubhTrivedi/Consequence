@@ -7,6 +7,7 @@ import {
 	ConversationReplyAudio,
 	ConversationVoiceControls,
 	useConversationVoice,
+	useReplyQueue,
 } from "#/components/ConversationVoice";
 import {
 	ApiError,
@@ -134,6 +135,7 @@ export function ConversationPanel({
 	confirming: boolean;
 	describe: DescribeProposal;
 }) {
+	const replyQueue = useReplyQueue(timelineId);
 	const current = useCurrentConversation(timelineId);
 	const characters = useCharacters();
 	// The call that just closed, kept with its recap until dismissed or another call comes in.
@@ -208,6 +210,7 @@ export function ConversationPanel({
 		);
 	return (
 		<OpenCall
+			replyQueue={replyQueue}
 			key={conversation.id}
 			timelineId={timelineId}
 			conversation={conversation}
@@ -306,6 +309,7 @@ function IncomingCall({
 
 function OpenCall({
 	timelineId,
+	replyQueue,
 	conversation,
 	character,
 	onConfirm,
@@ -317,6 +321,7 @@ function OpenCall({
 	onDismiss,
 }: {
 	timelineId: string;
+	replyQueue: ReturnType<typeof useReplyQueue>;
 	conversation: Conversation;
 	character: CharacterSummary | undefined;
 	onConfirm: ConfirmProposal;
@@ -335,7 +340,7 @@ function OpenCall({
 	// The latest unconfirmed agreement. Dismissing it, confirming it or saying something new discards it.
 	const [proposal, setProposal] = useState<ConversationProposal | null>(null);
 	// The microphone closes with the call; the last reply stays playable.
-	const voice = useConversationVoice(conversation.id, !closed);
+	const voice = useConversationVoice(conversation.id, !closed, replyQueue);
 	const queryClient = useQueryClient();
 	const refetch = () =>
 		queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) });
@@ -344,12 +349,15 @@ function OpenCall({
 	const [recheck, setRecheck] = useState(false);
 	const say = useMutation({
 		mutationFn: (line: string) => sayToCharacter(conversation.id, line),
-		onMutate: () => setProposal(null),
-		onSuccess: async (result, line) => {
+		onMutate: () => {
+			setProposal(null);
+			return voice.replySignal();
+		},
+		onSuccess: async (result, line, turn) => {
 			// Keep a draft typed while the reply was pending.
 			setText((draft) => (draft.trim() === line ? "" : draft));
 			setProposal(result.proposal);
-			void voice.playReply(result.reply);
+			voice.playReply(result.reply, false, turn);
 			// The call closed with this exchange: show it closed at once, with the lines just said. The panel
 			// fetches its recap, with a retry if that fails.
 			if (result.ended)
@@ -425,12 +433,13 @@ function OpenCall({
 	} | null>(null);
 	const next = useMutation({
 		mutationFn: () => playScriptedNext(conversation.id),
+		onMutate: voice.replySignal,
 		// The card stays until a played exchange replaces it: a refused Next (script done, call moved on)
 		// must not lose an agreement that was never confirmed.
-		onSuccess: async (result) => {
+		onSuccess: async (result, _variables, turn) => {
 			setProposal(result.proposal);
 			setRemaining({ id: conversation.id, count: result.remaining });
-			void voice.playReply(result.reply);
+			voice.playReply(result.reply, true, turn);
 			await refetch();
 		},
 		// A 409: the call closed or moved on elsewhere. Reload it; the error's own words are shown.
@@ -542,7 +551,10 @@ function OpenCall({
 				)}
 				<li ref={end} />
 			</ol>
-			<ConversationReplyAudio voice={voice} />
+			<ConversationReplyAudio
+				voice={voice}
+				thinking={!closed && say.isPending}
+			/>
 			{closed && !conversation.recap && recapFailed && (
 				<section
 					aria-label="Call recap"
