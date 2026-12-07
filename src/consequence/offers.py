@@ -111,18 +111,23 @@ class ProposalOffers:
         self._ended: set[str] = set()
 
     def publish(
-        self, conversation_id: str, timeline_id: str, offers: list[Offer], generation: int
+        self, conversation_id: str, timeline_id: str, offers: list[Offer], generation: int,
+        replacing: str | None = None,
     ) -> list[str] | None:
         """An exchange was saved: the Conversation's earlier offers go, and `offers` (perhaps none) stand instead.
 
         `generation` is the Transcript length the exchange's own append left. Returns each offer's new id, in
         order. Returns None, changing nothing, if a publication from a later exchange has already been made or
         the call or its Timeline has been retired: then `offers` were never offered.
+        With `replacing` (an offer id), the publication is made only while that offer is still offered, checked
+        under the same lock, so an offer confirmed meanwhile can't be offered again: otherwise NotOffered.
         """
         with self._lock:
             if conversation_id in self._retired or timeline_id in self._ended:
                 return None
             current = self._published.get(conversation_id)
+            if replacing is not None and (current is None or replacing not in current.offers):
+                raise NotOffered(conversation_id)
             if current is not None and generation < current.generation:
                 return None
             ids = [uuid.uuid4().hex for _ in offers]

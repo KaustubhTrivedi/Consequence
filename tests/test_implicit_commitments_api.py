@@ -559,6 +559,61 @@ def test_a_stale_read_back_is_dropped_not_judged_or_read_back_again(tmp_path):
     assert commitments.READ_BACK_NOTE not in messages[-1].text
 
 
+def test_a_read_back_whose_card_is_confirmed_while_the_judge_is_unsure_is_not_read_back_again(tmp_path):
+    provider = Judged([], [verdict("unsure", "Not clearly a yes.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+        provider.replies.extend([ChatReply(NO_TOOL), ChatReply("Anything else?")])
+        confirmed = {}
+
+        def confirm_meanwhile():
+            worker = threading.Thread(target=lambda: confirmed.update(response=confirm_card(client, timeline, card)))
+            worker.start()
+            worker.join(10)
+
+        provider.during_judge = confirm_meanwhile
+        result = say(client, conversation, "Hmm, maybe?")
+
+        assert confirmed["response"].json()["status"] == "accepted"
+        # The used read-back is not read back again under a fresh id: no card, nothing attached, nothing offered.
+        assert result["commitment"]["verdict"] == "unsure" and result["commitment"]["result"] is None
+        assert result["reply"] == NO_TOOL and result["proposal"] is None
+        assert client.app.state.offers.attached(conversation) is None
+        assert client.app.state.offers.offer_ids(conversation) == []
+        assert transcript(client, conversation)[-2:] == [(PARTICIPANT, "Hmm, maybe?"), (LEAD, NO_TOOL)]
+        # So a later yes has nothing to redeem: the meal is recorded once.
+        again = say(client, conversation, "Yes, that's right.")
+        assert "commitment" not in again
+        assert actions_in_graph(client) == 1
+
+
+def test_an_offer_gone_stale_while_the_judge_is_unsure_is_not_read_back(tmp_path):
+    provider = Judged([room("room-303")], [verdict("unsure", "No terms said.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        moved = {}
+
+        def move_the_lees_meanwhile():
+            # Outside the call, the Lee family are moved into Room 303 while the judge runs.
+            moved["response"] = client.post(
+                f"/timelines/{timeline}/actions",
+                json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}},
+            )
+
+        provider.during_judge = move_the_lees_meanwhile
+        result = say(client, conversation, "Something about a room.")
+
+        assert moved["response"].json()["status"] == "accepted"
+        # Room 303 is not read back or offered: the Character's own reply stands, offering no card.
+        assert result["commitment"]["verdict"] == "unsure" and result["commitment"]["result"] is None
+        assert result["reply"] == TENTATIVE and result["proposal"] is None
+        assert client.app.state.offers.attached(conversation) is None
+        assert client.app.state.offers.offer_ids(conversation) == []
+        assert transcript(client, conversation)[-2:] == [(PARTICIPANT, "Something about a room."), (LEAD, TENTATIVE)]
+        assert agreed_in(client, conversation) == []
+
+
 def test_a_pending_read_back_used_by_its_card_meanwhile_is_not_redeemed_again_by_a_yes(tmp_path):
     provider = Judged([], [verdict("committed", "Yes to the read-back.")])
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:

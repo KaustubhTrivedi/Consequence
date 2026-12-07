@@ -34,6 +34,7 @@ from consequence.engine import (
     ConversationOpen,
     ConversationView,
     Engine,
+    ExchangeRefused,
     Explanation,
     History,
     IncomparableTimelines,
@@ -645,17 +646,34 @@ def create_app(
             generation = draft.after + 2
 
             def publish_and_attach() -> list[str] | None:
-                ids = offers.publish(conversation_id, timeline_id, [offer], generation)
+                # Reading back a pending read-back again replaces its offer only while that is unused: if its card
+                # was confirmed meanwhile, NotOffered, and the read-back is not saved.
+                replacing = pending.offer_id if pending is not None else None
+                ids = offers.publish(conversation_id, timeline_id, [offer], generation, replacing)
                 if ids:
                     offers.attach(
                         conversation_id, ids[0], generation, commitments.ReadBack(offer, question, generation, ids[0])
                     )
                 return ids
 
-            ids = sim.append_then(
-                conversation_id, [participant, TranscriptLine(draft.character, question)], draft.after,
-                publish_and_attach,
-            )
+            try:
+                # The offer is read back only if the engine would still take it, checked in the same writer job as
+                # the save: the world may have changed while the judge ran.
+                ids = sim.append_then(
+                    conversation_id, [participant, TranscriptLine(draft.character, question)], draft.after,
+                    publish_and_attach, allowed=(offer.type, offer.params, offer.actor),
+                )
+            except (NotOffered, ExchangeRefused) as err:
+                # Nothing is read back or offered. The Character's own reply stands, offering no card.
+                why = (
+                    "Its read-back was already used: nothing more was recorded." if isinstance(err, NotOffered)
+                    else f"It can no longer be done ({err}): it was not read back."
+                )
+                reply = save_exchange(sim, draft)
+                return finish(
+                    sim, conversation_id, timeline_id, replace(reply, proposal=None),
+                    verdict.model_copy(update={"reason": why}),
+                )
             # The read-back's card is the offer it read back, in the Character's paraphrase or, if the Character sent
             # no Proposal, the offer's plain words.
             read_back_card = ConversationProposal(
