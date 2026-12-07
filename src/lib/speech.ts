@@ -1,15 +1,77 @@
 import { ApiError, mintSpeechToken } from "#/lib/api";
 
 const sampleRate = 16_000;
+const insecurePage = "Microphone access requires HTTPS or localhost.";
 
 type AudioChunk = { audio: ArrayBuffer; commit: boolean };
+
+/**
+ * A short microphone check, not a capture: asks for permission, reports a display level (0–1) as it goes,
+ * then releases the microphone. Resolves with the peak raw RMS heard (0 for a muted device), for the caller
+ * to judge; the display curve is for the meter only. Aborting releases the microphone at once, whatever
+ * step the check is on, including a stream the browser grants after the abort.
+ */
+export async function testMicrophoneLevel(
+	signal: AbortSignal,
+	onLevel: (level: number) => void,
+	durationMs = 3_000,
+) {
+	if (!navigator.mediaDevices?.getUserMedia) throw new Error(insecurePage);
+	signal.throwIfAborted();
+	// Made inside the click so the browser lets it run; the analyser needs a running context.
+	const context = new AudioContext();
+	let stream: MediaStream | undefined;
+	let timer: number | undefined;
+	let closed = false;
+	let finish: (() => void) | undefined;
+	function release() {
+		window.clearInterval(timer);
+		for (const track of stream?.getTracks() ?? []) track.stop();
+		if (!closed) {
+			closed = true;
+			void context.close().catch(() => {});
+		}
+		finish?.();
+	}
+	signal.addEventListener("abort", release, { once: true });
+	try {
+		stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+		signal.throwIfAborted();
+		await context.resume();
+		signal.throwIfAborted();
+		const analyser = context.createAnalyser();
+		analyser.fftSize = 2048;
+		context.createMediaStreamSource(stream).connect(analyser);
+		const samples = new Float32Array(analyser.fftSize);
+		let peakRms = 0;
+		await new Promise<void>((resolve) => {
+			finish = resolve;
+			const started = performance.now();
+			timer = window.setInterval(() => {
+				analyser.getFloatTimeDomainData(samples);
+				let sum = 0;
+				for (const s of samples) sum += s * s;
+				const rms = Math.sqrt(sum / samples.length);
+				peakRms = Math.max(peakRms, rms);
+				// Speech sits around 0.02–0.2 RMS; the square root spreads that across the meter.
+				onLevel(Math.min(1, Math.sqrt(rms) * 2));
+				if (performance.now() - started >= durationMs) resolve();
+			}, 50);
+		});
+		signal.throwIfAborted();
+		return peakRms;
+	} finally {
+		signal.removeEventListener("abort", release);
+		// Also stops a stream that arrived after an abort.
+		release();
+	}
+}
 
 export async function openMicrophone(
 	signal: AbortSignal,
 	onChunk: (chunk: AudioChunk) => void,
 ) {
-	if (!navigator.mediaDevices?.getUserMedia)
-		throw new Error("Microphone access requires HTTPS or localhost.");
+	if (!navigator.mediaDevices?.getUserMedia) throw new Error(insecurePage);
 
 	const context = new AudioContext({ sampleRate });
 	let stream: MediaStream | undefined;
