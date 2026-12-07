@@ -44,8 +44,12 @@ class ScriptedStep:
     generation: int
 
 
-def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
+def play_next(engine: Engine, conversation_id: str, track_agreement: bool = False) -> ScriptedStep:
     """Play the Conversation's next scripted exchange into its Transcript.
+
+    With `track_agreement`, a reply that reaches an agreement is saved as "offered", and the engine saves on it
+    whether a confirmed submit of that offer was carried out (aa8.18), so the affirmative line is never shown as
+    accepted when it wasn't. The demo store's build plays without it and submits directly.
 
     Raises UnknownConversation, ConversationClosed (not open), NoScript, ScriptExhausted, ScriptDiverged,
     ScriptOutdated if the exchange's lines no longer fit the world (nothing is played), and ConversationChanged if
@@ -78,7 +82,13 @@ def play_next(engine: Engine, conversation_id: str) -> ScriptedStep:
     try:
         engine.append_exchange(
             conversation_id,
-            [TranscriptLine(PARTICIPANT, step.participant), TranscriptLine(conversation.character, step.character)],
+            [
+                TranscriptLine(PARTICIPANT, step.participant),
+                TranscriptLine(
+                    conversation.character, step.character,
+                    "offered" if track_agreement and step.proposal is not None else None,
+                ),
+            ],
             after=len(conversation.transcript),
             guard=step.outdated,
         )

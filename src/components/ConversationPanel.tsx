@@ -21,6 +21,8 @@ import {
 	fetchConversation,
 	fetchCurrentConversation,
 	MAX_LINE_CHARS,
+	notAgreed,
+	notAgreedText,
 	openConversation,
 	PARTICIPANT,
 	playScriptedNext,
@@ -430,7 +432,8 @@ function OpenCall({
 		onSuccess: async (result) => {
 			setProposal(result.proposal);
 			setRemaining({ id: conversation.id, count: result.remaining });
-			void voice.playReply(result.reply);
+			// A reply whose agreement was never offered (the call moved on first) isn't spoken as if agreed.
+			if (!result.agreement_not_offered) void voice.playReply(result.reply);
 			await refetch();
 		},
 		// A 409: the call closed or moved on elsewhere. Reload it; the error's own words are shown.
@@ -513,6 +516,10 @@ function OpenCall({
 							speaker={line.speaker === PARTICIPANT ? "You" : name}
 							text={line.text}
 							mine={line.speaker === PARTICIPANT}
+							// Only a saved outcome: an offered line here may still have its card up.
+							note={
+								notAgreed(line, true) ? notAgreedText(line.refusal) : undefined
+							}
 						/>
 					),
 				)}
@@ -689,19 +696,23 @@ function TranscriptEntry({
 	speaker,
 	text,
 	mine,
+	note,
 }: {
 	speaker: string;
 	text: string;
 	mine: boolean;
+	/** Set when the line's agreement wasn't carried out: the line is struck through and this says why. */
+	note?: string;
 }) {
 	return (
 		<li className={mine ? "text-right" : ""}>
 			<p className="text-xs uppercase tracking-wide text-gray-500">{speaker}</p>
 			<p
-				className={`inline-block rounded px-3 py-2 text-left ${mine ? "bg-gray-900 text-white" : "bg-gray-100"}`}
+				className={`inline-block rounded px-3 py-2 text-left ${mine ? "bg-gray-900 text-white" : "bg-gray-100"} ${note ? "text-gray-500 line-through decoration-gray-400" : ""}`}
 			>
 				{text}
 			</p>
+			{note && <p className="text-xs text-amber-800">{note}</p>}
 		</li>
 	);
 }

@@ -18,6 +18,8 @@ import {
 	declineConversation,
 	fetchCapabilities,
 	MAX_LINE_CHARS,
+	notAgreed,
+	notAgreedText,
 	openConversation,
 	PARTICIPANT,
 	playScriptedNext,
@@ -311,7 +313,7 @@ function CallCard({
 			const accepted = result?.status === "accepted";
 			if (accepted && step.proposal)
 				onDecision(result.action_id, `Agreed: ${step.proposal.paraphrase}`);
-			if (!step.proposal || accepted) {
+			if ((!step.proposal && !step.agreement_not_offered) || accepted) {
 				// Only an agreement that went through is spoken as agreed.
 				if (accepted && result.ended)
 					onClosed(
@@ -448,7 +450,10 @@ function CallCard({
 							speaker={line.speaker === PARTICIPANT ? "You" : name}
 							text={line.text}
 							mine={line.speaker === PARTICIPANT}
-							notCarriedOut={i === notCarriedOut}
+							notCarriedOut={
+								i === notCarriedOut || notAgreed(line, next.isPending)
+							}
+							refusal={line.refusal}
 						/>
 					),
 				)}
@@ -645,11 +650,13 @@ function Line({
 	text,
 	mine,
 	notCarriedOut,
+	refusal,
 }: {
 	speaker: string;
 	text: string;
 	mine: boolean;
 	notCarriedOut?: boolean;
+	refusal?: string;
 }) {
 	return (
 		<li className={mine ? "text-right" : ""}>
@@ -659,7 +666,9 @@ function Line({
 			>
 				{text}
 			</p>
-			{notCarriedOut && <p className="text-xs text-amber-800">Not agreed.</p>}
+			{notCarriedOut && (
+				<p className="text-xs text-amber-800">{notAgreedText(refusal)}</p>
+			)}
 		</li>
 	);
 }

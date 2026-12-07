@@ -156,6 +156,7 @@ def test_a_scripted_callback_after_the_lees_were_moved_is_not_played(tmp_path):
         response = client.post(f"/conversations/{conversation}/scripted/next")
 
         assert response.status_code == 409
+        assert response.json()["code"] == "outdated"
         assert "The Lee family are no longer in a flooded room" in response.json()["detail"]
         assert transcript(client, conversation) == []
 

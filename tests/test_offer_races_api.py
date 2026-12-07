@@ -306,6 +306,8 @@ def test_a_live_exchange_wins_over_a_scripted_offer_published_late(tmp_path, bac
         late = scripted.result(WAIT)
         assert late.status_code == 200, late.text
         assert late.json()["proposal"] is None
+        # The reply states an agreement that was never offered, so the client mustn't treat it as agreed.
+        assert late.json()["agreement_not_offered"] is True
         assert offered(client, conversation) == [MEAL]
         before = recorded(client)
         assert confirm(client, timeline, conversation, SCRIPTED, None).status_code == 422
@@ -348,6 +350,10 @@ def test_a_scripted_offer_published_after_hang_up_is_refused(tmp_path, backgroun
 
         assert late.status_code == 200, late.text
         assert late.json()["proposal"] is None
+        assert late.json()["agreement_not_offered"] is True
+        # The saved affirmative line is still only "offered": it never reads as agreed.
+        transcript = client.get(f"/conversations/{conversation}").json()["transcript"]
+        assert transcript[3]["agreement"] == "offered"
         assert offered(client, conversation) == []
         before = recorded(client)
         assert confirm(client, timeline, conversation, SCRIPTED, None).status_code == 409
@@ -488,6 +494,10 @@ def test_no_card_is_published_once_the_character_ending_the_call_has_committed(t
 
         assert late.status_code == 200, late.text
         assert late.json()["proposal"] is None
+        assert late.json()["agreement_not_offered"] is True
+        # The saved affirmative line is still only "offered": it never reads as agreed.
+        transcript = client.get(f"/conversations/{conversation}").json()["transcript"]
+        assert transcript[3]["agreement"] == "offered"
         assert offered(client, conversation) == []
         retiring.release.set()
         assert ending.result(WAIT).json()["ended"]

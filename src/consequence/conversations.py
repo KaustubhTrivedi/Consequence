@@ -352,7 +352,7 @@ def append(
     [row] = tx.execute("MATCH (c:Conversation {id: $c}) RETURN c.transcript_json AS j", {"c": conversation_id})
     # Earlier lines are kept as stored, stamps and all; each new line carries the Turn count it was spoken after.
     now = _now(tx, conversation)
-    stored = [*json.loads(row["j"]), *({"speaker": x.speaker, "text": x.text, "after_turn": now} for x in lines)]
+    stored = [*json.loads(row["j"]), *(_stored(x, now) for x in lines)]
     tx.execute(
         "MATCH (c:Conversation {id: $c}) SET c.transcript_json = $j", {"c": conversation_id, "j": json.dumps(stored)}
     )
@@ -361,6 +361,42 @@ def append(
             raise ValueError("closing a call needs its Scenario, for the recap")
         return close(tx, scenario, conversation_id, close_reason)
     return read(tx, conversation_id)
+
+
+def _stored(line: TranscriptLine, now: int) -> dict[str, Any]:
+    stored: dict[str, Any] = {"speaker": line.speaker, "text": line.text, "after_turn": now}
+    if line.agreement is not None:
+        stored["agreement"] = line.agreement
+    return stored
+
+
+def settle_offer(
+    tx: Transaction, conversation_id: str, agreed_at: int | None, reasons: list[str] | None, after_turn: int | None = None
+) -> None:
+    """Save on the line that offered an agreement whether the engine carried it out (aa8.18).
+
+    `agreed_at` is the Transcript length when the agreement was offered, so its offering line is the one before. Only
+    a line saved as "offered" (a scripted Character line, see `scripted.play_next`) is settled, and only once: "agreed"
+    when `reasons` is None, else "not_agreed" with the reasons. The outcome carries a stamp like any other change to
+    the call, so a Branch forked before it still sees the line as only offered: an acceptance is part of its Turn
+    and is stamped with the count before it (`after_turn`), so a fork at that Turn sees it; a refusal happens between
+    Turns and is stamped with the current count (the default), so a fork at the current Turn doesn't.
+    The call need not be open: an ending Turn may close it in the same transaction.
+    """
+    if agreed_at is None or agreed_at < 1:
+        return
+    [row] = tx.execute("MATCH (c:Conversation {id: $c}) RETURN c.transcript_json AS j", {"c": conversation_id})
+    stored = json.loads(row["j"])
+    if len(stored) < agreed_at or stored[agreed_at - 1].get("agreement") != "offered":
+        return
+    line = stored[agreed_at - 1]
+    line["agreement"] = "agreed" if reasons is None else "not_agreed"
+    if reasons is not None:
+        line["refusal"] = "; ".join(reasons)
+    line["agreement_after_turn"] = _now(tx, read(tx, conversation_id)) if after_turn is None else after_turn
+    tx.execute(
+        "MATCH (c:Conversation {id: $c}) SET c.transcript_json = $j", {"c": conversation_id, "j": json.dumps(stored)}
+    )
 
 
 def exchanges(conversation: ConversationView) -> int:
@@ -595,5 +631,13 @@ def _view(row: dict[str, Any], upto: int | None = None) -> ConversationView:
         close_reason=close_reason,
         recap=recap,
         after_turn=opened,
-        transcript=[TranscriptLine(x["speaker"], x["text"]) for x in lines],
+        transcript=[_line(x, upto is None or stamp(x.get("agreement_after_turn")) <= upto) for x in lines],
     )
+
+
+def _line(stored: dict[str, Any], settled: bool) -> TranscriptLine:
+    """A stored Transcript line. An agreement settled after the point it is read at reads as only offered."""
+    agreement, refusal = stored.get("agreement"), stored.get("refusal")
+    if agreement is not None and agreement != "offered" and not settled:
+        agreement, refusal = "offered", None
+    return TranscriptLine(stored["speaker"], stored["text"], agreement, refusal)

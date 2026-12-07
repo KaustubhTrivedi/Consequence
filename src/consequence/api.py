@@ -68,6 +68,23 @@ DEFAULT_STORE = "data/working.rl"
 DEFAULT_FRONTEND_ORIGIN = "http://localhost:3000"
 # The 503 for speech: no key, or today's speech cap is used up. The browser then falls back to text mode.
 SPEECH_UNAVAILABLE = "Speech is unavailable."
+# Why `scripted/next` refused with a 409, as a stable `code` beside the prose `detail`, for clients to switch on.
+# The first matching type wins.
+SCRIPTED_STOP_CODES: tuple[tuple[type[Exception], str], ...] = (
+    (ScriptExhausted, "exhausted"),  # the script has been played in full
+    (ScriptDiverged, "diverged"),  # the call holds lines the script didn't write, so it can't take over
+    (ScriptOutdated, "outdated"),  # the next lines no longer fit the world
+    (ConversationChanged, "stale"),  # another line got in first: trying again may work
+    (ConversationClosed, "closed"),  # the call isn't open
+)
+
+
+class CodedHTTPError(Exception):
+    """An HTTP error whose JSON body carries a stable machine-readable `code` beside the human `detail`."""
+
+    def __init__(self, status: int, detail: str, code: str) -> None:
+        super().__init__(detail)
+        self.status, self.detail, self.code = status, detail, code
 
 
 class StartRun(BaseModel):
@@ -159,6 +176,9 @@ class ScriptedResult(SayResult):
     participant: str
     # Exchanges of the script still to play.
     remaining: int
+    # True when the reply states an agreement (it needs an accepted Action) but no card was offered for it: the call
+    # closed or moved on before the offer was published. The reply must not be played or shown as agreed.
+    agreement_not_offered: bool = False
 
 
 class Capabilities(BaseModel):
@@ -218,6 +238,10 @@ def create_app(
 
     app = FastAPI(title="Consequence", lifespan=lifespan)
     app.state.offers = offers
+
+    @app.exception_handler(CodedHTTPError)
+    def coded_error(request: Request, err: CodedHTTPError) -> JSONResponse:
+        return JSONResponse({"detail": err.detail, "code": err.code}, status_code=err.status)
 
     @app.exception_handler(RateLimited)
     def rate_limited(request: Request, err: RateLimited) -> JSONResponse:
@@ -777,15 +801,17 @@ def create_app(
         which is confirmed as an ordinary, fully validated Action. 409 if the call isn't open, the script is
         played in full, a line the script didn't write is in the Transcript, the next exchange's lines no longer fit the world
         (the detail says why; nothing is played), or another line got in first; 422 if the Character has no script.
+        A 409's body also has a `code` saying which (`SCRIPTED_STOP_CODES`): switch on it, never on the detail.
         """
         sim = engine(request)
         try:
-            step = play_next(sim, conversation_id)
+            step = play_next(sim, conversation_id, track_agreement=True)
             call = sim.conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationClosed, ConversationChanged, ScriptExhausted, ScriptDiverged, ScriptOutdated) as err:
-            raise HTTPException(409, str(err)) from err
+            code = next(code for kind, code in SCRIPTED_STOP_CODES if isinstance(err, kind))
+            raise CodedHTTPError(409, str(err), code) from err
         except NoScript as err:
             raise HTTPException(422, str(err)) from err
         offer = (
@@ -796,16 +822,18 @@ def create_app(
         # As for `say`: an offer that lands after a later exchange's, or after the call closed, was never made.
         ids = publish(sim, conversation_id, call.timeline_id, [offer] if offer else [], step.generation)
         offer_id = ids[0] if ids else None
+        proposal = ConversationProposal(
+            type=offer.type, params=offer.params, actor=offer.actor, paraphrase=step.proposal.paraphrase,
+            offer_id=offer_id,
+        ) if offer and offer_id and step.proposal else None
         return ScriptedResult(
             participant=step.participant,
             reply=step.reply,
-            proposal=ConversationProposal(
-                type=offer.type, params=offer.params, actor=offer.actor, paraphrase=step.proposal.paraphrase,
-                offer_id=offer_id,
-            ) if offer and offer_id and step.proposal else None,
+            proposal=proposal,
             ended=False,
             close_reason=None,
             remaining=step.remaining,
+            agreement_not_offered=step.proposal is not None and proposal is None,
         )
 
     @app.post("/conversations/{conversation_id}/close")

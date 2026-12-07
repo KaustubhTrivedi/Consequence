@@ -49,6 +49,8 @@ export class ApiError extends Error {
 		readonly status: number,
 		message: string,
 		readonly detail?: string,
+		/** A stable machine-readable reason, where the route gives one (switch on this, never on `detail`). */
+		readonly code?: string,
 	) {
 		super(message);
 	}
@@ -69,6 +71,7 @@ async function requestResponse(path: string, init?: RequestInit) {
 			response.status,
 			`${init?.method ?? "GET"} ${path} failed: ${response.status}`,
 			typeof body?.detail === "string" ? body.detail : undefined,
+			typeof body?.code === "string" ? body.code : undefined,
 		);
 	}
 	return response;
@@ -437,6 +440,29 @@ export const SYSTEM = "system";
 export interface TranscriptLine {
 	speaker: string;
 	text: string;
+	/**
+	 * Set only on a scripted Character line that offered an agreement: "offered" until its card is confirmed,
+	 * then the engine's outcome, saved with the line so it survives the next exchange and a reload.
+	 */
+	agreement?: "offered" | "agreed" | "not_agreed";
+	/** The refusal's reasons, when the agreement was not agreed. */
+	refusal?: string;
+}
+
+/** The note beside a line whose agreement wasn't carried out, with the saved refusal reason if there is one. */
+export function notAgreedText(refusal?: string): string {
+	return refusal ? `Not agreed: ${refusal}` : "Not agreed.";
+}
+
+/**
+ * Whether a saved line offered an agreement that wasn't carried out: refused, or offered but never confirmed
+ * (`pending`: the offer may still be being confirmed, so it isn't counted yet).
+ */
+export function notAgreed(line: TranscriptLine, pending: boolean): boolean {
+	return (
+		line.agreement === "not_agreed" ||
+		(line.agreement === "offered" && !pending)
+	);
 }
 
 /** A Conversation between the Participant and one Character. Talking takes no Turn and changes nothing. */
@@ -503,6 +529,11 @@ export interface ScriptedResult extends SayResult {
 	participant: string;
 	/** Exchanges of the script still to play. */
 	remaining: number;
+	/**
+	 * The reply states an agreement, but no card was offered for it (the call closed or moved on first). Don't
+	 * play or show the reply as agreed. Optional: an older server doesn't send it.
+	 */
+	agreement_not_offered?: boolean;
 }
 
 /** Longest line the Participant may say in one exchange. */
@@ -558,8 +589,8 @@ export function playScriptedNext(
 }
 
 /**
- * Why a scripted exchange wasn't played (a 409), read from the server's detail (see `scripted.py` and the
- * `scripted/next` route). "exhausted": the script is played in full. "diverged": the call holds lines the
+ * Why a scripted exchange wasn't played (a 409), read from the error body's stable `code` (see
+ * `SCRIPTED_STOP_CODES` in `api.py`), never from its prose detail. "exhausted": the script is played in full. "diverged": the call holds lines the
  * script didn't write (it went live), so the script can't take over. "outdated": the next lines no longer fit
  * the world. "stale": another line got in first, so trying again may work. "closed": the call isn't open.
  */
@@ -572,12 +603,17 @@ export type ScriptedStop =
 
 export function scriptedStop(error: ApiError): ScriptedStop | null {
 	if (error.status !== 409) return null;
-	const detail = error.detail ?? "";
-	if (detail.includes("played in full")) return "exhausted";
-	if (detail.includes("script didn't write")) return "diverged";
-	if (detail.includes("scripted call can't go on")) return "outdated";
-	if (detail.includes("changed while")) return "stale";
-	return "closed";
+	switch (error.code) {
+		case "exhausted":
+		case "diverged":
+		case "outdated":
+		case "stale":
+		case "closed":
+			return error.code;
+		default:
+			// No code, or one this client doesn't know: don't guess. The caller shows the server's detail.
+			return null;
+	}
 }
 
 /** Pick up a ringing call. */

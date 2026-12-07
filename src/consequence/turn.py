@@ -57,16 +57,8 @@ def run_turn(
     """
     # Everything is decided inside the Turn's transaction, so an ended Timeline is
     # refused before anything else, and the turn cap is the one stored on the Timeline.
-    rows = tx.execute(
-        "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) "
-        "RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap, r.seed AS seed",
-        {"t": timeline_id},
-    )
-    if not rows:
-        raise UnknownTimeline(timeline_id)
-    if rows[0]["status"] == "ended":
-        raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
-    turn_cap = rows[0]["cap"]
+    timeline = _active_timeline(tx, timeline_id)
+    turn_cap = timeline["cap"]
     # Where the Action was agreed comes first: a submit that fails it is a request error and records nothing.
     call = conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at)
     if spoken is not None:
@@ -75,7 +67,7 @@ def run_turn(
         # Said before anything else in the Turn, at the Turn count the exchange happened at; rolled back with it if
         # the Turn is refused, and in the call before an ending Turn closes it.
         conversations.save_accepted(tx, conversation_id, spoken)
-    kind, validated, reader = validate(tx, scenario, timeline_id, rows[0]["seed"], actor, action_type, params, call)
+    kind, validated, reader = validate(tx, scenario, timeline_id, timeline["seed"], actor, action_type, params, call)
     step = scenario.clock_step
     start = reader.sim_time
     recorder = TurnRecorder(tx, timeline_id, cascade_limit)
@@ -84,6 +76,11 @@ def run_turn(
         actor, actors.character_entity(scenario, actor),
     )
     conversations.link_agreed(tx, recorder.action_id, conversation_id)
+    if conversation_id is not None and spoken is None:
+        # A confirmed card's scripted offering line now reads as agreed. Settled as part of this Turn, it carries the
+        # count before it (as `close_on_end` does), so a Branch forked at this Turn, which has the Action, sees it.
+        # (An implicit commitment saves its own exchange, and its `agreed_at` doesn't point at an offering line.)
+        conversations.settle_offer(tx, conversation_id, agreed_at, None, recorder.number - 1)
 
     queue: deque[tuple[EventSpec, str]] = deque()
 
@@ -192,21 +189,27 @@ def dry_run(
 
     Provenance is checked first, as for a submit (raises UnknownTimeline, TimelineEnded, UnknownConversation,
     ConversationClosed or ConversationMismatch); it is not a reason but a request error."""
+    seed = _active_timeline(tx, timeline_id)["seed"]
+    call = conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id)
+    try:
+        validate(tx, scenario, timeline_id, seed, actor, action_type, params, call)
+    except Refused as refused:
+        return refused.reasons
+    return []
+
+
+def _active_timeline(tx: Transaction, timeline_id: str) -> dict[str, Any]:
+    """The Timeline's turn cap (`cap`) and its Run's `seed`. Raises UnknownTimeline, or TimelineEnded if it has ended."""
     rows = tx.execute(
-        "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) RETURN t.status AS status, t.end_reason AS reason, "
-        "r.seed AS seed",
+        "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) "
+        "RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap, r.seed AS seed",
         {"t": timeline_id},
     )
     if not rows:
         raise UnknownTimeline(timeline_id)
     if rows[0]["status"] == "ended":
         raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
-    call = conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id)
-    try:
-        validate(tx, scenario, timeline_id, rows[0]["seed"], actor, action_type, params, call)
-    except Refused as refused:
-        return refused.reasons
-    return []
+    return rows[0]
 
 
 def turn_rng(seed: int, turn_number: int) -> random.Random:

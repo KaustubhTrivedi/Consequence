@@ -304,6 +304,9 @@ class Engine:
                 character, conversation_id,
             )
             if conversation_id is not None:
+                if spoken is None:
+                    # A confirmed card's scripted offering line reads as not agreed, with the reasons (aa8.18).
+                    conversations.settle_offer(tx, conversation_id, agreed_at, refused.reasons)
                 conversations.save_refused(
                     tx, self._scenario, conversation_id, action_type, actor, refused.reasons, spoken
                 )
