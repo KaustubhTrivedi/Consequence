@@ -18,15 +18,15 @@ import {
 	JUDGE_COPY,
 	JUDGE_LEGEND,
 	judgeStages,
-	matchJudgeSnapshot,
 	toGraph,
 } from "#/showcase/hotel";
+import { matchJudgeSnapshot, snapshotRetryTarget } from "./judgeSnapshot";
 import { useCascadePlayback } from "./useCascadePlayback";
 
 // These share the play screen's query keys, so the play view's own refresh after each Turn re-reads them too.
 const playKey = (timelineId: string) => ["play", timelineId];
 const controlClass =
-	"rounded border px-2 py-0.5 hover:bg-gray-100 disabled:opacity-40";
+	"rounded border px-2 py-0.5 hover:bg-gray-100 aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent";
 
 export function JudgeGraph({
 	timelineId,
@@ -50,55 +50,86 @@ export function JudgeGraph({
 	);
 	const [lastMatched, setLastMatched] = useState(matched);
 	if (matched && matched !== lastMatched) setLastMatched(matched);
-	const shown = matched ?? lastMatched;
+	const candidate = matched ?? lastMatched;
 	const worldTurn = world.data?.turn;
 	const historyTurn = history.data
 		? (history.data.turns.at(-1)?.number ?? 0)
 		: undefined;
 	const { refetch: refetchWorld } = world;
 	const { refetch: refetchHistory } = history;
-	const canRefetch =
-		world.fetchStatus === "idle" &&
-		history.fetchStatus === "idle" &&
-		!world.isError &&
-		!history.isError;
+	const fetching =
+		world.fetchStatus !== "idle" || history.fetchStatus !== "idle";
+	const syncError = world.isError || history.isError;
+	const mismatch =
+		world.data && history.data && !matched
+			? `${world.data.timeline_id}:${worldTurn}/${history.data.timeline_id}:${historyTurn}`
+			: null;
+	const [retry, setRetry] = useState({ mismatch, attempts: 0 });
+	if (retry.mismatch !== mismatch) setRetry({ mismatch, attempts: 0 });
+	const retryTarget =
+		mismatch === null
+			? null
+			: snapshotRetryTarget(worldTurn, historyTurn, retry.attempts);
 
 	useEffect(() => {
-		if (
-			!canRefetch ||
-			worldTurn === undefined ||
-			historyTurn === undefined ||
-			worldTurn === historyTurn
-		)
-			return;
+		if (fetching || syncError || retryTarget === null) return;
 		// Keep the last consistent view while the older response catches up.
-		const refetch = worldTurn < historyTurn ? refetchWorld : refetchHistory;
-		const timer = setInterval(
-			() => void refetch({ cancelRefetch: false }),
-			350,
-		);
-		return () => clearInterval(timer);
-	}, [canRefetch, historyTurn, refetchHistory, refetchWorld, worldTurn]);
+		const timer = setTimeout(() => {
+			setRetry({ ...retry, attempts: retry.attempts + 1 });
+			if (retryTarget !== "history")
+				void refetchWorld({ cancelRefetch: false });
+			if (retryTarget !== "world")
+				void refetchHistory({ cancelRefetch: false });
+		}, 350);
+		return () => clearTimeout(timer);
+	}, [fetching, refetchHistory, refetchWorld, retry, retryTarget, syncError]);
+
+	const retrySync = () => {
+		if (fetching) return;
+		setRetry({ mismatch, attempts: 0 });
+		void refetchWorld({ cancelRefetch: false });
+		void refetchHistory({ cancelRefetch: false });
+	};
 
 	// The arrows select an Action from the matched history. Earlier Actions use the live world's
 	// surviving graph, so the selected Turn and the live world Turn are labelled separately.
 	const [pinned, setPinned] = useState<number | null>(null);
-	const latest = (shown?.turns.length ?? 0) - 1;
-	const index = pinned === null ? latest : Math.min(pinned, latest);
-	const turn = shown?.turns[index];
-	const following = index === latest;
+	const latest = (candidate?.turns.length ?? 0) - 1;
+	const nextIndex = pinned === null ? latest : Math.min(pinned, latest);
 
-	const conversationId = turn?.action.conversation_id ?? null;
+	const conversationId =
+		candidate?.turns[nextIndex]?.action.conversation_id ?? null;
 	const call = useQuery({
 		queryKey: [...playKey(timelineId), "conversation", conversationId],
 		queryFn: () => fetchConversation(conversationId as string),
 		enabled: conversationId !== null,
 		staleTime: Number.POSITIVE_INFINITY,
 	});
-	const conversation =
+	const nextConversation =
 		conversationId !== null && call.data?.id === conversationId
 			? call.data
 			: null;
+	const callSettled = conversationId === null || call.isSuccess || call.isError;
+	const ready = useMemo(
+		() =>
+			candidate && callSettled
+				? {
+						snapshot: candidate,
+						index: nextIndex,
+						conversation: nextConversation,
+					}
+				: null,
+		[candidate, callSettled, nextIndex, nextConversation],
+	);
+	// Hold the graph, caption and playback Turn together until its Conversation settles.
+	const [lastShown, setLastShown] = useState(ready);
+	if (ready && ready !== lastShown) setLastShown(ready);
+	const view = ready ?? lastShown;
+	const shown = view?.snapshot;
+	const index = view?.index ?? -1;
+	const turn = shown?.turns[index];
+	const conversation = view?.conversation ?? null;
+	const following = index === (shown?.turns.length ?? 0) - 1;
 
 	const overlay = useMemo(
 		() =>
@@ -204,7 +235,6 @@ export function JudgeGraph({
 								{!following && (
 									<button
 										type="button"
-										aria-label="Follow the latest Turn"
 										onClick={() => setPinned(null)}
 										className="rounded bg-gray-900 px-2 py-0.5 text-white hover:bg-gray-700"
 									>
@@ -237,21 +267,19 @@ export function JudgeGraph({
 									</li>
 								))}
 							</ol>
-							<button
-								type="button"
-								aria-label="Replay the selected Turn’s Cascade"
-								onClick={playback.replay}
-								className={controlClass}
-							>
-								Replay
-							</button>
 							{stages.length > 1 && (
 								<>
 									<button
 										type="button"
-										aria-label="Next Cascade stage"
-										onClick={playback.next}
-										disabled={playback.atEnd}
+										onClick={playback.replay}
+										className={controlClass}
+									>
+										{playback.reducedMotion ? "Restart from stage 1" : "Replay"}
+									</button>
+									<button
+										type="button"
+										onClick={playback.atEnd ? undefined : playback.next}
+										aria-disabled={playback.atEnd}
 										className={controlClass}
 									>
 										Next stage
@@ -259,8 +287,8 @@ export function JudgeGraph({
 									<button
 										type="button"
 										aria-label="Show all Cascade stages"
-										onClick={playback.showAll}
-										disabled={playback.atEnd}
+										onClick={playback.atEnd ? undefined : playback.showAll}
+										aria-disabled={playback.atEnd}
 										className={controlClass}
 									>
 										Show all
@@ -269,10 +297,31 @@ export function JudgeGraph({
 							)}
 						</div>
 					</>
-				) : (
+				) : !syncError && mismatch === null ? (
 					<p className="text-sm text-gray-600">
 						{!shown ? JUDGE_COPY.loadingWorld : JUDGE_COPY.empty}
 					</p>
+				) : null}
+				{(syncError || mismatch !== null) && (
+					<div className="flex items-center gap-2 text-xs text-amber-900">
+						<output>
+							{syncError
+								? shown
+									? "Couldn't refresh the hotel graph."
+									: "Couldn't load the hotel graph."
+								: fetching || retryTarget !== null
+									? "Graph out of sync. Retrying…"
+									: "Graph still out of sync."}
+						</output>
+						<button
+							type="button"
+							onClick={retrySync}
+							aria-disabled={fetching}
+							className={controlClass}
+						>
+							Retry
+						</button>
+					</div>
 				)}
 				<p
 					aria-live="polite"
@@ -320,12 +369,6 @@ export function JudgeGraph({
 				)}
 			</section>
 			<div className="relative min-h-[26rem] flex-1">
-				{!shown && (world.error || history.error) && (
-					<p className="p-4 text-red-700">
-						Couldn't load the hotel graph.{" "}
-						{(world.error ?? history.error)?.message}
-					</p>
-				)}
 				{graph && (
 					<ClientWorldGraph
 						nodes={graph.nodes}

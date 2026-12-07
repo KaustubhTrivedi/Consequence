@@ -9,28 +9,11 @@ import {
 	type CascadeEvent,
 	type ChanceOutcome,
 	type EntityView,
-	type History,
 	PARTICIPANT,
 	type PropValue,
 	type TurnRecord,
 	type WorldView,
 } from "#/lib/api";
-
-/** The live world and history must describe the same committed Turn before judges see either. */
-export function matchJudgeSnapshot(
-	timelineId: string,
-	world: WorldView | undefined,
-	history: History | undefined,
-) {
-	if (
-		world?.timeline_id !== timelineId ||
-		history?.timeline_id !== timelineId ||
-		world.turn !== (history.turns.at(-1)?.number ?? 0)
-	) {
-		return null;
-	}
-	return { world, turns: history.turns };
-}
 
 export const HOTEL_BANDS: BandSpec[] = [
 	{ band: "Policy", row: 0 },

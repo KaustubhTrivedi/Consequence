@@ -51,6 +51,7 @@ export function useCascadePlayback(turnId: string | null, stageCount: number) {
 	return {
 		active,
 		atEnd: active === last,
+		reducedMotion: reduced,
 		replay: () => setPlayback({ turnId, reduced, index: 0, auto: !reduced }),
 		next: () =>
 			setPlayback({
