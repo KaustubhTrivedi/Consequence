@@ -38,6 +38,9 @@ from pydantic import ValidationError
 
 from consequence.scenario import Scenario
 
+_IN_FLIGHT = "This offer is being redeemed."
+_REDEEMED = "This offer has already been redeemed."
+
 
 @dataclass(frozen=True)
 class Offer:
@@ -111,6 +114,7 @@ class ProposalOffers:
     def publish(
         self, conversation_id: str, timeline_id: str, offers: list[Offer], generation: int,
         replacing: str | None = None,
+        *, observed_ids: list[str] | None = None,
     ) -> list[str] | None:
         """An exchange was saved: the Conversation's earlier offers go, and `offers` (perhaps none) stand instead.
 
@@ -119,6 +123,8 @@ class ProposalOffers:
         the call or its Timeline has been retired: then `offers` were never offered.
         With `replacing` (an offer id), the publication is made only while that offer is still offered, checked
         under the same lock, so an offer confirmed meanwhile can't be offered again: otherwise NotOffered.
+        With `observed_ids`, a direct commitment can replace the current publication only if it holds no
+        reservation and none of the offers seen in the exchange's snapshot were redeemed meanwhile.
         """
         with self._lock:
             if conversation_id in self._retired or timeline_id in self._ended:
@@ -128,6 +134,11 @@ class ProposalOffers:
                 raise NotOffered(conversation_id)
             if current is not None and generation < current.generation:
                 return None
+            if observed_ids is not None and current is not None:
+                if current.reserved:
+                    raise OfferConflict(_IN_FLIGHT)
+                if not current.redeemed.keys().isdisjoint(observed_ids):
+                    raise OfferConflict(_REDEEMED)
             ids = [uuid.uuid4().hex for _ in offers]
             self._published[conversation_id] = _Published(
                 timeline_id, generation, dict(zip(ids, offers, strict=True)),
@@ -171,11 +182,11 @@ class ProposalOffers:
             if current is None:
                 return None
             if observed_id is not None and observed_id in current.redeemed:
-                raise OfferConflict("This offer has already been redeemed.")
+                raise OfferConflict(_REDEEMED)
             if current.follow_up is None or current.follow_up[0] not in current.offers:
                 return None
             if refuse_reserved and current.follow_up[0] in current.reserved:
-                raise OfferConflict("This offer is being redeemed.")
+                raise OfferConflict(_IN_FLIGHT)
             return current.follow_up[1]
 
     def retire(self, conversation_id: str) -> None:
@@ -212,9 +223,9 @@ class ProposalOffers:
             if current.timeline_id != timeline_id and (offer_id in current.redeemed or offer_id in current.reserved):
                 raise NotOffered(conversation_id)
             if offer_id in current.redeemed:
-                raise OfferConflict("This offer has already been redeemed.")
+                raise OfferConflict(_REDEEMED)
             if offer_id in current.reserved:
-                raise OfferConflict("This offer is being redeemed.")
+                raise OfferConflict(_IN_FLIGHT)
             current.reserved.add(offer_id)
             reservation = _Reservation(current.generation)
         try:

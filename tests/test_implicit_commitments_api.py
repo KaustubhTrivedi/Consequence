@@ -660,6 +660,104 @@ def confirm_card(client, timeline, card):
     })
 
 
+@pytest.mark.parametrize("card_finished", [False, True])
+@pytest.mark.parametrize("read_back", [False, True])
+def test_spoken_reply_cannot_replace_the_card_being_confirmed(tmp_path, monkeypatch, card_finished, read_back):
+    verdicts = ["unsure", "unsure"] if read_back else ["not_committed", "committed"]
+    provider = Judged([meal(), meal()], [verdict(answer) for answer in verdicts])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        card = {**say(client, conversation, "What about dinner?")["proposal"], "conversation_id": conversation}
+        before = transcript(client, conversation)
+        engine = client.app.state.engine
+        submit = engine.submit
+        judging = threading.Event()
+        resume_judge = threading.Event()
+        confirming = threading.Event()
+        resume_card = threading.Event()
+
+        def pause_judge():
+            judging.set()
+            assert resume_judge.wait(10)
+
+        def pause_card(*args, **kwargs):
+            if args[7] is None:  # no SpokenOutcome on card submissions
+                confirming.set()
+                assert resume_card.wait(10)
+            return submit(*args, **kwargs)
+
+        provider.during_judge = pause_judge
+        monkeypatch.setattr(engine, "submit", pause_card)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            spoken = workers.submit(say_raw, client, conversation, "Go ahead and comp their meal.")
+            try:
+                assert judging.wait(10)
+                clicked = workers.submit(confirm_card, client, timeline, card)
+                assert confirming.wait(10)
+                if card_finished:
+                    resume_card.set()
+                    assert clicked.result(timeout=10).json()["status"] == "accepted"
+                resume_judge.set()
+                response = spoken.result(timeout=10)
+                if not card_finished:
+                    assert client.app.state.offers.offer_ids(conversation) == [card["offer_id"]]
+            finally:
+                resume_judge.set()
+                resume_card.set()
+            assert clicked.result(timeout=10).json()["status"] == "accepted"
+
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == (
+            "This offer has already been redeemed." if card_finished else "This offer is being redeemed."
+        )
+        assert actions_in_graph(client) == 1
+        assert transcript(client, conversation) == before
+
+
+def test_the_card_conflicts_while_an_unsure_exchange_saves_its_read_back(tmp_path, monkeypatch):
+    provider = Judged([], [verdict("unsure")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+        engine = client.app.state.engine
+        append = engine.append_then
+        judging = threading.Event()
+        resume_judge = threading.Event()
+        saving = threading.Event()
+        resume = threading.Event()
+
+        def pause_judge():
+            judging.set()
+            assert resume_judge.wait(10)
+
+        def pause_append(*args, **kwargs):
+            saving.set()
+            assert resume.wait(10)
+            return append(*args, **kwargs)
+
+        provider.during_judge = pause_judge
+        monkeypatch.setattr(engine, "append_then", pause_append)
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            spoken = workers.submit(say_raw, client, conversation, "Hmm, maybe?")
+            try:
+                assert judging.wait(10)
+                resume_judge.set()
+                assert saving.wait(10)
+                clicked = confirm_card(client, timeline, card)
+            finally:
+                resume_judge.set()
+                resume.set()
+            response = spoken.result(timeout=10)
+
+        assert clicked.status_code == 409, clicked.text
+        assert clicked.json()["detail"] == "This offer is being redeemed."
+        assert response.status_code == 200, response.text
+        assert response.json()["proposal"]["offer_id"] != card["offer_id"]
+        assert transcript(client, conversation)[-2:] == [(PARTICIPANT, "Hmm, maybe?"), (LEAD, CLARIFY_MEAL)]
+        assert confirm_card(client, timeline, card).status_code == 422
+        assert actions_in_graph(client) == 0
+
+
 @pytest.mark.parametrize("first,second", [("card", "spoken"), ("card", "card"), ("spoken", "spoken")])
 @pytest.mark.parametrize("failure", [None, "refused", "exception"])
 def test_concurrent_redemptions_of_the_same_read_back(tmp_path, monkeypatch, first, second, failure):

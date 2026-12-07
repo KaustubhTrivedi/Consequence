@@ -89,6 +89,21 @@ def test_an_earlier_cards_id_cant_redeem_the_same_offer_made_again():
         assert reservation.generation == 4
 
 
+def test_a_redemption_finishing_after_a_newer_publication_is_still_recognised():
+    offers = ProposalOffers()
+    [a] = offers.publish("c1", "t1", [A], generation=2)
+    assert offers.attach("c1", a, 2, "read back A")
+    with offers.reserve("c1", "t1", a, A) as reservation:
+        [b] = offers.publish("c1", "t1", [B], generation=4)
+        reservation.commit()
+
+    assert offers.offer_ids("c1") == [b]
+    with pytest.raises(OfferConflict, match="already been redeemed"):
+        offers.attached("c1", observed_id=a)
+    with pytest.raises(OfferConflict, match="already been redeemed"), offers.reserve("c1", "t1", a, A):
+        pytest.fail("A redeemed offer was reserved again")
+
+
 def test_an_id_must_name_the_offer_it_was_given_for():
     offers = ProposalOffers()
     a, _ = offers.publish("c1", "t1", [A, B], generation=2)

@@ -596,9 +596,12 @@ def create_app(
         # counts only if it is still the call's last line.
         # Check before joining the graph writer queue as well. The offer may be redeemed by snapshot time.
         observed = offers.attached(conversation_id, refuse_reserved=True)
-        snapshot, attached = sim.conversation_and(
-            conversation_id, lambda: offers.attached(
-                conversation_id, refuse_reserved=True, observed_id=observed.offer_id if observed else None,
+        snapshot, (offer_ids, attached) = sim.conversation_and(
+            conversation_id, lambda: (
+                offers.offer_ids(conversation_id),
+                offers.attached(
+                    conversation_id, refuse_reserved=True, observed_id=observed.offer_id if observed else None,
+                ),
             ),
         )
         last = snapshot.transcript[-1] if snapshot.transcript else None
@@ -700,7 +703,11 @@ def create_app(
         if pending is not None:
             offer_id = pending.offer_id
         else:
-            ids = publish(sim, conversation_id, timeline_id, [offer], draft.after)
+            ids = sim.while_open(
+                conversation_id,
+                lambda: offers.publish(conversation_id, timeline_id, [offer], draft.after, observed_ids=offer_ids),
+                draft.after,
+            )
             if not ids:
                 raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
             offer_id = ids[0]
