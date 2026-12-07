@@ -49,6 +49,8 @@ export class ApiError extends Error {
 		readonly status: number,
 		message: string,
 		readonly detail?: string,
+		/** A stable machine-readable reason, where the route gives one (switch on this, never on `detail`). */
+		readonly code?: string,
 	) {
 		super(message);
 	}
@@ -69,6 +71,7 @@ async function requestResponse(path: string, init?: RequestInit) {
 			response.status,
 			`${init?.method ?? "GET"} ${path} failed: ${response.status}`,
 			typeof body?.detail === "string" ? body.detail : undefined,
+			typeof body?.code === "string" ? body.code : undefined,
 		);
 	}
 	return response;
@@ -576,8 +579,8 @@ export function playScriptedNext(
 }
 
 /**
- * Why a scripted exchange wasn't played (a 409), read from the server's detail (see `scripted.py` and the
- * `scripted/next` route). "exhausted": the script is played in full. "diverged": the call holds lines the
+ * Why a scripted exchange wasn't played (a 409), read from the error body's stable `code` (see
+ * `SCRIPTED_STOP_CODES` in `api.py`), never from its prose detail. "exhausted": the script is played in full. "diverged": the call holds lines the
  * script didn't write (it went live), so the script can't take over. "outdated": the next lines no longer fit
  * the world. "stale": another line got in first, so trying again may work. "closed": the call isn't open.
  */
@@ -590,12 +593,16 @@ export type ScriptedStop =
 
 export function scriptedStop(error: ApiError): ScriptedStop | null {
 	if (error.status !== 409) return null;
-	const detail = error.detail ?? "";
-	if (detail.includes("played in full")) return "exhausted";
-	if (detail.includes("script didn't write")) return "diverged";
-	if (detail.includes("scripted call can't go on")) return "outdated";
-	if (detail.includes("changed while")) return "stale";
-	return "closed";
+	switch (error.code) {
+		case "exhausted":
+		case "diverged":
+		case "outdated":
+		case "stale":
+			return error.code;
+		default:
+			// "closed", or a 409 without a known code: the call isn't open.
+			return "closed";
+	}
 }
 
 /** Pick up a ringing call. */

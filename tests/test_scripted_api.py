@@ -206,17 +206,35 @@ def test_only_the_offered_proposal_can_be_confirmed(tmp_path):
 
 
 def test_next_is_refused_unless_the_call_is_open_and_has_script_left(tmp_path):
+    """Each 409 carries a stable `code` for clients to switch on; `detail` stays prose for people."""
     with make_client(tmp_path) as client:
         timeline, conversation = ringing(client)
-        assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 409
+        still_ringing = client.post(f"/conversations/{conversation}/scripted/next")
+        assert (still_ringing.status_code, still_ringing.json()["code"]) == (409, "closed")
         client.post(f"/conversations/{conversation}/answer")
         assert client.post("/conversations/nope/scripted/next").status_code == 404
         for _ in range(2):
             assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 200
         exhausted = client.post(f"/conversations/{conversation}/scripted/next")
-        assert exhausted.status_code == 409
+        assert (exhausted.status_code, exhausted.json()["code"]) == (409, "exhausted")
+        assert "played in full" in exhausted.json()["detail"]
         client.post(f"/conversations/{conversation}/close")
-        assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 409
+        hung_up = client.post(f"/conversations/{conversation}/scripted/next")
+        assert (hung_up.status_code, hung_up.json()["code"]) == (409, "closed")
+
+
+def test_next_says_stale_when_another_line_got_in_first(tmp_path, monkeypatch):
+    from consequence import api
+    from consequence.engine import ConversationChanged
+
+    def raced(engine, conversation_id, track_agreement=False):
+        raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
+
+    monkeypatch.setattr(api, "play_next", raced)
+    with make_client(tmp_path) as client:
+        _, conversation = answered(client)
+        stale = client.post(f"/conversations/{conversation}/scripted/next")
+        assert (stale.status_code, stale.json()["code"]) == (409, "stale")
 
 
 def test_hanging_up_drops_the_scripted_offer(tmp_path):
@@ -251,6 +269,7 @@ def test_next_is_refused_once_the_transcript_holds_a_line_the_script_did_not_wri
         refused = client.post(f"/conversations/{conversation}/scripted/next")
 
         assert refused.status_code == 409
+        assert refused.json()["code"] == "diverged"
         assert "didn't write" in refused.json()["detail"]
         assert len(client.get(f"/conversations/{conversation}").json()["transcript"]) == 2
 
