@@ -12,13 +12,14 @@ once, the engine validates the Action).
 """
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
 
 from consequence import commitments
 from consequence.api import create_app
-from consequence.engine import TranscriptLine
+from consequence.engine import ConversationChanged, TranscriptLine
 from consequence.limits import LLM_CALLS, LimitSettings, UsageLimits
 from consequence.llm import ChatReply, ProviderUnavailable, TextReply, ToolCall
 from consequence.scenario import PARTICIPANT
@@ -383,20 +384,27 @@ def test_a_read_back_is_only_answered_by_the_very_next_line(tmp_path):
     assert commitments.READ_BACK_NOTE not in messages[-1].text
 
 
-def test_a_yes_to_a_read_back_of_different_terms_is_not_an_answer_to_it(tmp_path):
-    provider = Judged([meal(200)], [by_read_back])
+def test_a_change_to_a_read_back_is_judged_against_it_and_the_new_terms_are_offered_as_the_characters_card(tmp_path):
+    changed = meal(200, reply="$200 then, is that right?")
+    provider = Judged([changed], [verdict("not_committed", "A change of amount, not a yes.")])
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
         _, conversation = call(client)
         read_back_meal(client, conversation, provider, amount=500)
 
-        # The read-back was for $500; the Character now offers $200, so the read-back is not what this answers.
-        result = say(client, conversation, "Yes, that's right.")
+        # The read-back was for $500; the trainee changes it, and the Character offers $200 in reply.
+        result = say(client, conversation, "Actually, make it $200.")
 
-        assert result["commitment"]["verdict"] == "unsure"
-        assert result["reply"] == CLARIFY_MEAL
+        # The line is judged against the $500 read-back it answers, never against the newer $200 Proposal.
+        assert result["commitment"]["verdict"] == "not_committed"
+        assert result["commitment"]["params"]["amount"] == 500
         assert actions_in_graph(client) == 0
+        # Not committed, the read-back is resolved: the Character's own reply stands, and its $200 card is the fresh
+        # offer, so the newer Proposal is not lost.
+        assert result["reply"] == "$200 then, is that right?"
+        assert result["proposal"]["params"]["amount"] == 200 and result["proposal"]["offer_id"]
+        assert client.app.state.offers.attached(conversation) is None
     _, user_text, _ = provider.judged[-1]
-    assert commitments.NO_READ_BACK in user_text
+    assert commitments.READ_BACK in user_text and "amount: 500" in user_text
 
 
 # A pending read-back is judged against the very next line even when the Character's reply carries no tool call
@@ -489,23 +497,123 @@ def test_a_line_that_does_not_answer_the_read_back_is_not_judged_against_it(tmp_
     assert commitments.READ_BACK_NOTE not in messages[-1].text
 
 
-def test_a_character_offering_different_terms_means_the_old_read_back_does_not_commit(tmp_path):
-    provider = Judged([meal(200)], [verdict("committed", "Judged on what it is shown.")])
+def test_a_newer_character_proposal_does_not_displace_the_read_back_a_yes_confirms(tmp_path):
+    provider = Judged([meal(200)], [by_read_back, verdict("committed", "Would commit.")])
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
-        _, conversation = call(client)
-        read_back_meal(client, conversation, provider, amount=500)
+        timeline, conversation = call(client)
+        card = {**read_back_meal(client, conversation, provider, amount=500)["proposal"], "conversation_id": conversation}
+        provider.replies.append(ChatReply("Anything else?"))
 
+        # The read-back was for $500; the Character's reply to the yes carries a $200 Proposal.
         result = say(client, conversation, "Yes, that's right.")
 
-        # The newer offer ($200) is what is judged, with no read-back behind it; the $500 read-back never commits.
-        assert result["commitment"]["params"]["amount"] == 200
-        assert [r for r in agreed_in(client, conversation) if r[1] == "accepted"] == agreed_in(client, conversation)
+        # The yes is judged against the $500 read-back it answers, and commits exactly that.
+        commitment = result["commitment"]
+        assert commitment["verdict"] == "committed"
+        assert (commitment["type"], commitment["params"], commitment["actor"]) == (
+            "compensate_guest", {**MEAL, "amount": 500}, PARTICIPANT
+        )
+        assert commitment["result"]["status"] == "accepted"
+        assert result["reply"] == "All right, that's settled: you'll give me a meal worth 500."
+        # The $200 Proposal neither commits nor is offered: the Character's reply is never said, card and all.
+        assert result["proposal"] is None
+        assert agreed_in(client, conversation) == [(commitment["result"]["action_id"], "accepted", PARTICIPANT)]
         amounts = client.app.state.engine._store.run(
             lambda tx: [r["a"] for r in tx.execute("MATCH (x:Action) RETURN x.params_json AS a")]
         )
-        assert all("500" not in a for a in amounts)
+        assert len(amounts) == 1 and "500" in amounts[0] and "200" not in amounts[0]
+        # The read-back is redeemed once: its card is used up, and nothing is pending for a second yes.
+        assert client.app.state.offers.attached(conversation) is None
+        assert confirm_card(client, timeline, card).status_code == 409
+        again = say(client, conversation, "Yes, that's right.")
+        assert "commitment" not in again
+        assert actions_in_graph(client) == 1
+    assert len(provider.judged) == 2  # the read-back's own, then the yes: never the second yes
     _, user_text, _ = provider.judged[-1]
-    assert commitments.NO_READ_BACK in user_text and "amount: 200" in user_text
+    assert commitments.READ_BACK in user_text and "amount: 500" in user_text
+
+
+def test_a_stale_read_back_is_dropped_not_judged_or_read_back_again(tmp_path):
+    provider = Judged([room("room-303")], [verdict("unsure", "No terms said.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        read_back = say(client, conversation, "Something about a room.")
+        assert read_back["reply"].startswith("Just so I have it exactly")
+        assert client.app.state.offers.attached(conversation) is not None
+        # Outside the call, the Lee family are moved into Room 303, so the read-back's room is taken.
+        moved = client.post(
+            f"/timelines/{timeline}/actions",
+            json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}},
+        )
+        assert moved.json()["status"] == "accepted"
+        provider.replies.append(ChatReply(NO_TOOL))
+
+        result = say(client, conversation, "Hmm, maybe?")
+
+        # Never judged (the script has no verdict left), never read back again, and nothing recorded.
+        assert "commitment" not in result
+        assert result["reply"] == NO_TOOL and result["proposal"] is None
+        assert client.app.state.offers.attached(conversation) is None
+        assert agreed_in(client, conversation) == []
+    assert len(provider.judged) == 1  # only the read-back's own judgement
+    _, messages, _ = provider.chats[-1]
+    assert commitments.READ_BACK_NOTE not in messages[-1].text
+
+
+def test_a_read_back_whose_card_is_confirmed_while_the_judge_is_unsure_is_not_read_back_again(tmp_path):
+    provider = Judged([], [verdict("unsure", "Not clearly a yes.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+        before = transcript(client, conversation)
+        provider.replies.extend([ChatReply(NO_TOOL), ChatReply("Anything else?")])
+        confirmed = {}
+
+        def confirm_meanwhile():
+            worker = threading.Thread(target=lambda: confirmed.update(response=confirm_card(client, timeline, card)))
+            worker.start()
+            worker.join(10)
+
+        provider.during_judge = confirm_meanwhile
+        result = say_raw(client, conversation, "Hmm, maybe?")
+
+        assert confirmed["response"].json()["status"] == "accepted"
+        # The used read-back is not read back again under a fresh id: no card, nothing attached, nothing offered.
+        assert result.status_code == 409
+        assert result.json()["detail"] == "This offer has already been redeemed."
+        assert client.app.state.offers.attached(conversation) is None
+        assert client.app.state.offers.offer_ids(conversation) == []
+        assert transcript(client, conversation) == before
+        # So a later yes has nothing to redeem: the meal is recorded once.
+        again = say(client, conversation, "Yes, that's right.")
+        assert "commitment" not in again
+        assert actions_in_graph(client) == 1
+
+
+def test_an_offer_gone_stale_while_the_judge_is_unsure_is_not_read_back(tmp_path):
+    provider = Judged([room("room-303")], [verdict("unsure", "No terms said.")])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        moved = {}
+
+        def move_the_lees_meanwhile():
+            # Outside the call, the Lee family are moved into Room 303 while the judge runs.
+            moved["response"] = client.post(
+                f"/timelines/{timeline}/actions",
+                json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}},
+            )
+
+        provider.during_judge = move_the_lees_meanwhile
+        result = say(client, conversation, "Something about a room.")
+
+        assert moved["response"].json()["status"] == "accepted"
+        # Room 303 is not read back or offered: the Character's own reply stands, offering no card.
+        assert result["commitment"]["verdict"] == "unsure" and result["commitment"]["result"] is None
+        assert result["reply"] == TENTATIVE and result["proposal"] is None
+        assert client.app.state.offers.attached(conversation) is None
+        assert client.app.state.offers.offer_ids(conversation) == []
+        assert transcript(client, conversation)[-2:] == [(PARTICIPANT, "Something about a room."), (LEAD, TENTATIVE)]
+        assert agreed_in(client, conversation) == []
 
 
 def test_a_pending_read_back_used_by_its_card_meanwhile_is_not_redeemed_again_by_a_yes(tmp_path):
@@ -513,6 +621,7 @@ def test_a_pending_read_back_used_by_its_card_meanwhile_is_not_redeemed_again_by
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
         timeline, conversation = call(client)
         card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+        before = transcript(client, conversation)
         provider.replies.append(ChatReply(NO_TOOL))
         confirmed = {}
 
@@ -522,12 +631,13 @@ def test_a_pending_read_back_used_by_its_card_meanwhile_is_not_redeemed_again_by
             worker.join(10)
 
         provider.during_judge = confirm_meanwhile
-        result = say(client, conversation, "Yes.")
+        result = say_raw(client, conversation, "Yes.")
 
         assert confirmed["response"].json()["status"] == "accepted"
         assert actions_in_graph(client) == 1
-        assert result["commitment"]["result"] is None
-        assert result["reply"] == NO_TOOL and result["proposal"] is None
+        assert result.status_code == 409
+        assert result.json()["detail"] == "This offer has already been redeemed."
+        assert transcript(client, conversation) == before
 
 
 
@@ -550,11 +660,208 @@ def confirm_card(client, timeline, card):
     })
 
 
-def test_a_card_confirmed_while_a_spoken_yes_is_judged_is_redeemed_once(tmp_path):
-    provider = Judged([meal()], [verdict("committed", "Yes to the read-back.")])
+@pytest.mark.parametrize("card_finished", [False, True])
+@pytest.mark.parametrize("read_back", [False, True])
+def test_spoken_reply_cannot_replace_the_card_being_confirmed(tmp_path, monkeypatch, card_finished, read_back):
+    verdicts = ["unsure", "unsure"] if read_back else ["not_committed", "committed"]
+    provider = Judged([meal(), meal()], [verdict(answer) for answer in verdicts])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        card = {**say(client, conversation, "What about dinner?")["proposal"], "conversation_id": conversation}
+        before = transcript(client, conversation)
+        engine = client.app.state.engine
+        submit = engine.submit
+        judging = threading.Event()
+        resume_judge = threading.Event()
+        confirming = threading.Event()
+        resume_card = threading.Event()
+
+        def pause_judge():
+            judging.set()
+            assert resume_judge.wait(10)
+
+        def pause_card(*args, **kwargs):
+            if args[7] is None:  # no SpokenOutcome on card submissions
+                confirming.set()
+                assert resume_card.wait(10)
+            return submit(*args, **kwargs)
+
+        provider.during_judge = pause_judge
+        monkeypatch.setattr(engine, "submit", pause_card)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            spoken = workers.submit(say_raw, client, conversation, "Go ahead and comp their meal.")
+            try:
+                assert judging.wait(10)
+                clicked = workers.submit(confirm_card, client, timeline, card)
+                assert confirming.wait(10)
+                if card_finished:
+                    resume_card.set()
+                    assert clicked.result(timeout=10).json()["status"] == "accepted"
+                resume_judge.set()
+                response = spoken.result(timeout=10)
+                if not card_finished:
+                    assert client.app.state.offers.offer_ids(conversation) == [card["offer_id"]]
+            finally:
+                resume_judge.set()
+                resume_card.set()
+            assert clicked.result(timeout=10).json()["status"] == "accepted"
+
+        assert response.status_code == 409, response.text
+        assert response.json()["detail"] == (
+            "This offer has already been redeemed." if card_finished else "This offer is being redeemed."
+        )
+        assert actions_in_graph(client) == 1
+        assert transcript(client, conversation) == before
+
+
+def test_the_card_conflicts_while_an_unsure_exchange_saves_its_read_back(tmp_path, monkeypatch):
+    provider = Judged([], [verdict("unsure")])
     with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
         timeline, conversation = call(client)
         card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+        engine = client.app.state.engine
+        append = engine.append_then
+        judging = threading.Event()
+        resume_judge = threading.Event()
+        saving = threading.Event()
+        resume = threading.Event()
+
+        def pause_judge():
+            judging.set()
+            assert resume_judge.wait(10)
+
+        def pause_append(*args, **kwargs):
+            saving.set()
+            assert resume.wait(10)
+            return append(*args, **kwargs)
+
+        provider.during_judge = pause_judge
+        monkeypatch.setattr(engine, "append_then", pause_append)
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            spoken = workers.submit(say_raw, client, conversation, "Hmm, maybe?")
+            try:
+                assert judging.wait(10)
+                resume_judge.set()
+                assert saving.wait(10)
+                clicked = confirm_card(client, timeline, card)
+            finally:
+                resume_judge.set()
+                resume.set()
+            response = spoken.result(timeout=10)
+
+        assert clicked.status_code == 409, clicked.text
+        assert clicked.json()["detail"] == "This offer is being redeemed."
+        assert response.status_code == 200, response.text
+        assert response.json()["proposal"]["offer_id"] != card["offer_id"]
+        assert transcript(client, conversation)[-2:] == [(PARTICIPANT, "Hmm, maybe?"), (LEAD, CLARIFY_MEAL)]
+        assert confirm_card(client, timeline, card).status_code == 422
+        assert actions_in_graph(client) == 0
+
+
+@pytest.mark.parametrize("first,second", [("card", "spoken"), ("card", "card"), ("spoken", "spoken")])
+@pytest.mark.parametrize("failure", [None, "refused", "exception"])
+def test_concurrent_redemptions_of_the_same_read_back(tmp_path, monkeypatch, first, second, failure):
+    provider = Judged([], [verdict("committed")] * 3)
+    app = create_app(tmp_path / "c.rl", provider=provider)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        timeline, conversation = call(client)
+        card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+        before = transcript(client, conversation)
+        engine = app.state.engine
+        submit = engine.submit
+        started = threading.Event()
+        proceed = threading.Event()
+
+        def held_submit(*args, **kwargs):
+            started.set()
+            assert proceed.wait(10)
+            if failure == "refused":
+                raise ConversationChanged("submission refused before recording")
+            if failure == "exception":
+                raise RuntimeError("submission failed before recording")
+            return submit(*args, **kwargs)
+
+        def redeem(method):
+            if method == "card":
+                return confirm_card(client, timeline, card)
+            return say_raw(client, conversation, "Yes, that's right.")
+
+        monkeypatch.setattr(engine, "submit", held_submit)
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            winning = workers.submit(redeem, first)
+            try:
+                assert started.wait(10)
+                losing = workers.submit(redeem, second).result(timeout=10)
+                during = transcript(client, conversation)
+            finally:
+                proceed.set()
+            winner = winning.result(timeout=10)
+
+        assert losing.status_code == 409, losing.text
+        assert losing.json()["detail"] == "This offer is being redeemed."
+        assert during == before
+        if failure is not None:
+            expected = 500 if failure == "exception" else (422 if first == "card" else 409)
+            assert winner.status_code == expected, winner.text
+            assert transcript(client, conversation) == before
+            assert actions_in_graph(client) == 0
+            monkeypatch.setattr(engine, "submit", submit)
+            winner = redeem(first)
+        assert winner.status_code == 200, winner.text
+        result = winner.json() if first == "card" else winner.json()["commitment"]["result"]
+        assert result["status"] == "accepted"
+        assert actions_in_graph(client) == 1
+        assert agreed_in(client, conversation) == [(result["action_id"], "accepted", PARTICIPANT)]
+        lines = [(PARTICIPANT, "Yes, that's right."), (LEAD, DONE_MEAL)] if first == "spoken" else []
+        assert transcript(client, conversation) == before + lines
+        late = confirm_card(client, timeline, card)
+        assert late.status_code == 409, late.text
+        assert late.json()["detail"] == "This offer has already been redeemed."
+
+
+def test_a_failure_after_recording_does_not_make_an_offer_retryable(tmp_path, monkeypatch):
+    provider = Judged()
+    app = create_app(tmp_path / "c.rl", provider=provider)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        timeline, conversation = call(client)
+        card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+        before = transcript(client, conversation)
+        engine = app.state.engine
+        started = threading.Event()
+        proceed = threading.Event()
+
+        def fail_on_writer(tx):
+            started.set()
+            assert proceed.wait(10)
+            raise RuntimeError("call update failed after recording")
+
+        monkeypatch.setattr(engine, "_update_calls", lambda _: engine._store.run(fail_on_writer))
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            winning = workers.submit(confirm_card, client, timeline, card)
+            try:
+                assert started.wait(10)
+                losing = workers.submit(say_raw, client, conversation, "Yes.").result(timeout=5)
+            finally:
+                proceed.set()
+            assert winning.result(timeout=10).status_code == 500
+
+        assert losing.status_code == 409, losing.text
+        assert losing.json()["detail"] == "This offer is being redeemed."
+        assert transcript(client, conversation) == before
+        assert actions_in_graph(client) == 1
+        retry = confirm_card(client, timeline, card)
+        assert retry.status_code == 409, retry.text
+        assert retry.json()["detail"] == "This offer has already been redeemed."
+        assert actions_in_graph(client) == 1
+
+
+@pytest.mark.parametrize("answer", ["committed", "not_committed"])
+def test_a_card_confirmed_while_a_spoken_yes_is_judged_is_redeemed_once(tmp_path, answer):
+    provider = Judged([meal()], [verdict(answer)])
+    with TestClient(create_app(tmp_path / "c.rl", provider=provider)) as client:
+        timeline, conversation = call(client)
+        card = {**read_back_meal(client, conversation, provider)["proposal"], "conversation_id": conversation}
+        before = transcript(client, conversation)
         confirmed = {}
 
         def confirm_meanwhile():
@@ -564,13 +871,14 @@ def test_a_card_confirmed_while_a_spoken_yes_is_judged_is_redeemed_once(tmp_path
             worker.join(10)
 
         provider.during_judge = confirm_meanwhile
-        result = say(client, conversation, "Yes.")
+        result = say_raw(client, conversation, "Yes.")
 
         assert confirmed["response"].json()["status"] == "accepted"
         # The spoken yes rode on the same read-back, which is used up: it records nothing more.
         assert actions_in_graph(client) == 1
-        assert result["commitment"]["result"] is None
-        assert result["proposal"] is None
+        assert result.status_code == 409
+        assert result.json()["detail"] == "This offer has already been redeemed."
+        assert transcript(client, conversation) == before
 
 
 def test_a_spoken_yes_redeems_the_read_backs_own_offer_so_its_card_is_used_up(tmp_path):
@@ -583,7 +891,7 @@ def test_a_spoken_yes_redeems_the_read_backs_own_offer_so_its_card_is_used_up(tm
         late = confirm_card(client, timeline, card)
 
         assert result["commitment"]["result"]["status"] == "accepted"
-        assert late.status_code == 422
+        assert late.status_code == 409
         assert actions_in_graph(client) == 1
 
 

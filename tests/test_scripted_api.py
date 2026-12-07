@@ -144,7 +144,9 @@ def test_confirming_the_scripted_proposal_is_an_ordinary_validated_action_linked
             {"type": "accept_room_change", "actor": LEAD, "performer": LEAD, "status": "accepted"}
         ]
         # An offer is used once.
-        assert confirm(client, timeline, conversation, proposal).status_code == 422
+        repeat = confirm(client, timeline, conversation, proposal)
+        assert repeat.status_code == 409
+        assert repeat.json()["detail"] == "This offer has already been redeemed."
 
 
 def test_a_scripted_concession_is_offered_as_the_participants_and_confirmed_like_any_other(tmp_path):

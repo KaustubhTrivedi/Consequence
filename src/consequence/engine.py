@@ -246,6 +246,8 @@ class Engine:
         conversation_id: str | None = None,
         agreed_at: int | None = None,
         spoken: conversations.SpokenOutcome | None = None,
+        *,
+        on_recorded: Callable[[], None] | None = None,
     ) -> Accepted | Rejected:
         """Run one Turn: actor check, schema check, preconditions, effect, then Rules breadth-first until
         the Cascade is done.
@@ -284,6 +286,8 @@ class Engine:
         transaction: a Character's opening trigger may ring. Likewise after a call ends by any route
         (decline, hang-up, a Character ending it, the exchange cap): the next ready Character rings, in the
         Scenario's order, with no Turn. An ended Timeline rings nothing.
+
+        `on_recorded` runs after an accepted or rejected Action commits, before follow-up call updates.
         """
         def attempt(tx: Transaction) -> Accepted:
             return turn.run_turn(
@@ -306,6 +310,9 @@ class Engine:
             return rejected
 
         result = self._store.run_or_else(attempt, turn.Refused, record)
+        # A later call update can fail after the Action has already been recorded.
+        if on_recorded is not None:
+            on_recorded()
         if isinstance(result, Accepted):
             self._update_calls(timeline_id)
         return result
@@ -428,13 +435,24 @@ class Engine:
         return result
 
     def append_then(
-        self, conversation_id: str, lines: list[TranscriptLine], after: int, then: Callable[[], T]
+        self, conversation_id: str, lines: list[TranscriptLine], after: int, then: Callable[[], T],
+        allowed: tuple[str, dict[str, Any], str] | None = None,
     ) -> T:
         """Add lines to an open Conversation's Transcript as `append_exchange` does, then run `then` in the same writer
         job, so nothing commits in between (a publication and its attachment land with the lines they are about).
-        `then` must not use the engine or the store, as for `while_open`."""
+        `then` must not use the engine or the store, as for `while_open`; if it raises, the lines are not saved.
+
+        With `allowed` (an Action's type, params and actor), the lines are saved only if a dry run of that Action
+        (`dry_run`) in this same writer job finds nothing wrong: otherwise ExchangeRefused carries the reasons."""
 
         def write(tx: Transaction) -> T:
+            if allowed is not None:
+                action_type, params, actor = allowed
+                timeline_id = conversations.read(tx, conversation_id).timeline_id
+                if reasons := turn.dry_run(
+                    tx, self._scenario, timeline_id, actor, action_type, params, conversation_id
+                ):
+                    raise ExchangeRefused("; ".join(reasons))
             conversations.append(tx, conversation_id, lines, after)
             return then()
 

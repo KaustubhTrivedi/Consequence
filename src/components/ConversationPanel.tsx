@@ -112,7 +112,7 @@ export function CallControls({
 export type ConfirmProposal = (
 	proposal: ConversationProposal,
 	conversationId: string,
-) => void;
+) => Promise<void>;
 
 /** The Action a Proposal would submit, in the showcase's words, as the Translator's card shows it. */
 export type DescribeProposal = (proposal: ConversationProposal) => string;
@@ -532,9 +532,21 @@ function OpenCall({
 								proposal.actor === PARTICIPANT ? "You agree" : `${name} agrees`
 							}
 							confirming={confirming}
-							onConfirm={() => {
-								onConfirm(proposal, conversation.id);
-								setProposal(null);
+							onConfirm={async () => {
+								try {
+									await onConfirm(proposal, conversation.id);
+								} catch (error) {
+									// The in-flight request may fail before recording. Keep the card for a retry.
+									if (
+										error instanceof ApiError &&
+										error.status === 409 &&
+										error.detail === "This offer is being redeemed."
+									)
+										return;
+								}
+								setProposal((current) =>
+									current?.offer_id === proposal.offer_id ? null : current,
+								);
 							}}
 							onDismiss={() => setProposal(null)}
 						/>

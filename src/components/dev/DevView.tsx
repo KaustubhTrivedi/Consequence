@@ -201,6 +201,16 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				conversationId,
 				offerId,
 			),
+		onError: async (error, { offerId }) => {
+			if (!(offerId && error instanceof ApiError && error.status === 409))
+				return;
+			await Promise.all([
+				queryClient.invalidateQueries({
+					queryKey: conversationKey(timelineId),
+				}),
+				queryClient.invalidateQueries({ queryKey: ["history", timelineId] }),
+			]);
+		},
 		onSuccess: async (result) => {
 			// Rejected attempts are on record too, so history changes either way.
 			await queryClient.invalidateQueries({
@@ -362,16 +372,16 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							? describeAction(proposal, world.data)
 							: proposal.type.replaceAll("_", " ")
 					}
-					onConfirm={(proposal, conversationId) =>
-						submit.mutate({
+					onConfirm={async (proposal, conversationId) => {
+						await submit.mutateAsync({
 							action: { type: proposal.type, params: proposal.params },
 							// The validated Action is the record; the call's context is AGREED_IN and the Transcript.
 							inputText: null,
 							actor: proposal.actor,
 							conversationId,
 							offerId: proposal.offer_id,
-						})
-					}
+						});
+					}}
 				/>
 				<aside
 					ref={asideRef}
@@ -460,7 +470,11 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 							))}
 						</div>
 						{submit.isError && (
-							<p className="mt-2 text-red-600">{submit.error.message}</p>
+							<p className="mt-2 text-red-600" role="alert">
+								{submit.error instanceof ApiError
+									? (submit.error.detail ?? submit.error.message)
+									: submit.error.message}
+							</p>
 						)}
 					</section>
 					{!ended && world.data && (
