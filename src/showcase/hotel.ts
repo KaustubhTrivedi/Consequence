@@ -409,6 +409,74 @@ export const PLAY_COPY = {
 	},
 } as const;
 
+/** The technical check on the start screens (play and judge): server, voice, model and microphone. */
+export const PREFLIGHT_COPY = {
+	heading: "Before you start",
+	status: {
+		ready: "Ready",
+		checking: "Checking",
+		unavailable: "Unavailable",
+		action: "Needs action",
+	},
+	pill: {
+		checking: "Checking…",
+		offline: "Server unreachable",
+		voiceOn: "Voice on",
+		voiceOff: "Text only",
+		live: "Live model",
+		scripted: "Scripted",
+	},
+	server: {
+		label: "Hotel server",
+		checking: "Contacting the server…",
+		ready: "Connected.",
+		down: "Can't reach the server. The shift can't start until it's reachable.",
+		retry: "Retry",
+	},
+	voice: {
+		label: "Voice",
+		on: "Voice is on. You'll talk to people out loud.",
+		off: "Voice is off. You can still type.",
+		unknown: "Unknown until the server is reachable.",
+	},
+	model: {
+		label: "Characters",
+		live: "Live model: people answer in their own words.",
+		scripted:
+			"Scripted mode: no live model, so people follow a written script. Their offers still go through the hotel's rules.",
+		unknown: "Unknown until the server is reachable.",
+	},
+	mic: {
+		label: "Microphone",
+		idle: "Check that your microphone picks you up. Say something when the meter appears.",
+		check: "Check microphone",
+		again: "Check again",
+		listening: "Listening… say something.",
+		heard: "Your microphone picks you up.",
+		silent:
+			"We didn't hear anything. Your microphone may be muted, or the wrong device may be selected. You can still start, and type if needed.",
+		denied: "Microphone permission was denied.",
+		missing: "No microphone was found.",
+		failed: "The microphone could not be opened.",
+		fallback: "You can still type.",
+		level: "Microphone level",
+	},
+	headphones:
+		"Wear headphones if you can, so the people you talk to don't hear themselves through your speakers.",
+	practiceHeading: "Lines to practise",
+	practiceLines: [
+		"I'll pay for the emergency crew.",
+		"I'll move the Lee family to Room 303.",
+		"Please prepare Suite 501 for the wedding party.",
+	],
+	fallback: {
+		offline: "The shift can't start until the server is reachable.",
+		text: "Voice is off: you'll type instead of speak.",
+		noMic: "No working microphone: you can type instead of speak.",
+		scripted: "Scripted mode: people follow a written script.",
+	},
+} as const;
+
 export interface KeyFacts {
 	budget: number;
 	/** Rooms out of service. */

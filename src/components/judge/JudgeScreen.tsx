@@ -6,6 +6,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import { readSavedSentences } from "#/components/play/decisionSentences";
 import { PlayView } from "#/components/play/PlayView";
+import { Preflight } from "#/components/play/Preflight";
 import { startRun } from "#/lib/api";
 import { JUDGE_COPY } from "#/showcase/hotel";
 import { JudgeGraph } from "./JudgeGraph";
@@ -22,14 +23,16 @@ export function JudgeScreen({ timeline }: { timeline?: string }) {
 			<main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-5 p-8">
 				<h1 className="text-3xl font-semibold">{JUDGE_COPY.title}</h1>
 				<p className="text-gray-700">{JUDGE_COPY.intro}</p>
-				<button
-					type="button"
-					onClick={() => start.mutate()}
-					disabled={start.isPending}
-					className="self-start rounded bg-gray-900 px-5 py-2.5 text-white hover:bg-gray-700 disabled:opacity-50"
-				>
-					{start.isPending ? "Starting…" : JUDGE_COPY.start}
-				</button>
+				<Preflight>
+					<button
+						type="button"
+						onClick={() => start.mutate()}
+						disabled={start.isPending}
+						className="self-start rounded bg-gray-900 px-5 py-2.5 text-white hover:bg-gray-700 disabled:opacity-50"
+					>
+						{start.isPending ? "Starting…" : JUDGE_COPY.start}
+					</button>
+				</Preflight>
 				{start.isError && (
 					<p className="text-red-700">Couldn't start: {start.error.message}</p>
 				)}
