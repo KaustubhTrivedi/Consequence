@@ -16,6 +16,7 @@ def test_start_a_run_and_fetch_its_world(tmp_path):
         world = client.get(f"/timelines/{timeline_id}/world")
         assert world.status_code == 200
         body = world.json()
+        assert body["turn"] == 0
         assert len(body["entities"]) == 25
         assert {"id": "room-203", "label": "Room"}.items() <= next(
             e for e in body["entities"] if e["id"] == "room-203"
@@ -50,6 +51,7 @@ def test_submit_a_suggested_action_and_see_its_cascade(tmp_path):
         assert "guest-lee" in body["highlight"] and "room-303" in body["highlight"]
 
         world = client.get(f"/timelines/{timeline_id}/world").json()
+        assert world["turn"] == body["turn"]
         assert next(e for e in world["entities"] if e["id"] == "guest-lee")["props"]["satisfaction"] == 60
 
         missing = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-501"}}

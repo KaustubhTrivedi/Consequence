@@ -90,6 +90,8 @@ class WorldView:
     timeline_id: str
     entities: list[EntityView]
     relationships: list[RelationshipView]
+    # Turn reflected by these entities and relationships (0 for the initial world).
+    turn: int
 
 
 @dataclass(frozen=True)

@@ -87,13 +87,19 @@ def read_history(tx: Transaction, timeline_id: str) -> History:
             {"t": timeline_id},
         )
     }
-    turns = [
-        TurnRecord(
-            t.number, t.sim_time, t.action, t.cascade, rejected_after_turn.pop(t.number - 1, []),
-            highlight(t.cascade, current),
+    for index in reversed(range(len(turns))):
+        turn = turns[index]
+        turns[index] = replace(
+            turn,
+            rejected_before=rejected_after_turn.pop(turn.number - 1, []),
+            highlight=highlight(turn.cascade, current),
         )
-        for t in turns
-    ]
+        # Looking farther back, a link removed by this Turn belongs to an older generation.
+        # An edge with the same type and endpoints in the live world is a different relationship.
+        for event in turn.cascade:
+            for change in event.changes:
+                if change.kind == "unlink":
+                    current.pop((change.property, change.entity, change.before), None)
     trailing = [r for _, group in sorted(rejected_after_turn.items()) for r in group]
     agreed = agreed_in(
         tx,

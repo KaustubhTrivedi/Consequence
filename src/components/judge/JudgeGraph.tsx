@@ -3,16 +3,9 @@
 // what happened on the left.
 
 import { useQuery } from "@tanstack/react-query";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
-import {
-	type Conversation,
-	fetchConversation,
-	fetchHistory,
-	fetchWorld,
-	type TurnRecord,
-	type WorldView,
-} from "#/lib/api";
+import { fetchConversation, fetchHistory, fetchWorld } from "#/lib/api";
 import {
 	actorName,
 	causalDepth,
@@ -24,19 +17,16 @@ import {
 	JUDGE_BANDS,
 	JUDGE_COPY,
 	JUDGE_LEGEND,
+	judgeStages,
+	matchJudgeSnapshot,
 	toGraph,
 } from "#/showcase/hotel";
+import { useCascadePlayback } from "./useCascadePlayback";
 
 // These share the play screen's query keys, so the play view's own refresh after each Turn re-reads them too.
 const playKey = (timelineId: string) => ["play", timelineId];
-
-/** What the graph and caption show: read together, so the two always describe the same moment. */
-interface Shown {
-	world: WorldView;
-	turns: TurnRecord[];
-	index: number;
-	conversation: Conversation | null;
-}
+const controlClass =
+	"rounded border px-2 py-0.5 hover:bg-gray-100 disabled:opacity-40";
 
 export function JudgeGraph({
 	timelineId,
@@ -54,90 +44,94 @@ export function JudgeGraph({
 		queryKey: [...playKey(timelineId), "history"],
 		queryFn: () => fetchHistory(timelineId),
 	});
-	const turns = history.data?.turns ?? [];
-	// Pinned to an earlier Turn, or null to follow the newest one as it commits.
-	const [pinned, setPinned] = useState<number | null>(null);
-	const liveIndex =
-		pinned !== null && pinned < turns.length - 1 ? pinned : turns.length - 1;
-	const liveTurn = liveIndex >= 0 ? turns[liveIndex] : null;
+	const matched = useMemo(
+		() => matchJudgeSnapshot(timelineId, world.data, history.data),
+		[timelineId, world.data, history.data],
+	);
+	const [lastMatched, setLastMatched] = useState(matched);
+	if (matched && matched !== lastMatched) setLastMatched(matched);
+	const shown = matched ?? lastMatched;
+	const worldTurn = world.data?.turn;
+	const historyTurn = history.data
+		? (history.data.turns.at(-1)?.number ?? 0)
+		: undefined;
+	const { refetch: refetchWorld } = world;
+	const { refetch: refetchHistory } = history;
+	const canRefetch =
+		world.fetchStatus === "idle" &&
+		history.fetchStatus === "idle" &&
+		!world.isError &&
+		!history.isError;
 
-	const conversationId = liveTurn?.action.conversation_id ?? null;
-	const conversation = useQuery({
+	useEffect(() => {
+		if (
+			!canRefetch ||
+			worldTurn === undefined ||
+			historyTurn === undefined ||
+			worldTurn === historyTurn
+		)
+			return;
+		// Keep the last consistent view while the older response catches up.
+		const refetch = worldTurn < historyTurn ? refetchWorld : refetchHistory;
+		const timer = setInterval(
+			() => void refetch({ cancelRefetch: false }),
+			350,
+		);
+		return () => clearInterval(timer);
+	}, [canRefetch, historyTurn, refetchHistory, refetchWorld, worldTurn]);
+
+	// The arrows select an Action from the matched history. Earlier Actions use the live world's
+	// surviving graph, so the selected Turn and the live world Turn are labelled separately.
+	const [pinned, setPinned] = useState<number | null>(null);
+	const latest = (shown?.turns.length ?? 0) - 1;
+	const index = pinned === null ? latest : Math.min(pinned, latest);
+	const turn = shown?.turns[index];
+	const following = index === latest;
+
+	const conversationId = turn?.action.conversation_id ?? null;
+	const call = useQuery({
 		queryKey: [...playKey(timelineId), "conversation", conversationId],
 		queryFn: () => fetchConversation(conversationId as string),
 		enabled: conversationId !== null,
-		// A call's character never changes, so one read serves the shift.
 		staleTime: Number.POSITIVE_INFINITY,
 	});
-
-	// The graph and caption change together: while a new world, history or call is on its way, the
-	// previous view stays, so the canvas never shows one Turn's path over another Turn's world.
-	const settled =
-		world.data !== undefined &&
-		history.data !== undefined &&
-		!world.isFetching &&
-		!history.isFetching &&
-		(conversationId === null ||
-			conversation.data?.id === conversationId ||
-			conversation.isError);
-	const shownRef = useRef<Shown | null>(null);
-	if (settled)
-		shownRef.current = {
-			world: world.data as WorldView,
-			turns,
-			index: liveIndex,
-			conversation:
-				conversationId !== null && conversation.data?.id === conversationId
-					? conversation.data
-					: null,
-		};
-	const shown = shownRef.current;
-
-	const turn = shown && shown.index >= 0 ? shown.turns[shown.index] : null;
-	const following = shown ? shown.index === shown.turns.length - 1 : true;
+	const conversation =
+		conversationId !== null && call.data?.id === conversationId
+			? call.data
+			: null;
 
 	const overlay = useMemo(
 		() =>
-			shown && turn
-				? causalOverlay(
-						turn,
-						shown.conversation
-							? {
-									id: shown.conversation.id,
-									character: shown.conversation.character,
-								}
-							: null,
-						shown.world,
-					)
-				: null,
-		[shown, turn],
+			shown && turn ? causalOverlay(turn, conversation, shown.world) : null,
+		[shown, turn, conversation],
 	);
-	const highlighted = useMemo(() => {
-		if (!shown || !turn || !overlay) return [];
-		const known = new Set([
-			...shown.world.entities.map((e) => e.id),
-			...shown.world.relationships.map((r) => r.id),
-		]);
-		return [
-			...overlay.nodes.map((n) => n.id),
-			// Each overlay edge with the nodes it reaches, so every link of the path shows its far end.
-			...overlay.edges.flatMap((e) => [e.id, e.source, e.target]),
-			// The server's own ids for what this Turn changed, already resolved to this Timeline's edges.
-			...turn.highlight.filter((id) => known.has(id)),
-		];
-	}, [shown, turn, overlay]);
+	const stages = useMemo(
+		() =>
+			shown && turn && overlay ? judgeStages(turn, overlay, shown.world) : [],
+		[shown, turn, overlay],
+	);
+	const playback = useCascadePlayback(turn?.action.id ?? null, stages.length);
+	const stage = stages[playback.active];
+	const highlighted = useMemo(
+		() => [
+			...new Set(
+				stages.slice(0, playback.active + 1).flatMap((step) => step.highlight),
+			),
+		],
+		[stages, playback.active],
+	);
 	const graph = useMemo(() => {
 		if (!shown) return null;
 		const base = toGraph(shown.world, { byKind: true });
-		const lit = new Set(highlighted);
-		// A lit node names its kind, so colour is never the only cue.
+		const path = new Set(stages.flatMap((step) => step.highlight));
+		// Nodes on the path also name their kind, so colour is never the only cue.
 		const nodes = [...base.nodes, ...(overlay?.nodes ?? [])].map((n) =>
-			lit.has(n.id) && n.kind && !n.label.startsWith(n.kind)
+			path.has(n.id) && n.kind && !n.label.startsWith(n.kind)
 				? { ...n, label: `${n.kind} · ${n.label}` }
 				: n,
 		);
 		return { nodes, edges: [...base.edges, ...(overlay?.edges ?? [])] };
-	}, [shown, overlay, highlighted]);
+	}, [shown, overlay, stages]);
 	const focusIds = useMemo(() => {
 		const nodes = new Set(graph?.nodes.map((n) => n.id));
 		return highlighted.filter((id) => nodes.has(id));
@@ -148,8 +142,23 @@ export function JudgeGraph({
 			? (sentences[turn.action.id] ??
 				`${actorName(turn.action.actor, shown.world)}: ${describeAction(turn.action, shown.world)}`)
 			: null;
-	const first = turn ? firstMaterialEffect(turn.cascade) : undefined;
-	const gone = turn && shown ? goneLinks(turn.cascade, shown.world) : [];
+	const effect = stage && firstMaterialEffect(stage.events);
+	const caption =
+		stage && effect
+			? `${stage.label} · ${effect.summary}`
+			: turn && `Decision recorded on Turn ${turn.number}.`;
+	const activeEvents = new Set(stage?.events.map((event) => event.id));
+	const list = useRef<HTMLOListElement>(null);
+	const firstActiveEvent = stage?.events[0]?.id;
+	useEffect(() => {
+		const panel = list.current;
+		if (!panel) return;
+		const active = panel.querySelector<HTMLElement>('[data-active="true"]');
+		panel.scrollTop = firstActiveEvent ? (active?.offsetTop ?? 0) : 0;
+	}, [firstActiveEvent]);
+
+	const gone =
+		turn && shown && playback.atEnd ? goneLinks(turn, shown.world) : [];
 
 	return (
 		<div className="flex h-full min-h-0 flex-col">
@@ -163,19 +172,20 @@ export function JudgeGraph({
 							<p className="text-xs font-semibold uppercase tracking-wide text-gray-500">
 								{following ? "Latest decision" : "Earlier decision"} · Turn{" "}
 								{turn.number}
+								{!following && ` · Live world: Turn ${shown.world.turn}`}
 							</p>
 							<span className="ml-auto flex items-center gap-1 text-xs">
 								<button
 									type="button"
 									aria-label="Earlier decision"
-									disabled={shown.index <= 0}
-									onClick={() => setPinned(shown.index - 1)}
+									disabled={index <= 0}
+									onClick={() => setPinned(index - 1)}
 									className="rounded border px-2 py-0.5 hover:bg-gray-100 disabled:opacity-40"
 								>
 									◀
 								</button>
 								<span className="tabular-nums text-gray-600">
-									{shown.index + 1} / {shown.turns.length}
+									{index + 1} / {shown.turns.length}
 								</span>
 								<button
 									type="button"
@@ -184,9 +194,7 @@ export function JudgeGraph({
 									// Reaching the newest Turn follows again, so the next decision is shown as it commits.
 									onClick={() =>
 										setPinned(
-											shown.index + 1 >= shown.turns.length - 1
-												? null
-												: shown.index + 1,
+											index + 1 >= shown.turns.length - 1 ? null : index + 1,
 										)
 									}
 									className="rounded border px-2 py-0.5 hover:bg-gray-100 disabled:opacity-40"
@@ -196,6 +204,7 @@ export function JudgeGraph({
 								{!following && (
 									<button
 										type="button"
+										aria-label="Follow the latest Turn"
 										onClick={() => setPinned(null)}
 										className="rounded bg-gray-900 px-2 py-0.5 text-white hover:bg-gray-700"
 									>
@@ -205,32 +214,96 @@ export function JudgeGraph({
 							</span>
 						</div>
 						<p className="text-lg font-semibold leading-snug">{sentence}</p>
-						{first && (
-							<p className="text-sm font-medium text-teal-800">
-								→ {first.summary}
+						{conversation && (
+							<p className="text-sm text-gray-600">
+								{JUDGE_COPY.callWith}{" "}
+								{actorName(conversation.character, shown.world)}
 							</p>
 						)}
-						<p className="text-sm text-gray-600">
-							{turn.cascade.length}{" "}
-							{turn.cascade.length === 1 ? "consequence" : "consequences"}
-							{shown.conversation
-								? ` · ${JUDGE_COPY.callWith} ${actorName(shown.conversation.character, shown.world)}`
-								: ""}
-						</p>
+						<div className="flex flex-wrap items-center gap-2 text-xs">
+							<ol
+								aria-label="Cascade stages"
+								className="mr-auto flex flex-wrap gap-1"
+							>
+								{stages.map((step, stepIndex) => (
+									<li
+										key={step.label}
+										aria-current={
+											stepIndex === playback.active ? "step" : undefined
+										}
+										className="rounded border border-transparent px-1.5 py-0.5 aria-[current=step]:border-teal-700 aria-[current=step]:bg-teal-50 aria-[current=step]:font-bold"
+									>
+										{stepIndex + 1}. {step.label}
+									</li>
+								))}
+							</ol>
+							<button
+								type="button"
+								aria-label="Replay the selected Turn’s Cascade"
+								onClick={playback.replay}
+								className={controlClass}
+							>
+								Replay
+							</button>
+							{stages.length > 1 && (
+								<>
+									<button
+										type="button"
+										aria-label="Next Cascade stage"
+										onClick={playback.next}
+										disabled={playback.atEnd}
+										className={controlClass}
+									>
+										Next stage
+									</button>
+									<button
+										type="button"
+										aria-label="Show all Cascade stages"
+										onClick={playback.showAll}
+										disabled={playback.atEnd}
+										className={controlClass}
+									>
+										Show all
+									</button>
+								</>
+							)}
+						</div>
+					</>
+				) : (
+					<p className="text-sm text-gray-600">
+						{!shown ? JUDGE_COPY.loadingWorld : JUDGE_COPY.empty}
+					</p>
+				)}
+				<p
+					aria-live="polite"
+					aria-atomic="true"
+					className="text-sm font-medium text-teal-800"
+				>
+					{caption}
+				</p>
+				{shown && turn && (
+					<>
 						{turn.cascade.length > 0 && (
 							<ol
+								ref={list}
 								aria-label="Consequences"
-								className="flex max-h-28 flex-col gap-0.5 overflow-y-auto text-sm text-gray-700"
+								className="relative flex max-h-28 flex-col gap-0.5 overflow-y-auto text-sm text-gray-700"
 							>
 								{turn.cascade.map((event) => (
 									<li
 										key={event.id}
+										data-active={activeEvents.has(event.id) || undefined}
+										className="data-[active=true]:bg-teal-50 data-[active=true]:font-bold"
 										style={{
 											paddingLeft: `${Math.min(causalDepth(event, turn.cascade), 4) * 14}px`,
 										}}
 									>
 										<span className="text-gray-400">
-											{causalDepth(event, turn.cascade) > 0 ? "↳ " : "• "}
+											{activeEvents.has(event.id)
+												? "→ "
+												: causalDepth(event, turn.cascade) > 0
+													? "↳ "
+													: "• "}
 										</span>
 										{event.summary}
 									</li>
@@ -244,19 +317,13 @@ export function JudgeGraph({
 							</p>
 						)}
 					</>
-				) : (
-					<p className="text-sm text-gray-600">
-						{history.isPending ? "Loading…" : JUDGE_COPY.empty}
-					</p>
 				)}
 			</section>
 			<div className="relative min-h-[26rem] flex-1">
-				{world.isPending && (
-					<p className="p-4 text-gray-500">{JUDGE_COPY.loadingWorld}</p>
-				)}
-				{world.isError && !shown && (
+				{!shown && (world.error || history.error) && (
 					<p className="p-4 text-red-700">
-						Couldn't load the world: {world.error.message}
+						Couldn't load the hotel graph.{" "}
+						{(world.error ?? history.error)?.message}
 					</p>
 				)}
 				{graph && (

@@ -9,11 +9,28 @@ import {
 	type CascadeEvent,
 	type ChanceOutcome,
 	type EntityView,
+	type History,
 	PARTICIPANT,
 	type PropValue,
 	type TurnRecord,
 	type WorldView,
 } from "#/lib/api";
+
+/** The live world and history must describe the same committed Turn before judges see either. */
+export function matchJudgeSnapshot(
+	timelineId: string,
+	world: WorldView | undefined,
+	history: History | undefined,
+) {
+	if (
+		world?.timeline_id !== timelineId ||
+		history?.timeline_id !== timelineId ||
+		world.turn !== (history.turns.at(-1)?.number ?? 0)
+	) {
+		return null;
+	}
+	return { world, turns: history.turns };
+}
 
 export const HOTEL_BANDS: BandSpec[] = [
 	{ band: "Policy", row: 0 },
@@ -240,23 +257,92 @@ export function causalOverlay(
 	return { nodes, edges };
 }
 
-/**
- * Link changes of a Turn whose relationship the Timeline's world no longer holds (a later Turn removed
- * it), so the caption can say the canvas shows the hotel as it is now.
- */
-export function goneLinks(
-	cascade: CascadeEvent[],
-	world: WorldView,
-): AppliedChange[] {
+/** Link changes whose original relationships are absent from the live world. */
+export function goneLinks(turn: TurnRecord, world: WorldView): AppliedChange[] {
+	const lit = new Set(turn.highlight);
 	const now = new Set(
-		world.relationships.map((r) => `${r.type}|${r.source}|${r.target}`),
+		world.relationships
+			.filter((r) => lit.has(r.id))
+			.map((r) => relationshipKey(r.type, r.source, r.target)),
 	);
-	return cascade
+	return turn.cascade
 		.flatMap((e) => e.changes)
 		.filter(
 			(c) =>
-				c.kind === "link" && !now.has(`${c.property}|${c.entity}|${c.after}`),
+				c.kind === "link" &&
+				!now.has(relationshipKey(c.property, c.entity, c.after)),
 		);
+}
+
+function relationshipKey(
+	type: string,
+	source: string,
+	target: PropValue | undefined,
+) {
+	return JSON.stringify([type, source, target]);
+}
+
+/** Each stage adds its nodes and edges to the visible causal path. */
+export function judgeStages(
+	turn: TurnRecord,
+	overlay: ReturnType<typeof causalOverlay>,
+	world: WorldView,
+) {
+	const labels = [
+		"Decision",
+		"Direct effects",
+		"Knock-on effects",
+		"Further knock-on effects",
+	];
+	const stages = labels.map((label) => ({
+		label,
+		events: [] as CascadeEvent[],
+		highlight: [] as string[],
+	}));
+	const stageByEvent = new Map<string, (typeof stages)[number]>();
+	const linkEvents = new Map<string, string>();
+	for (const event of turn.cascade) {
+		// Keep the first knock-on depth separate and group the rest to cap playback time.
+		const stage =
+			stages[Math.min(causalDepth(event, turn.cascade) + 1, stages.length - 1)];
+		stage.events.push(event);
+		stageByEvent.set(event.id, stage);
+		for (const change of event.changes) {
+			if (change.kind === "link") {
+				linkEvents.set(
+					relationshipKey(change.property, change.entity, change.after),
+					event.id,
+				);
+			}
+		}
+	}
+	const decision = stages[0];
+	const targets = new Set(Object.values(turn.action.params));
+	for (const entity of world.entities) {
+		if (targets.has(entity.id)) decision.highlight.push(entity.id);
+	}
+	for (const node of overlay.nodes) {
+		(stageByEvent.get(node.id) ?? decision).highlight.push(node.id);
+	}
+	for (const edge of overlay.edges) {
+		(stageByEvent.get(edge.source) ?? decision).highlight.push(
+			edge.id,
+			edge.source,
+			edge.target,
+		);
+	}
+	const lit = new Set(turn.highlight);
+	for (const edge of world.relationships) {
+		if (!lit.has(edge.id)) continue;
+		// History resolves surviving relationships to this Timeline's own ids, including Branch copies.
+		const event = linkEvents.get(
+			relationshipKey(edge.type, edge.source, edge.target),
+		);
+		if (event) stageByEvent.get(event)?.highlight.push(edge.id);
+	}
+	return stages.filter(
+		(stage) => stage === decision || stage.events.length > 0,
+	);
 }
 
 /** How deep an Event sits in its Turn's causal chain: 0 when the decision itself caused it. */
@@ -321,8 +407,7 @@ export const JUDGE_COPY = {
 	loadingWorld: "Loading the hotel graph…",
 	legendNote:
 		"Lit (green) nodes name their kind and, with their edges, are the selected decision's causal path; everything else is dimmed.",
-	staleWorld:
-		"The graph shows the hotel as it is now, so this link no longer appears:",
+	staleWorld: "Original relationships removed from the live world:",
 	callWith: "agreed in a call with",
 };
 
