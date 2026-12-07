@@ -449,6 +449,11 @@ export interface TranscriptLine {
 	refusal?: string;
 }
 
+/** The note beside a line whose agreement wasn't carried out, with the saved refusal reason if there is one. */
+export function notAgreedText(refusal?: string): string {
+	return refusal ? `Not agreed: ${refusal}` : "Not agreed.";
+}
+
 /**
  * Whether a saved line offered an agreement that wasn't carried out: refused, or offered but never confirmed
  * (`pending`: the offer may still be being confirmed, so it isn't counted yet).
@@ -524,6 +529,11 @@ export interface ScriptedResult extends SayResult {
 	participant: string;
 	/** Exchanges of the script still to play. */
 	remaining: number;
+	/**
+	 * The reply states an agreement, but no card was offered for it (the call closed or moved on first). Don't
+	 * play or show the reply as agreed. Optional: an older server doesn't send it.
+	 */
+	agreement_not_offered?: boolean;
 }
 
 /** Longest line the Participant may say in one exchange. */
@@ -598,10 +608,11 @@ export function scriptedStop(error: ApiError): ScriptedStop | null {
 		case "diverged":
 		case "outdated":
 		case "stale":
+		case "closed":
 			return error.code;
 		default:
-			// "closed", or a 409 without a known code: the call isn't open.
-			return "closed";
+			// No code, or one this client doesn't know: don't guess. The caller shows the server's detail.
+			return null;
 	}
 }
 
