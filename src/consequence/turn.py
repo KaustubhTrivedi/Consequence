@@ -77,9 +77,10 @@ def run_turn(
     )
     conversations.link_agreed(tx, recorder.action_id, conversation_id)
     if conversation_id is not None and spoken is None:
-        # A confirmed card's scripted offering line now reads as agreed, as of this Turn. (An implicit commitment saves
-        # its own exchange, and its `agreed_at` doesn't point at an offering line.)
-        conversations.settle_offer(tx, conversation_id, agreed_at, None, recorder.number)
+        # A confirmed card's scripted offering line now reads as agreed. Settled as part of this Turn, it carries the
+        # count before it (as `close_on_end` does), so a Branch forked at this Turn, which has the Action, sees it.
+        # (An implicit commitment saves its own exchange, and its `agreed_at` doesn't point at an offering line.)
+        conversations.settle_offer(tx, conversation_id, agreed_at, None, recorder.number - 1)
 
     queue: deque[tuple[EventSpec, str]] = deque()
 

@@ -373,3 +373,39 @@ def test_a_branch_forked_before_the_agreement_sees_it_only_as_offered(tmp_path):
         branch = client.post(f"/timelines/{timeline}/fork", json={"at_turn": before}).json()["timeline_id"]
         inherited = [c for c in engine.conversations(branch) if c.id == conversation]
         assert [x.agreement for x in inherited[0].transcript] == [None, None, None, "offered"]
+
+
+def test_a_branch_forked_at_the_agreements_own_turn_sees_it_as_agreed(tmp_path):
+    """The acceptance is part of its Turn: a Branch forked at that Turn has the Action, so the line reads as agreed."""
+    with make_client(tmp_path) as client:
+        timeline, conversation = answered(client)
+        client.post(f"/conversations/{conversation}/scripted/next")
+        proposal = client.post(f"/conversations/{conversation}/scripted/next").json()["proposal"]
+        accepted = confirm(client, timeline, conversation, proposal).json()
+        assert accepted["status"] == "accepted"
+        turn = client.get(f"/timelines/{timeline}").json()["turn"]
+
+        branch = client.post(f"/timelines/{timeline}/fork", json={"at_turn": turn}).json()["timeline_id"]
+
+        history = client.get(f"/timelines/{branch}/history").json()["turns"]
+        assert accepted["action_id"] in [t["action"]["id"] for t in history if t.get("action")]
+        inherited = [c for c in client.app.state.engine.conversations(branch) if c.id == conversation]
+        assert [x.agreement for x in inherited[0].transcript] == [None, None, None, "agreed"]
+
+
+def test_a_branch_forked_at_the_turn_a_refusal_followed_sees_the_line_only_as_offered(tmp_path):
+    """A refusal happens between Turns: a Branch forked at the Turn before it has no Rejected Action, nor the outcome."""
+    with make_client(tmp_path) as client:
+        timeline, conversation = answered(client)
+        client.post(f"/conversations/{conversation}/scripted/next")
+        proposal = client.post(f"/conversations/{conversation}/scripted/next").json()["proposal"]
+        client.post(
+            f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-ana", "room": "room-501"}}
+        )
+        assert confirm(client, timeline, conversation, proposal).json()["status"] == "rejected"
+        turn = client.get(f"/timelines/{timeline}").json()["turn"]
+
+        branch = client.post(f"/timelines/{timeline}/fork", json={"at_turn": turn}).json()["timeline_id"]
+
+        inherited = [c for c in client.app.state.engine.conversations(branch) if c.id == conversation]
+        assert [x.agreement for x in inherited[0].transcript] == [None, None, None, "offered"]

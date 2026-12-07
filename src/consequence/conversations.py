@@ -377,8 +377,10 @@ def settle_offer(
 
     `agreed_at` is the Transcript length when the agreement was offered, so its offering line is the one before. Only
     a line saved as "offered" (a scripted Character line, see `scripted.play_next`) is settled, and only once: "agreed"
-    when `reasons` is None, else "not_agreed" with the reasons. The outcome carries the Turn count it was decided at
-    (`after_turn`, or the call's current count), so a Branch forked before it still sees the line as only offered.
+    when `reasons` is None, else "not_agreed" with the reasons. The outcome carries a stamp like any other change to
+    the call, so a Branch forked before it still sees the line as only offered: an acceptance is part of its Turn
+    and is stamped with the count before it (`after_turn`), so a fork at that Turn sees it; a refusal happens between
+    Turns and is stamped with the current count (the default), so a fork at the current Turn doesn't.
     The call need not be open: an ending Turn may close it in the same transaction.
     """
     if agreed_at is None or agreed_at < 1:
