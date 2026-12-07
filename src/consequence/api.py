@@ -568,9 +568,13 @@ def create_app(
           Proposal the engine would refuse (`Engine.dry_run`): the Character service drops it and the Character
           explains, so it is never judged, read back or recorded.
         - A read-back pending and the line is the direct reply to it: the line is judged against the read-back's own
-          offer even if the reply has no Proposal (the Character need not re-send the tool call for a spoken yes to
-          commit; aa8.20). A reply that does carry a Proposal is judged as offered: other terms are a changed offer and
-          the old read-back does not commit.
+          offer, never against a Proposal the Character attached to this reply (the Character need not re-send the
+          tool call for a spoken yes to commit; aa8.20). Committed, it redeems the read-back's own offer, once.
+          A Proposal in the reply is not what the line answers: it is offered as the Character's card only if the
+          read-back is not committed (below); committed or unsure, the Character's reply is never said, card and all.
+        - A pending read-back the engine would now refuse (`Engine.dry_run`: the world changed by a Turn outside the
+          call, say its room was taken) is stale: dropped before the Character replies, so it is never judged,
+          committed or read back again.
         - Not committed, or unjudged (the judge failed, is over a usage limit, or answered malformed): the
           Character's own reply stands, saved as said, and its card is offered. It is the one follow-up.
         - Unsure: the Character's reply is never said. The server's read-back of exactly the offer is saved in its
@@ -593,28 +597,32 @@ def create_app(
             isinstance(attached, commitments.ReadBack) and attached.at == len(snapshot.transcript)
             and last is not None and (last.speaker, last.text) == (snapshot.character, attached.line)
         ) else None
+        timeline_id = snapshot.timeline_id
+        # A stale read-back never commits: one the engine would now refuse is dropped, not judged or read back again.
+        if pending is not None and sim.dry_run(
+            timeline_id, pending.offer.type, pending.offer.params, pending.offer.actor, conversation_id
+        ):
+            pending = None
         draft = service.draft(
             sim, snapshot, text, implicit=True, note=commitments.READ_BACK_NOTE if pending is not None else None
         )
-        timeline_id, proposal = snapshot.timeline_id, draft.proposal
+        proposal = draft.proposal
         if proposal is None and pending is None:
             return finish(sim, conversation_id, timeline_id, save_exchange(sim, draft))
-        # The line answers a pending read-back, so it is judged against that read-back's own offer, whether or not the
-        # Character re-sent the tool call. A reply carrying a Proposal is judged as offered: with other terms it is a
-        # changed offer, and the old read-back does not commit (`pending.offer == offer` below).
-        if proposal is not None:
-            offer, paraphrase = Offer(proposal.type, proposal.params, proposal.actor), proposal.paraphrase
-        else:
+        if pending is not None:
+            # The line answers the pending read-back, so it is judged against that read-back's own offer, whether the
+            # Character re-sent the tool call, sent none, or sent other terms: a newer Proposal never displaces it.
             offer = pending.offer
-            paraphrase = wording.say_names(
+            resent = proposal is not None and Offer(proposal.type, proposal.params, proposal.actor) == offer
+            paraphrase = proposal.paraphrase if resent else wording.say_names(
                 sim.spoken_names(timeline_id), sim.describe_action(timeline_id, offer.type, offer.params, offer.actor)
             )
+        else:
+            offer, paraphrase = Offer(proposal.type, proposal.params, proposal.actor), proposal.paraphrase
         what = {"type": offer.type, "params": offer.params, "actor": offer.actor, "paraphrase": paraphrase}
         offer_terms = commitments.terms(sim, timeline_id, offer)
         try:
-            judgement = commitments.judge(
-                metered_judge(request), offer, offer_terms, draft.line, pending is not None and pending.offer == offer
-            )
+            judgement = commitments.judge(metered_judge(request), offer, offer_terms, draft.line, pending is not None)
         except (ProviderUnavailable, RateLimited):
             judgement = None
         if judgement is None or judgement.verdict == commitments.NOT_COMMITTED:
@@ -657,9 +665,9 @@ def create_app(
                 reply=question, proposal=read_back_card, ended=False, close_reason=None, commitment=verdict,
             )
 
-        # A commitment to exactly the offer just read back redeems the read-back's own offer: one read-back is used
-        # once, whether by its confirmed card or by this line (aa8.16). Anything else is published as a new offer.
-        read_back = pending if pending is not None and pending.offer == offer else None
+        # A commitment to the offer just read back redeems the read-back's own offer: one read-back is used once,
+        # whether by its confirmed card or by this line (aa8.16). A commitment with no read-back is published first.
+        read_back = pending
         if read_back is not None:
             offer_id = read_back.offer_id
         else:
