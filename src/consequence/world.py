@@ -9,6 +9,7 @@ import relate
 from consequence.graph_store import Transaction
 from consequence.results import ChanceOutcome, EntityView, RelationshipView, UnknownTimeline, WorldView
 from consequence.scenario import PARTICIPANT, EntitySpec, EventSpec, RelationshipSpec
+from consequence.timelines import turn_count
 from consequence.schema import check_entity_label, check_identifier, check_relationship_type, public_props
 
 
@@ -60,7 +61,7 @@ def read_world(tx: Transaction, timeline_id: str) -> WorldView:
         RelationshipView(id=row["id"], type=row["type"], source=row["s"], target=row["d"])
         for row in rels
     ]
-    return WorldView(timeline_id, entities, relationships)
+    return WorldView(timeline_id, entities, relationships, turn_count(tx, timeline_id))
 
 
 def entity_label(labels: list[str]) -> str:

@@ -19,6 +19,7 @@ export interface RelationshipView {
 
 export interface WorldView {
 	timeline_id: string;
+	turn: number;
 	entities: EntityView[];
 	relationships: RelationshipView[];
 }

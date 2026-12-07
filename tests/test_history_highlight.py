@@ -94,6 +94,23 @@ def test_a_link_a_later_turn_removed_is_left_out_but_its_entities_stay(store):
     assert second.highlight == ["x", "q", at_edge(engine, main, "r"), "r"]
 
 
+@pytest.mark.parametrize("fork", [False, True])
+def test_an_earlier_turn_does_not_highlight_a_recreated_relationship(store, fork):
+    engine = Engine(store, MOVER)
+    main = engine.start_run(seed=1).timeline_id
+    engine.submit(main, "move", {"to": "q"})
+    timeline = engine.fork(main, 1).timeline_id if fork else main
+    original = at_edge(engine, timeline, "q")
+    engine.submit(timeline, "move", {"to": "r"})
+    engine.submit(timeline, "move", {"to": "q"})
+
+    first, _, latest = engine.history(timeline).turns
+    recreated = at_edge(engine, timeline, "q")
+    assert recreated != original
+    assert first.highlight == ["x", "p", "q"]
+    assert latest.highlight == ["x", "r", recreated, "q"]
+
+
 def test_the_history_endpoint_serves_each_turns_highlight(tmp_path):
     with TestClient(create_app(tmp_path / "api-highlight.rl")) as client:
         timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
@@ -109,8 +126,10 @@ def test_the_history_endpoint_serves_each_turns_highlight(tmp_path):
 
         branch = client.post(f"/timelines/{timeline}/fork", json={"at_turn": 1}).json()["timeline_id"]
         world = client.get(f"/timelines/{branch}/world").json()
+        assert world["timeline_id"] == branch
         branch_edges = {r["id"] for r in world["relationships"]}
         [inherited] = client.get(f"/timelines/{branch}/history").json()["turns"]
+        assert world["turn"] == inherited["number"] == 1
         lit_edges = [i for i in inherited["highlight"] if i not in {e["id"] for e in world["entities"]}]
         assert lit_edges and set(lit_edges) <= branch_edges
         assert not set(lit_edges) & {r["id"] for r in client.get(f"/timelines/{timeline}/world").json()["relationships"]}

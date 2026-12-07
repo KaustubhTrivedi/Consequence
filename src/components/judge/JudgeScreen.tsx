@@ -109,7 +109,11 @@ function Split({
 					)}
 				</section>
 				<section aria-label={JUDGE_COPY.graphPane} className="min-h-0 min-w-0">
-					<JudgeGraph timelineId={timeline} sentences={sentences} />
+					<JudgeGraph
+						key={timeline}
+						timelineId={timeline}
+						sentences={sentences}
+					/>
 				</section>
 			</div>
 		</div>
