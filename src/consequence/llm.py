@@ -242,11 +242,17 @@ def _first_tool_call(calls: Any) -> ToolCall | None:
     return None
 
 
+def _provider(model: str | None = None) -> LLMProvider:
+    """Claude direct when ANTHROPIC_API_KEY is set; otherwise OpenRouter when OPENROUTER_API_KEY is set. `model`, when
+    given, overrides the route's own model (OpenRouter's is CONSEQUENCE_LLM_MODEL or OPENROUTER_MODEL)."""
+    if not os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("OPENROUTER_API_KEY"):
+        return OpenRouterProvider(model=model or os.environ.get("CONSEQUENCE_LLM_MODEL") or OPENROUTER_MODEL)
+    return ClaudeProvider(model=model or CLAUDE_MODEL)
+
+
 def default_provider() -> LLMProvider:
     """Claude direct when ANTHROPIC_API_KEY is set; otherwise OpenRouter when OPENROUTER_API_KEY is set."""
-    if not os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("OPENROUTER_API_KEY"):
-        return OpenRouterProvider(model=os.environ.get("CONSEQUENCE_LLM_MODEL") or OPENROUTER_MODEL)
-    return ClaudeProvider()
+    return _provider()
 
 
 def judge_provider() -> LLMProvider:
@@ -255,9 +261,4 @@ def judge_provider() -> LLMProvider:
     The id follows the route: OpenRouter ids (`anthropic/claude-haiku-5.5`) with only OPENROUTER_API_KEY,
     Anthropic's own (`claude-haiku-5-5`) with ANTHROPIC_API_KEY. Unset, the judge uses the Characters' model.
     """
-    model = os.environ.get("CONSEQUENCE_JUDGE_MODEL")
-    if not model:
-        return default_provider()
-    if not os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("OPENROUTER_API_KEY"):
-        return OpenRouterProvider(model=model)
-    return ClaudeProvider(model=model)
+    return _provider(os.environ.get("CONSEQUENCE_JUDGE_MODEL") or None)
