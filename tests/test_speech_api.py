@@ -1,18 +1,22 @@
 """Speech through the HTTP API, with temporary stores and no network."""
 
 import json
+import os
 
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
 
+from consequence import speech
 from consequence.api import create_app
 from consequence.llm import ChatReply
+from consequence.scenarios.hotel import HOTEL
 
 API_KEY = "server-only-test-secret"
 LEAD = "guest-vip-lead"
 REPLY = "Floor 3 works for us."
 AUDIO = b"fake mp3 bytes"
+VOICES = {character.entity: character.voice for character in HOTEL.characters}
 
 def quiet(client, timeline):
     """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
@@ -27,8 +31,8 @@ class FakeSpeech:
     def mint_token(self):
         return "sutkn_example"
 
-    def synthesize(self, character, text):
-        assert (character, text) == (LEAD, REPLY)
+    def synthesize(self, character, text, voice=None):
+        assert (character, text, voice) == (LEAD, REPLY, VOICES[LEAD])
         return AUDIO
 
 
@@ -48,9 +52,9 @@ def client(tmp_path):
         yield client
 
 
-def open_call(client):
+def open_call(client, character=LEAD):
     timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
-    response = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD})
+    response = client.post(f"/timelines/{timeline}/conversations", json={"character": character})
     assert response.status_code == 201
     return response.json()["id"]
 
@@ -117,12 +121,11 @@ def test_default_capabilities_reflect_configured_keys(tmp_path, monkeypatch, voi
 @pytest.fixture
 def elevenlabs(monkeypatch, tmp_path):
     monkeypatch.setenv("ELEVENLABS_API_KEY", API_KEY)
-    monkeypatch.delenv("ELEVENLABS_VOICE_ID", raising=False)
-    monkeypatch.delenv("ELEVENLABS_VOICE_GUEST_VIP_LEAD", raising=False)
+    for name in list(os.environ):
+        if name.startswith("ELEVENLABS_VOICE_"):
+            monkeypatch.delenv(name)
 
     def connect(handler):
-        from consequence import speech
-
         transport = httpx2.MockTransport(handler)
         monkeypatch.setattr(speech, "elevenlabs_client", lambda: httpx2.Client(transport=transport))
         return TestClient(create_app(tmp_path / "api.rl", provider=FakeChat()))
@@ -144,18 +147,7 @@ def test_elevenlabs_token_response_exposes_only_the_single_use_token(elevenlabs)
         assert API_KEY not in str(response.headers)
 
 
-@pytest.mark.parametrize(
-    ("character_voice", "default_voice", "expected_voice"),
-    [(None, None, "JBFqnCBsd6RMkjVDRZzb"), (None, "fallback", "fallback"), ("lead", "fallback", "lead")],
-)
-def test_elevenlabs_uses_flash_and_the_configured_voice(
-    elevenlabs, monkeypatch, character_voice, default_voice, expected_voice
-):
-    if character_voice:
-        monkeypatch.setenv("ELEVENLABS_VOICE_GUEST_VIP_LEAD", character_voice)
-    if default_voice:
-        monkeypatch.setenv("ELEVENLABS_VOICE_ID", default_voice)
-
+def tts_handler(expected_voice):
     def render(request):
         assert request.method == "POST"
         assert request.url.path == f"/v1/text-to-speech/{expected_voice}/stream"
@@ -164,13 +156,79 @@ def test_elevenlabs_uses_flash_and_the_configured_voice(
         assert json.loads(request.content) == {"text": REPLY, "model_id": "eleven_flash_v2_5"}
         return httpx2.Response(200, content=AUDIO, headers={"xi-api-key": API_KEY, "content-type": "audio/mpeg"})
 
-    with elevenlabs(render) as client:
-        conversation = open_call(client)
+    return render
+
+
+def test_every_character_has_its_own_voice():
+    voices = list(VOICES.values())
+    assert set(VOICES) == {"staff-maintenance", "guest-lee", "staff-housekeeper", "guest-vip-lead"}
+    assert all(voices)
+    assert len(set(voices)) == len(voices)
+    # The fallback, used by Characters without a voice and the speech check script, sounds like none of them.
+    assert speech.DEFAULT_VOICE_ID not in voices
+
+
+@pytest.mark.parametrize("character", sorted(VOICES))
+def test_each_character_speaks_in_its_own_voice(elevenlabs, character):
+    with elevenlabs(tts_handler(VOICES[character])) as client:
+        conversation = open_call(client, character)
         say(client, conversation)
         response = synthesize(client, conversation, REPLY)
         assert response.status_code == 200
         assert response.content == AUDIO
         assert API_KEY not in str(response.headers)
+
+
+@pytest.mark.parametrize(
+    ("character_voice", "default_voice", "expected_voice"),
+    [(None, None, VOICES[LEAD]), (None, "fallback", VOICES[LEAD]), ("lead", "fallback", "lead")],
+)
+def test_an_environment_override_wins_over_the_characters_voice(
+    elevenlabs, monkeypatch, character_voice, default_voice, expected_voice
+):
+    if character_voice:
+        monkeypatch.setenv("ELEVENLABS_VOICE_GUEST_VIP_LEAD", character_voice)
+    if default_voice:
+        monkeypatch.setenv("ELEVENLABS_VOICE_ID", default_voice)
+
+    with elevenlabs(tts_handler(expected_voice)) as client:
+        conversation = open_call(client)
+        say(client, conversation)
+        assert synthesize(client, conversation, REPLY).status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("character", "voice", "env", "expected"),
+    [
+        ("guest-lee", "lee-voice", {}, "lee-voice"),
+        ("guest-lee", "lee-voice", {"ELEVENLABS_VOICE_GUEST_LEE": "override"}, "override"),
+        ("guest-lee", "lee-voice", {"ELEVENLABS_VOICE_ID": "fallback"}, "lee-voice"),
+        ("guest-lee", None, {"ELEVENLABS_VOICE_ID": "fallback"}, "fallback"),
+        ("unknown-character", None, {}, speech.DEFAULT_VOICE_ID),
+        (None, None, {}, speech.DEFAULT_VOICE_ID),
+        (None, None, {"ELEVENLABS_VOICE_ID": "fallback"}, "fallback"),
+        ("staff.odd uid", None, {"ELEVENLABS_VOICE_STAFF_ODD_UID": "odd"}, "odd"),
+    ],
+)
+def test_voice_resolution_order(monkeypatch, character, voice, env, expected):
+    for name in list(os.environ):
+        if name.startswith("ELEVENLABS_VOICE_"):
+            monkeypatch.delenv(name)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    assert speech.voice_for(character, voice) == expected
+
+
+def test_an_unknown_character_falls_back_to_the_default_voice(monkeypatch):
+    monkeypatch.setenv("ELEVENLABS_API_KEY", API_KEY)
+    for name in list(os.environ):
+        if name.startswith("ELEVENLABS_VOICE_"):
+            monkeypatch.delenv(name)
+    transport = httpx2.MockTransport(tts_handler(speech.DEFAULT_VOICE_ID))
+    monkeypatch.setattr(speech, "elevenlabs_client", lambda: httpx2.Client(transport=transport))
+
+    assert speech.ElevenLabsSpeechProvider().synthesize("unknown-character", REPLY) == AUDIO
 
 
 @pytest.mark.parametrize("operation", ["token", "synthesize"])

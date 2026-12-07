@@ -252,6 +252,9 @@ class Character:
     # after the schema check and before preconditions, and records a refusal as a Rejected Action. The default
     # allows every agreement the concession scope and `action_types` allow.
     agreement_limits: Callable[[WorldReader, str, dict[str, Any]], list[str]] = _no_limits
+    # The voice the Character speaks in: a speech provider's voice id. The engine never reads it; the API passes it to
+    # speech synthesis, where an environment override still wins. None: the provider's default voice.
+    voice: str | None = None
 
 
 def _no_suggestions(world: WorldReader) -> list[SuggestedAction]:

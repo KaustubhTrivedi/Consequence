@@ -34,7 +34,7 @@ class NoSpeech:
     def mint_token(self):
         raise AssertionError("no voice in scripted mode")
 
-    def synthesize(self, character, text):
+    def synthesize(self, character, text, voice=None):
         raise AssertionError("no voice in scripted mode")
 
 

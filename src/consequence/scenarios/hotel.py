@@ -1020,6 +1020,13 @@ LEES = "guest-lee"
 HOUSEKEEPER = "staff-housekeeper"
 LEAD = "guest-vip-lead"
 
+# Each Character's ElevenLabs voice: premade voices from ElevenLabs' default library, all different from each other and
+# from the fallback voice (George). ELEVENLABS_VOICE_<UID> overrides one at run time (see README, Voice Conversations).
+TECHNICIAN_VOICE = "nPczCjzI2devNBz1zQrb"  # Brian: deep, steady American man
+LEES_VOICE = "cgSgspJ2msm6clMCkdW9"  # Jessica: expressive American woman (Mrs Lee)
+HOUSEKEEPER_VOICE = "pFZP5JQG7iQjIQuC4Bku"  # Lily: warm British woman
+LEAD_VOICE = "onwK4e9ZLuTAKqWW03F9"  # Daniel: composed British man
+
 # Personas say who each Character is, never who placed the call (the Conversation's opened_by says that).
 # A concession scope names Action types only. Which staff member, guest or policy a Character may agree to is held
 # by its agreement limits (below), which the engine checks on every agreement made in a call.
@@ -1578,6 +1585,7 @@ HOTEL = Scenario(
             script=TECHNICIAN_SCRIPT,
             participant_action_types=("call_contractor", "assign_staff"),
             agreement_limits=technician_limits,
+            voice=TECHNICIAN_VOICE,
         ),
         Character(
             LEES,
@@ -1589,6 +1597,7 @@ HOTEL = Scenario(
             script=LEES_SCRIPT,
             participant_action_types=("relocate_guest", "compensate_guest", "override_policy"),
             agreement_limits=lees_limits,
+            voice=LEES_VOICE,
         ),
         # The housekeeper never rings: the trainee reaches her.
         Character(
@@ -1600,6 +1609,7 @@ HOTEL = Scenario(
             script=HOUSEKEEPER_SCRIPT,
             participant_action_types=("assign_staff", "override_policy"),
             agreement_limits=housekeeper_limits,
+            voice=HOUSEKEEPER_VOICE,
         ),
         Character(
             LEAD,
@@ -1612,6 +1622,7 @@ HOTEL = Scenario(
             script=LEAD_SCRIPT,
             participant_action_types=("compensate_guest",),
             agreement_limits=lead_limits,
+            voice=LEAD_VOICE,
         ),
     ),
 )

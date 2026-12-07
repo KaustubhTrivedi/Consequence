@@ -43,7 +43,11 @@ services:
       CONSEQUENCE_LLM_MODEL: ${CONSEQUENCE_LLM_MODEL:-}
       CONSEQUENCE_JUDGE_MODEL: ${CONSEQUENCE_JUDGE_MODEL:-}
       ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      # Each Character has its own built-in voice; these override one (README, Voice Conversations).
       ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-}
+      ELEVENLABS_VOICE_STAFF_MAINTENANCE: ${ELEVENLABS_VOICE_STAFF_MAINTENANCE:-}
+      ELEVENLABS_VOICE_GUEST_LEE: ${ELEVENLABS_VOICE_GUEST_LEE:-}
+      ELEVENLABS_VOICE_STAFF_HOUSEKEEPER: ${ELEVENLABS_VOICE_STAFF_HOUSEKEEPER:-}
       ELEVENLABS_VOICE_GUEST_VIP_LEAD: ${ELEVENLABS_VOICE_GUEST_VIP_LEAD:-}
       # Usage limits: the deployment is public and spends these keys. Per visitor, per minute, on the
       # endpoints that call a provider; daily caps across everyone (UTC). When a daily cap is reached,

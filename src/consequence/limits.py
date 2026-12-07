@@ -223,6 +223,6 @@ class MeteredSpeech:
         self._limits.spend(self._client, SPEECH_TOKENS)
         return self._provider.mint_token()
 
-    def synthesize(self, character: str, text: str) -> bytes:
+    def synthesize(self, character: str, text: str, voice: str | None = None) -> bytes:
         self._limits.spend(self._client, SPEECH_CHARS, len(text))
-        return self._provider.synthesize(character, text)
+        return self._provider.synthesize(character, text, voice)

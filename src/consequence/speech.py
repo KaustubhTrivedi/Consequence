@@ -12,6 +12,8 @@ import httpx2
 ELEVENLABS_API = "https://api.elevenlabs.io/v1"
 SCRIBE_URL = "wss://api.elevenlabs.io/v1/speech-to-text/realtime"
 FLASH_MODEL = "eleven_flash_v2_5"
+# George, an ElevenLabs premade voice. The fallback for Characters without a voice and for the speech check script, so
+# a Scenario's Character voices should all differ from it.
 DEFAULT_VOICE_ID = "JBFqnCBsd6RMkjVDRZzb"
 
 
@@ -29,9 +31,23 @@ class SpeechProvider(Protocol):
         """Mint one short-lived token for a Scribe Realtime session."""
         ...
 
-    def synthesize(self, character: str, text: str) -> bytes:
-        """Return an MP3 for a Character's line."""
+    def synthesize(self, character: str, text: str, voice: str | None = None) -> bytes:
+        """Return an MP3 for a Character's line, spoken in `voice_for(character, voice)`; `voice` is the Character's
+        own voice from its Scenario."""
         ...
+
+
+def voice_override_variable(character: str) -> str:
+    """The environment variable that overrides a Character's voice: ELEVENLABS_VOICE_ plus its uid, uppercased, with
+    every character other than A-Z, 0-9 and _ replaced by an underscore."""
+    return "ELEVENLABS_VOICE_" + re.sub(r"[^A-Z0-9_]", "_", character.upper())
+
+
+def voice_for(character: str | None, voice: str | None = None) -> str:
+    """The voice id a line is spoken in, first set wins: the Character's ELEVENLABS_VOICE_<UID> override, the
+    Character's own `voice` (from its Scenario), ELEVENLABS_VOICE_ID, then DEFAULT_VOICE_ID."""
+    override = os.environ.get(voice_override_variable(character)) if character is not None else None
+    return override or voice or os.environ.get("ELEVENLABS_VOICE_ID") or DEFAULT_VOICE_ID
 
 
 def elevenlabs_client() -> httpx2.Client:
@@ -88,13 +104,10 @@ class ElevenLabsSpeechProvider:
 
     @contextmanager
     def stream_speech(
-        self, text: str, *, output_format: str, character: str | None = None
+        self, text: str, *, output_format: str, character: str | None = None, voice: str | None = None
     ) -> Iterator[httpx2.Response]:
         """Use the same Flash request for MP3 delivery and the PCM verifier."""
-        voice = os.environ.get("ELEVENLABS_VOICE_ID") or DEFAULT_VOICE_ID
-        if character is not None:
-            suffix = re.sub(r"[^A-Z0-9_]", "_", character.upper())
-            voice = os.environ.get(f"ELEVENLABS_VOICE_{suffix}") or voice
+        voice = voice_for(character, voice)
         with elevenlabs_client() as client, provider_errors("speech synthesis"):
             with client.stream(
                 "POST",
@@ -106,8 +119,8 @@ class ElevenLabsSpeechProvider:
                 response.raise_for_status()
                 yield response
 
-    def synthesize(self, character: str, text: str) -> bytes:
-        with self.stream_speech(text, output_format="mp3_22050_32", character=character) as response:
+    def synthesize(self, character: str, text: str, voice: str | None = None) -> bytes:
+        with self.stream_speech(text, output_format="mp3_22050_32", character=character, voice=voice) as response:
             content_type = response.headers.get("content-type", "").split(";", 1)[0].strip()
             if content_type and content_type not in {"audio/mpeg", "application/octet-stream"}:
                 raise SpeechError("ElevenLabs returned an unexpected audio format.")

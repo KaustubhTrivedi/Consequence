@@ -270,14 +270,16 @@ def create_app(
     def synthesize(body: SynthesisRequest, request: Request) -> Response:
         speech = metered_speech(request)
         require_speech(speech)
+        sim = engine(request)
         try:
-            call = engine(request).conversation(body.conversation_id)
+            call = sim.conversation(body.conversation_id)
         except UnknownConversation:
             raise HTTPException(403, "The Character did not say this line in the Conversation.") from None
         if not any(line.speaker == call.character and line.text == body.text for line in call.transcript):
             raise HTTPException(403, "The Character did not say this line in the Conversation.")
+        voice = conversations.character(sim.scenario, call.character).voice
         try:
-            audio = speech.synthesize(call.character, body.text)
+            audio = speech.synthesize(call.character, body.text, voice)
         except DailyCapReached:
             raise HTTPException(503, SPEECH_UNAVAILABLE) from None
         except SpeechError as err:
