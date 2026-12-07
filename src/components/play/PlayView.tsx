@@ -1,7 +1,7 @@
 // The play screen for one Timeline: voice plus a light view. Judge mode shows this same view beside the graph.
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	fetchCalls,
 	fetchHistory,
@@ -115,6 +115,8 @@ function TimelinePlay({
 
 	// The decision that committed last in this tab: "What changed" shows its impact until the next one.
 	const [lastDecision, setLastDecision] = useState<string | null>(null);
+	// Where focus goes when the trainee dismisses it.
+	const playColumn = useRef<HTMLDivElement>(null);
 
 	const { cards, close, dismiss } = useCallCards(
 		calls.isSuccess ? calls.data.current : undefined,
@@ -160,7 +162,11 @@ function TimelinePlay({
 				<Facts facts={world.data ? keyFacts(world.data) : undefined} />
 			</header>
 			<div className="grid gap-5 @3xl:grid-cols-[minmax(0,1fr)_18rem]">
-				<div className="flex min-w-0 flex-col gap-4">
+				<div
+					ref={playColumn}
+					tabIndex={-1}
+					className="flex min-w-0 flex-col gap-4 rounded focus-visible:outline-2 focus-visible:outline-gray-900"
+				>
 					{status.data && ended && (
 						<ShiftSummary
 							status={status.data}
@@ -194,9 +200,17 @@ function TimelinePlay({
 				<aside className="flex min-w-0 flex-col gap-5">
 					<DecisionImpact
 						actionId={lastDecision}
-						turns={history.data?.turns}
+						history={history.data}
 						world={world.data}
 						unavailable={history.isError || world.isError}
+						// Joins a fetch already on its way rather than restarting it.
+						onBehind={(behind) => {
+							if (behind.includes("history"))
+								void history.refetch({ cancelRefetch: false });
+							if (behind.includes("world"))
+								void world.refetch({ cancelRefetch: false });
+						}}
+						focusAfterDismiss={playColumn}
 					/>
 					<Waiting waiting={calls.data?.waiting ?? []} />
 					<Reachable

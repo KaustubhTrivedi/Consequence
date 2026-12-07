@@ -5,6 +5,7 @@
 
 import type {
 	AppliedChange,
+	History,
 	PropValue,
 	RelationshipView,
 	TurnRecord,
@@ -36,20 +37,53 @@ export interface DecisionImpact {
 	people: ImpactLine[];
 }
 
+/** Which of the two separately fetched snapshots is out of date, so it can be fetched again. */
+export type Behind = "world" | "history";
+
 /**
- * The impact of the decision with this Action id, or null while it can't be told yet: the history doesn't
- * hold its Turn, or the world hasn't caught up with the latest Turn (the two are fetched separately).
+ * Where working out a decision's impact stands. Not ready while the history and world don't describe the
+ * same moment; `behind` names the snapshot to fetch again. `verified` is true when the world said which Turn
+ * it shows and that Turn is the history's last, so the result can't change later; without that the result
+ * rests on the world showing the last Turn's changes, and may be corrected by a later fetch.
+ */
+export type ImpactReading =
+	| { ready: true; impact: DecisionImpact; verified: boolean }
+	| { ready: false; behind: Behind[] };
+
+/**
+ * The Turn the world view shows (0 before any), when the API sends it. Read loosely so this works both
+ * before and after `WorldView` declares the field.
+ */
+export function worldTurn(world: WorldView): number | undefined {
+	const turn = (world as { turn?: unknown }).turn;
+	return typeof turn === "number" ? turn : undefined;
+}
+
+/**
+ * The impact of the decision with this Action id, once the history and the world describe the same moment:
+ * the same Timeline, the history holding the decision's Turn, and the world showing the history's last
+ * Turn (by its Turn number when the world says it; otherwise by showing that Turn's changes).
  */
 export function decisionImpact(
 	actionId: string,
-	turns: TurnRecord[],
+	history: Pick<History, "timeline_id" | "turns">,
 	world: WorldView,
-): DecisionImpact | null {
+): ImpactReading {
+	if (history.timeline_id !== world.timeline_id)
+		return { ready: false, behind: ["history", "world"] };
+	const { turns } = history;
 	const index = turns.findIndex((t) => t.action.id === actionId);
-	if (index === -1) return null;
-	const turn = turns[index];
-	if (!worldReflects(world, turns[turns.length - 1])) return null;
+	const last = turns.length > 0 ? turns[turns.length - 1].number : 0;
+	const shown = worldTurn(world);
+	if (shown !== undefined && shown > last)
+		return { ready: false, behind: ["history"] };
+	if (index === -1) return { ready: false, behind: ["history"] };
+	if (shown !== undefined && shown < last)
+		return { ready: false, behind: ["world"] };
+	if (shown === undefined && !worldReflects(world, turns[turns.length - 1]))
+		return { ready: false, behind: ["world"] };
 
+	const turn = turns[index];
 	let after = world;
 	for (const later of turns.slice(index + 1).reverse())
 		after = undoTurn(after, later);
@@ -57,10 +91,15 @@ export function decisionImpact(
 
 	const effect = firstMaterialEffect(turn.cascade);
 	return {
-		turn: turn.number,
-		happened: effect && effect.type !== CLOCK_ADVANCED ? effect.summary : null,
-		facts: factLines(before, after),
-		people: peopleLines(turn, after),
+		ready: true,
+		verified: shown !== undefined,
+		impact: {
+			turn: turn.number,
+			happened:
+				effect && effect.type !== CLOCK_ADVANCED ? effect.summary : null,
+			facts: factLines(before, after),
+			people: peopleLines(turn, after),
+		},
 	};
 }
 

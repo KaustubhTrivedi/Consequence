@@ -2,9 +2,10 @@
 // It stays until the next decision or until dismissed. It sits beside the call, never over it.
 
 import { X } from "lucide-react";
-import { useMemo, useState } from "react";
-import type { TurnRecord, WorldView } from "#/lib/api";
+import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import type { History, WorldView } from "#/lib/api";
 import {
+	type Behind,
 	decisionImpact,
 	IMPACT_COPY,
 	type DecisionImpact as Impact,
@@ -15,33 +16,62 @@ import {
 
 export function DecisionImpact({
 	actionId,
-	turns,
+	history,
 	world,
 	unavailable,
+	onBehind,
+	focusAfterDismiss,
 }: {
 	/** The decision that just committed, or null before the first one. */
 	actionId: string | null;
-	turns: TurnRecord[] | undefined;
+	history: History | undefined;
 	world: WorldView | undefined;
 	/** The history or world couldn't be loaded. */
 	unavailable: boolean;
+	/** Asked to fetch a snapshot again when it is out of step with the other. */
+	onBehind: (behind: Behind[]) => void;
+	/**
+	 * Where focus goes when the summary is dismissed: the open call's own focus target inside it when there is
+	 * one, otherwise this element itself (give it tabIndex -1).
+	 */
+	focusAfterDismiss: RefObject<HTMLElement | null>;
 }) {
-	const computed = useMemo(
+	const reading = useMemo(
 		() =>
-			actionId && turns && world
-				? decisionImpact(actionId, turns, world)
+			actionId && history && world
+				? decisionImpact(actionId, history, world)
 				: null,
-		[actionId, turns, world],
+		[actionId, history, world],
 	);
-	// What a decision changed doesn't change afterwards: once worked out it is kept, so a later refetch can't
-	// blank it or have it announced again.
+	// Each new pair of snapshots that is still out of step asks once for the one behind to be fetched again.
+	const askAgain = useRef(onBehind);
+	askAgain.current = onBehind;
+	useEffect(() => {
+		if (reading && !reading.ready) askAgain.current(reading.behind);
+	}, [reading]);
+
+	// A result the world's Turn number confirms can't change afterwards: it is kept, so a later refetch can't
+	// blank it or have it announced again. An unconfirmed one follows the data until it is confirmed.
 	const [kept, setKept] = useState<{ id: string; impact: Impact } | null>(null);
-	if (actionId && computed && kept?.id !== actionId)
-		setKept({ id: actionId, impact: computed });
-	const impact = actionId && kept?.id === actionId ? kept.impact : null;
+	if (actionId && reading?.ready && reading.verified && kept?.id !== actionId)
+		setKept({ id: actionId, impact: reading.impact });
+	const impact =
+		actionId && kept?.id === actionId
+			? kept.impact
+			: reading?.ready
+				? reading.impact
+				: null;
 
 	const [dismissed, setDismissed] = useState<string | null>(null);
 	const open = actionId !== null && dismissed !== actionId;
+
+	const dismiss = () => {
+		setDismissed(actionId);
+		// The dismiss button is about to go: focus moves to the call (or the play column), not to the page.
+		const area = focusAfterDismiss.current;
+		const call = area?.querySelector<HTMLElement>('section[tabindex="-1"]');
+		(call ?? area)?.focus();
+	};
 
 	return (
 		<section
@@ -53,24 +83,24 @@ export function DecisionImpact({
 						"sr-only"
 			}
 		>
-			{/* Always mounted, so screen readers hear each new summary once, when it arrives. */}
+			{/* The one live region, always mounted: the waiting line, then the summary, each heard once. */}
 			{/* biome-ignore lint/a11y/useSemanticElements: <output> allows only phrasing content, and the summary holds a heading and a list */}
 			<div role="status" aria-live="polite">
-				{open && impact && (
-					<div key={actionId} className="impact-flash -mx-3 -my-2 px-3 py-2">
-						<ImpactBody impact={impact} />
-					</div>
-				)}
+				{open &&
+					(impact ? (
+						<div key={actionId} className="impact-flash -mx-3 -my-2 px-3 py-2">
+							<ImpactBody impact={impact} />
+						</div>
+					) : (
+						<p className="pr-7 text-gray-600">
+							{unavailable ? IMPACT_COPY.unavailable : IMPACT_COPY.pending}
+						</p>
+					))}
 			</div>
-			{open && !impact && (
-				<p className="pr-7 text-gray-600">
-					{unavailable ? IMPACT_COPY.unavailable : IMPACT_COPY.pending}
-				</p>
-			)}
 			{open && (
 				<button
 					type="button"
-					onClick={() => setDismissed(actionId)}
+					onClick={dismiss}
 					aria-label={IMPACT_COPY.dismiss}
 					className="absolute top-1.5 right-1.5 rounded p-1 text-gray-600 hover:bg-gray-100 hover:text-gray-900"
 				>

@@ -9,12 +9,31 @@ import type {
 	WorldView,
 } from "#/lib/api";
 import {
+	type DecisionImpact,
 	decisionImpact,
+	type ImpactReading,
 	isQuiet,
 	signed,
 	undoTurn,
 	worldReflects,
 } from "./decisionImpact.ts";
+
+// The API's world view says which Turn it shows. Declared here too, so the fixtures type-check whether or not
+// WorldView itself declares the field yet.
+type TurnedWorld = WorldView & { turn: number };
+
+/** The same world without its Turn number, as an API that doesn't send one would give it. */
+const unnumbered = (world: TurnedWorld): WorldView =>
+	({ ...world, turn: undefined }) as unknown as WorldView;
+
+const historyOf = (...turns: TurnRecord[]) => ({ timeline_id: "t1", turns });
+
+/** The impact, failing the test when it isn't ready. */
+function ready(reading: ImpactReading): DecisionImpact {
+	assert.equal(reading.ready, true, JSON.stringify(reading));
+	if (!reading.ready) throw new Error("not ready");
+	return reading.impact;
+}
 
 // A small hotel: one flooded room with the Lee family still in it, two free rooms, a housekeeper.
 function room(number: number, flooded = false): EntityView {
@@ -30,8 +49,9 @@ function room(number: number, flooded = false): EntityView {
 	};
 }
 
-const START: WorldView = {
+const START: TurnedWorld = {
 	timeline_id: "t1",
+	turn: 0,
 	entities: [
 		{
 			id: "hotel",
@@ -109,7 +129,7 @@ function turn(number: number, cascade: CascadeEvent[]): TurnRecord {
 }
 
 /** Applies a Turn's changes forward, as the engine would, so fixtures stay consistent. */
-function apply(world: WorldView, t: TurnRecord): WorldView {
+function apply(world: TurnedWorld, t: TurnRecord): TurnedWorld {
 	const entities = world.entities.map((e) => ({ ...e, props: { ...e.props } }));
 	let relationships = [...world.relationships];
 	for (const c of t.cascade.flatMap((e) => e.changes)) {
@@ -133,7 +153,7 @@ function apply(world: WorldView, t: TurnRecord): WorldView {
 					),
 			);
 	}
-	return { ...world, entities, relationships };
+	return { ...world, turn: t.number, entities, relationships };
 }
 
 // Move the Lee family out of the flooded room into 301, with compensation.
@@ -164,33 +184,44 @@ const relocation = turn(1, [
 	clock(),
 ]);
 
+// A second decision: overtime for the housekeeper.
+const overtime = turn(2, [
+	event("overtime_paid", "Paid 300 overtime", [
+		set("hotel", "budget", 3800, 3500),
+		set("staff-housekeeper", "fatigue", 0, 10),
+	]),
+	clock(),
+]);
+
 describe("decisionImpact", () => {
 	test("says what happened and how the numbers moved", () => {
 		const world = apply(START, relocation);
-		const impact = decisionImpact("a1", [relocation], world);
-		assert.ok(impact);
+		const reading = decisionImpact("a1", historyOf(relocation), world);
+		const impact = ready(reading);
+		assert.equal(reading.ready && reading.verified, true);
 		assert.equal(impact.turn, 1);
 		assert.equal(impact.happened, "Lee family moved to Room 301");
 		assert.deepEqual(
 			impact.facts.map((f) => [f.label, f.from, f.to, f.change]),
 			[
-				["Budget", "5,000", "3,800", "−1,200"],
-				["Rooms free to offer", "2", "1", "−1"],
-				["Guests stranded", "1", "0", "−1"],
+				["Budget", "5,000", "3,800", "\u22121,200"],
+				["Rooms free to offer", "2", "1", "\u22121"],
+				["Guests stranded", "1", "0", "\u22121"],
 			],
 		);
 		// Satisfaction went 70 → 60 → 65 within the Turn: one line, first value to last.
 		assert.deepEqual(
 			impact.people.map((p) => [p.label, p.from, p.to, p.change]),
-			[["Lee family satisfaction", "70", "65", "−5"]],
+			[["Lee family satisfaction", "70", "65", "\u22125"]],
 		);
 		assert.equal(isQuiet(impact), false);
 	});
 
 	test("a decision that moved nothing but the clock is quiet", () => {
 		const quiet = turn(1, [clock()]);
-		const impact = decisionImpact("a1", [quiet], START);
-		assert.ok(impact);
+		const impact = ready(
+			decisionImpact("a1", historyOf(quiet), apply(START, quiet)),
+		);
 		assert.equal(impact.happened, null);
 		assert.deepEqual(impact.facts, []);
 		assert.deepEqual(impact.people, []);
@@ -207,31 +238,17 @@ describe("decisionImpact", () => {
 			]),
 			clock(),
 		]);
-		const impact = decisionImpact("a1", [back], START);
-		assert.ok(impact);
+		const impact = ready(
+			decisionImpact("a1", historyOf(back), apply(START, back)),
+		);
 		assert.equal(impact.happened, "Housekeeper is more tired");
 		assert.deepEqual(impact.people, []);
 	});
 
-	test("waits while the history doesn't hold the decision yet", () => {
-		assert.equal(decisionImpact("a1", [], START), null);
-	});
-
-	test("waits while the world was fetched before the Turn committed", () => {
-		assert.equal(decisionImpact("a1", [relocation], START), null);
-	});
-
 	test("an earlier decision is measured without the Turns after it", () => {
-		const overtime = turn(2, [
-			event("overtime_paid", "Paid 300 overtime", [
-				set("hotel", "budget", 3800, 3500),
-				set("staff-housekeeper", "fatigue", 0, 10),
-			]),
-			clock(),
-		]);
 		const world = apply(apply(START, relocation), overtime);
-		const first = decisionImpact("a1", [relocation, overtime], world);
-		assert.ok(first);
+		const both = historyOf(relocation, overtime);
+		const first = ready(decisionImpact("a1", both, world));
 		assert.deepEqual(
 			first.facts.find((f) => f.id === "budget"),
 			{
@@ -241,11 +258,10 @@ describe("decisionImpact", () => {
 				after: 3800,
 				from: "5,000",
 				to: "3,800",
-				change: "−1,200",
+				change: "\u22121,200",
 			},
 		);
-		const second = decisionImpact("a2", [relocation, overtime], world);
-		assert.ok(second);
+		const second = ready(decisionImpact("a2", both, world));
 		assert.deepEqual(
 			second.facts.map((f) => [f.id, f.before, f.after]),
 			[["budget", 3800, 3500]],
@@ -254,6 +270,88 @@ describe("decisionImpact", () => {
 			second.people.map((p) => [p.label, p.change]),
 			[["Housekeeper fatigue", "+10"]],
 		);
+	});
+});
+
+describe("decisionImpact waits until the history and world describe the same moment", () => {
+	test("while the history doesn't hold the decision yet", () => {
+		assert.deepEqual(decisionImpact("a1", historyOf(), START), {
+			ready: false,
+			behind: ["history"],
+		});
+	});
+
+	test("while the world was fetched before the Turn committed", () => {
+		assert.deepEqual(decisionImpact("a1", historyOf(relocation), START), {
+			ready: false,
+			behind: ["world"],
+		});
+	});
+
+	test("while a newer world is paired with an older history", () => {
+		// The world already shows the overtime Turn, which changed nothing the relocation set: judged by the
+		// last Turn's changes alone the pair would pass, and the relocation would look like it cost 1,500.
+		const newer = apply(apply(START, relocation), overtime);
+		assert.deepEqual(decisionImpact("a1", historyOf(relocation), newer), {
+			ready: false,
+			behind: ["history"],
+		});
+		// Once the history catches up, the relocation is measured on its own.
+		const caughtUp = ready(
+			decisionImpact("a1", historyOf(relocation, overtime), newer),
+		);
+		assert.deepEqual(
+			caughtUp.facts.find((f) => f.id === "budget")?.change,
+			"\u22121,200",
+		);
+	});
+
+	test("while an older world happens to match the later Turn's changes", () => {
+		// This Turn tires the housekeeper and rests her again: its end state is what the older world already
+		// shows, so only the Turn number tells the older world apart.
+		const restless = turn(2, [
+			event("staff_tired", "Housekeeper is more tired", [
+				set("staff-housekeeper", "fatigue", 0, 5),
+			]),
+			event("staff_rested", "Housekeeper rested", [
+				set("staff-housekeeper", "fatigue", 5, 0),
+			]),
+			clock(),
+		]);
+		const older = apply(START, relocation);
+		assert.equal(worldReflects(older, restless), true);
+		assert.deepEqual(
+			decisionImpact("a2", historyOf(relocation, restless), older),
+			{ ready: false, behind: ["world"] },
+		);
+		const current = apply(older, restless);
+		assert.equal(
+			ready(decisionImpact("a2", historyOf(relocation, restless), current))
+				.turn,
+			2,
+		);
+	});
+
+	test("while the two come from different Timelines", () => {
+		const world = { ...apply(START, relocation), timeline_id: "t2" };
+		assert.deepEqual(decisionImpact("a1", historyOf(relocation), world), {
+			ready: false,
+			behind: ["history", "world"],
+		});
+	});
+
+	test("without a Turn number from the world, it checks the last Turn's changes and isn't final", () => {
+		assert.deepEqual(
+			decisionImpact("a1", historyOf(relocation), unnumbered(START)),
+			{ ready: false, behind: ["world"] },
+		);
+		const reading = decisionImpact(
+			"a1",
+			historyOf(relocation),
+			unnumbered(apply(START, relocation)),
+		);
+		assert.equal(reading.ready, true);
+		assert.equal(reading.ready && reading.verified, false);
 	});
 });
 
