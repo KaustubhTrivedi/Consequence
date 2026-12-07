@@ -97,17 +97,98 @@ export function mintSpeechToken(
 	return request("/speech/token", { method: "POST", signal });
 }
 
-export async function synthesizeSpeech(
+export function synthesizeSpeech(
 	conversationId: string,
 	text: string,
 	signal: AbortSignal,
-): Promise<Blob> {
-	const response = await requestResponse("/speech/synthesize", {
+): Promise<Response> {
+	return requestResponse("/speech/synthesize", {
 		method: "POST",
 		body: JSON.stringify({ conversation_id: conversationId, text }),
 		signal,
 	});
-	return response.blob();
+}
+
+function mediaEvent(target: EventTarget, name: string, signal: AbortSignal) {
+	signal.throwIfAborted();
+	return new Promise<void>((resolve, reject) => {
+		const listeners = new AbortController();
+		const options = { signal: listeners.signal };
+		target.addEventListener(
+			name,
+			() => {
+				listeners.abort();
+				resolve();
+			},
+			options,
+		);
+		target.addEventListener(
+			"error",
+			() => {
+				listeners.abort();
+				reject(new Error("Could not decode the reply audio."));
+			},
+			options,
+		);
+		signal.addEventListener(
+			"abort",
+			() => {
+				listeners.abort();
+				reject(signal.reason);
+			},
+			options,
+		);
+	});
+}
+
+/** Feed MP3 to the decoder as it arrives, or use the same response as a Blob. */
+export async function loadSpeech(
+	response: Response,
+	setSource: (source: Blob | MediaSource) => void,
+	start: () => void,
+	signal: AbortSignal,
+) {
+	signal.throwIfAborted();
+	const mp3 = "audio/mpeg";
+	if (response.body && globalThis.MediaSource?.isTypeSupported(mp3)) {
+		const media = new MediaSource();
+		let buffer: SourceBuffer | undefined;
+		try {
+			setSource(media);
+			await mediaEvent(media, "sourceopen", signal);
+			buffer = media.addSourceBuffer(mp3);
+		} catch {
+			signal.throwIfAborted();
+			// Some browsers report support but cannot create an MP3 buffer.
+		}
+		if (buffer) {
+			const reader = response.body.getReader();
+			let started = false;
+			try {
+				for (;;) {
+					const { value, done } = await reader.read();
+					signal.throwIfAborted();
+					if (done) break;
+					buffer.appendBuffer(value);
+					await mediaEvent(buffer, "updateend", signal);
+					if (!started) {
+						signal.throwIfAborted();
+						started = true;
+						start();
+					}
+				}
+				if (!started) throw new Error("The speech response was empty.");
+				media.endOfStream();
+			} finally {
+				reader.releaseLock();
+			}
+			return;
+		}
+	}
+	const blob = await response.blob();
+	signal.throwIfAborted();
+	setSource(blob);
+	start();
 }
 
 export function startRun(seed = 1): Promise<RunStarted> {

@@ -132,12 +132,96 @@ def elevenlabs(monkeypatch, tmp_path):
         if name.startswith("ELEVENLABS_VOICE_"):
             monkeypatch.delenv(name)
 
-    def connect(handler):
+    def connect(handler, on_body=None):
         transport = httpx2.MockTransport(handler)
         monkeypatch.setattr(speech, "elevenlabs_client", lambda: httpx2.Client(transport=transport))
-        return TestClient(create_app(tmp_path / "api.rl", provider=FakeChat()))
+        app = create_app(tmp_path / "api.rl", provider=FakeChat())
+        if on_body is None:
+            return TestClient(app)
+
+        async def observe(scope, receive, send):
+            async def inspect(message):
+                if scope.get("path") == "/speech/synthesize" and message["type"] == "http.response.body":
+                    on_body(message["body"])
+                await send(message)
+
+            await app(scope, receive, inspect)
+
+        return TestClient(observe)
 
     return connect
+
+
+def test_synthesis_forwards_first_chunk_before_reading_the_rest(elevenlabs):
+    sent = []
+    closed = []
+
+    class Mp3(httpx2.SyncByteStream):
+        def __iter__(self):
+            yield b"first"
+            assert sent == [b"first"]
+            assert not closed
+            yield b"second"
+
+        def close(self):
+            closed.append(True)
+
+    def render(_):
+        return httpx2.Response(200, stream=Mp3(), headers={"content-type": "audio/mpeg"})
+
+    with elevenlabs(render, sent.append) as client:
+        conversation = open_call(client)
+        say(client, conversation)
+        response = synthesize(client, conversation, REPLY)
+    assert response.content == b"firstsecond"
+    assert response.headers["x-accel-buffering"] == "no"
+    assert closed == [True]
+
+
+def test_empty_speech_stream_is_reported_before_sending_audio_headers(elevenlabs):
+    with elevenlabs(lambda _: httpx2.Response(200, content=b"", headers={"content-type": "audio/mpeg"})) as client:
+        conversation = open_call(client)
+        say(client, conversation)
+        response = synthesize(client, conversation, REPLY)
+    assert response.status_code == 502
+    assert "no audio" in response.json()["detail"]
+
+
+def test_speech_stream_read_failure_before_first_chunk_is_reported_safely(elevenlabs):
+    class Unavailable(httpx2.SyncByteStream):
+        def __iter__(self):
+            raise httpx2.ReadError(API_KEY)
+
+    def render(_):
+        return httpx2.Response(200, stream=Unavailable(), headers={"content-type": "audio/mpeg"})
+
+    with elevenlabs(render) as client:
+        conversation = open_call(client)
+        say(client, conversation)
+        response = synthesize(client, conversation, REPLY)
+    assert response.status_code == 502
+    assert API_KEY not in response.text
+
+
+def test_speech_stream_read_failure_after_first_chunk_ends_without_traceback(elevenlabs, caplog):
+    class Interrupted(httpx2.SyncByteStream):
+        def __iter__(self):
+            yield b"first"
+            raise httpx2.ReadError(API_KEY)
+
+    def render(_):
+        return httpx2.Response(200, stream=Interrupted(), headers={"content-type": "audio/mpeg"})
+
+    with elevenlabs(render) as client:
+        conversation = open_call(client)
+        say(client, conversation)
+        response = synthesize(client, conversation, REPLY)
+    assert response.status_code == 200
+    assert response.content == b"first"
+    records = [record for record in caplog.records if record.name == api.__name__]
+    assert len(records) == 1
+    assert records[0].exc_info is None
+    assert API_KEY not in caplog.text
 
 
 def test_elevenlabs_token_response_exposes_only_the_single_use_token(elevenlabs):

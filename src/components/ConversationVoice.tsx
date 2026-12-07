@@ -3,9 +3,11 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
 	ApiError,
 	fetchCapabilities,
+	loadSpeech,
 	MAX_LINE_CHARS,
 	synthesizeSpeech,
 } from "#/lib/api";
+import { ReplyQueue } from "#/lib/replyQueue";
 import { connectScribe, openMicrophone } from "#/lib/speech";
 
 type Capture = {
@@ -32,21 +34,28 @@ function closeMicrophone(capture: Capture) {
 
 type Playback = {
 	element?: HTMLAudioElement;
-	request?: AbortController;
 	url?: string;
+	active?: AbortSignal;
+	replayPending?: boolean;
+	mounted?: boolean;
 };
 
 function clearPlayback(player: Playback) {
-	player.request?.abort();
-	player.request = undefined;
 	player.element?.pause();
 	player.element?.removeAttribute("src");
+	player.element?.load();
+	player.element = undefined;
 	if (player.url) URL.revokeObjectURL(player.url);
 	player.url = undefined;
 }
 
-// The reply element now speaking. A new reply, from this call or the next, cuts the one before it off.
-let speaking: HTMLAudioElement | null = null;
+export function useReplyQueue(timelineId: string) {
+	const [queue] = useState(() => new ReplyQueue());
+	// Drop audio when leaving this Timeline, even if a goodbye outlives its card.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a Timeline change ends its queue.
+	useEffect(() => () => queue.interrupt(), [queue, timelineId]);
+	return queue;
+}
 
 // Scribe commits on its own after about 36 s, so a hold is released before then.
 const MAX_HOLD_MS = 30_000;
@@ -55,7 +64,11 @@ const MAX_HOLD_MS = 30_000;
  * Push-to-talk and reply playback for one call. Once `live` is false (the call has closed) the microphone
  * closes, but a reply still loading or playing carries on, so a goodbye can be heard or replayed.
  */
-export function useConversationVoice(conversationId: string, live: boolean) {
+export function useConversationVoice(
+	conversationId: string,
+	live: boolean,
+	queue: ReplyQueue,
+) {
 	const queryClient = useQueryClient();
 	const holdTimer = useRef<number | undefined>(undefined);
 	const capabilities = useQuery({
@@ -65,7 +78,6 @@ export function useConversationVoice(conversationId: string, live: boolean) {
 	});
 	const capture = useRef<Capture>({});
 	const playback = useRef<Playback>({});
-	const audio = useRef<HTMLAudioElement>(null);
 	const [phase, setPhase] = useState<
 		"off" | "enabling" | "ready" | "holding" | "committing"
 	>("off");
@@ -73,13 +85,15 @@ export function useConversationVoice(conversationId: string, live: boolean) {
 	const [note, setNote] = useState("");
 	const [audioNote, setAudioNote] = useState("");
 	const [hasAudio, setHasAudio] = useState(false);
-	const [loadingAudio, setLoadingAudio] = useState(false);
-	const [playing, setPlaying] = useState(false);
+	const [audioState, setAudioState] = useState<
+		"idle" | "preparing" | "speaking"
+	>("idle");
 	const available = capabilities.data?.voice === true;
 
 	useEffect(() => {
 		const mic = capture.current;
 		const player = playback.current;
+		player.mounted = true;
 		function onBlur() {
 			if (mic.press === undefined) return;
 			cancelSpeech(mic);
@@ -89,8 +103,10 @@ export function useConversationVoice(conversationId: string, live: boolean) {
 		window.addEventListener("blur", onBlur);
 		return () => {
 			window.removeEventListener("blur", onBlur);
+			window.clearTimeout(holdTimer.current);
 			closeMicrophone(mic);
-			clearPlayback(player);
+			player.mounted = false;
+			if (!player.active) clearPlayback(player);
 		};
 	}, []);
 
@@ -142,18 +158,15 @@ export function useConversationVoice(conversationId: string, live: boolean) {
 	function cancelRecording() {
 		const mic = capture.current;
 		if (!mic.scribe) return;
+		window.clearTimeout(holdTimer.current);
 		cancelSpeech(mic);
 		setPartial("");
 		setPhase("ready");
 	}
 
 	function disableMicrophone() {
+		window.clearTimeout(holdTimer.current);
 		closeMicrophone(capture.current);
-		clearPlayback(playback.current);
-		setHasAudio(false);
-		setLoadingAudio(false);
-		setPlaying(false);
-		setAudioNote("");
 		setPartial("");
 		setNote("");
 		setPhase("off");
@@ -161,14 +174,8 @@ export function useConversationVoice(conversationId: string, live: boolean) {
 
 	function hold(press: number | string, onTranscript: (line: string) => void) {
 		const mic = capture.current;
-		const player = playback.current;
-		if (
-			!mic.mic ||
-			mic.scribe ||
-			player.request ||
-			audio.current?.paused === false
-		)
-			return false;
+		if (!live || !mic.mic || mic.scribe) return false;
+		queue.interrupt();
 		setNote("");
 		setPartial("");
 		setPhase("holding");
@@ -218,64 +225,157 @@ export function useConversationVoice(conversationId: string, live: boolean) {
 		setPhase("committing");
 	}
 
-	/**
-	 * Speak a reply. In live play it needs the microphone enabled (speaking back is part of talking). A scripted
-	 * call has no microphone, so it passes `withoutMicrophone`: the trainee's click on Next allows the sound.
-	 */
-	async function playReply(text: string, withoutMicrophone = false) {
+	/** Playback uses an Audio object so a goodbye can finish after its call card leaves the screen. */
+	function playReply(
+		text: string,
+		withoutMicrophone = false,
+		turn = queue.signal,
+	) {
 		const player = playback.current;
-		const element = audio.current;
-		// The stored stand-in for a silent reply ("…") is never spoken.
 		const spoken = text.trim();
 		if (
 			!available ||
 			(!capture.current.mic && !withoutMicrophone) ||
-			!element ||
+			!player.mounted ||
 			!spoken ||
-			spoken === "…"
+			spoken === "…" ||
+			turn.aborted
 		)
 			return;
-		clearPlayback(player);
-		const request = new AbortController();
-		player.element = element;
-		player.request = request;
-		setHasAudio(false);
-		setAudioNote("");
-		setLoadingAudio(true);
+
+		void queue.enqueue(async () => {
+			clearPlayback(player);
+			const element = new Audio();
+			player.element = element;
+			player.active = turn;
+			setAudioState("preparing");
+			setHasAudio(false);
+			setAudioNote("");
+
+			const cancel = () => {
+				clearPlayback(player);
+				setAudioState("idle");
+				setHasAudio(false);
+				setAudioNote("");
+			};
+			turn.addEventListener("abort", cancel, { once: true });
+			const loading = new AbortController();
+			const signal = AbortSignal.any([
+				turn,
+				loading.signal,
+				AbortSignal.timeout(20_000),
+			]);
+			const playing = new AbortController();
+			let done: Promise<void> | undefined;
+			try {
+				const response = await synthesizeSpeech(conversationId, text, signal);
+				await loadSpeech(
+					response,
+					(source) => {
+						if (player.url) URL.revokeObjectURL(player.url);
+						player.url = URL.createObjectURL(source);
+						element.src = player.url;
+					},
+					() => {
+						setHasAudio(true);
+						done = play(element, AbortSignal.any([turn, playing.signal]));
+					},
+					signal,
+				);
+				await done;
+			} catch (error) {
+				if (turn.aborted) return;
+				cancel();
+				if (error instanceof ApiError && error.status === 503) {
+					closeMicrophone(capture.current);
+					setPartial("");
+					setPhase("off");
+					setNote("Speech is unavailable right now. You can still type.");
+					void queryClient.invalidateQueries({ queryKey: ["capabilities"] });
+				} else {
+					setAudioNote(
+						error instanceof ApiError && error.status === 429 && error.detail
+							? error.detail
+							: "The reply audio could not be played.",
+					);
+				}
+			} finally {
+				turn.removeEventListener("abort", cancel);
+				loading.abort();
+				playing.abort();
+				if (player.active === turn) {
+					player.active = undefined;
+					if (!player.mounted) clearPlayback(player);
+					if (!turn.aborted) setAudioState("idle");
+				}
+			}
+		}, turn);
+	}
+
+	async function play(element: HTMLAudioElement, signal: AbortSignal) {
+		if (signal.aborted) return;
+		const listeners = new AbortController();
+		const options = { signal: listeners.signal };
+		const ended = new Promise<void>((resolve) => {
+			for (const event of ["ended", "pause", "error"]) {
+				element.addEventListener(event, () => resolve(), options);
+			}
+			signal.addEventListener("abort", () => resolve(), options);
+		});
+		element.addEventListener(
+			"playing",
+			() => {
+				if (!signal.aborted) setAudioState("speaking");
+			},
+			options,
+		);
 		try {
-			const blob = await synthesizeSpeech(
-				conversationId,
-				text,
-				AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]),
-			);
-			if (request.signal.aborted) return;
-			player.url = URL.createObjectURL(blob);
-			element.src = player.url;
-			setHasAudio(true);
-			await element.play();
+			// A browser may wait for enough buffered audio before play() resolves.
+			await Promise.race([element.play(), ended]);
+			await ended;
+			if (element.error && !signal.aborted)
+				setAudioNote("The reply audio could not be played.");
 		} catch (error) {
-			if (request.signal.aborted) return;
-			if (error instanceof ApiError && error.status === 503) {
-				// Speech was switched off on the server (a daily cap, or the key) since capabilities were read:
-				// route to text mode as the token path does, and read them again.
-				disableMicrophone();
-				setNote("Speech is unavailable right now. You can still type.");
-				void queryClient.invalidateQueries({ queryKey: ["capabilities"] });
-				return;
-			}
-			setAudioNote(
-				error instanceof DOMException && error.name === "NotAllowedError"
-					? "Press Play to hear the reply."
-					: error instanceof ApiError && error.status === 429 && error.detail
-						? error.detail
+			if (!signal.aborted) {
+				setAudioNote(
+					error instanceof DOMException && error.name === "NotAllowedError"
+						? "Press Play to hear the reply."
 						: "The reply audio could not be played.",
-			);
-		} finally {
-			if (!request.signal.aborted) {
-				player.request = undefined;
-				setLoadingAudio(false);
+				);
 			}
+		} finally {
+			listeners.abort();
+			if (!signal.aborted) setAudioState("idle");
 		}
+	}
+
+	function replay() {
+		const player = playback.current;
+		const element = player.element;
+		if (!element || player.active || player.replayPending) return;
+		const turn = queue.signal;
+		player.replayPending = true;
+		void queue
+			.enqueue(async () => {
+				if (player.element !== element) return;
+				player.active = turn;
+				setAudioNote("");
+				const cancel = () => {
+					element.pause();
+					setAudioState("idle");
+				};
+				turn.addEventListener("abort", cancel, { once: true });
+				try {
+					await play(element, turn);
+				} finally {
+					turn.removeEventListener("abort", cancel);
+					player.active = undefined;
+					if (!player.mounted) clearPlayback(player);
+				}
+			}, turn)
+			.finally(() => {
+				player.replayPending = false;
+			});
 	}
 
 	return {
@@ -286,9 +386,10 @@ export function useConversationVoice(conversationId: string, live: boolean) {
 		note,
 		audioNote,
 		hasAudio,
-		audio,
-		audioBusy: loadingAudio || playing,
-		setPlaying,
+		audioState,
+		replySignal: () => queue.signal,
+		interrupt: () => queue.interrupt(),
+		replay,
 		enableMicrophone,
 		disableMicrophone,
 		hold,
@@ -320,7 +421,7 @@ export function ConversationVoiceControls({
 			</p>
 		);
 
-	const ready = voice.phase === "ready" && !busy && !voice.audioBusy;
+	const ready = voice.phase === "ready" && !busy;
 	return (
 		<div className="flex flex-col gap-2">
 			{voice.phase === "off" ? (
@@ -362,7 +463,9 @@ export function ConversationVoiceControls({
 							voice.cancelHold("Enter");
 						}}
 					>
-						Hold to talk
+						{voice.audioState === "speaking"
+							? "Hold to interrupt"
+							: "Hold to talk"}
 					</button>
 					<button
 						type="button"
@@ -389,42 +492,46 @@ export function ConversationVoiceControls({
 	);
 }
 
-/**
- * The Character's spoken reply, with its Play control and any playback note. Render it outside anything
- * that unmounts when the call closes, so the last reply (often a goodbye) stays playable, and a reply
- * whose autoplay was blocked still shows Play.
- */
+/** The reply status and controls remain visible if the Character closes the call. */
 export function ConversationReplyAudio({
 	voice,
+	thinking = false,
 }: {
 	voice: ReturnType<typeof useConversationVoice>;
+	thinking?: boolean;
 }) {
+	const status =
+		voice.audioState === "speaking"
+			? "Speaking…"
+			: voice.audioState === "preparing"
+				? "Preparing audio…"
+				: thinking
+					? "Thinking…"
+					: "";
 	return (
 		<>
+			<output className="block px-4 pb-2 empty:hidden">{status}</output>
 			{voice.audioNote && (
 				<output className="px-4 pb-2">{voice.audioNote}</output>
 			)}
-			{/* biome-ignore lint/a11y/useMediaCaption: the reply is shown in the Transcript above. */}
-			<audio
-				ref={voice.audio}
-				hidden={
-					!voice.hasAudio ||
-					voice.phase === "holding" ||
-					voice.phase === "committing"
-				}
-				className="w-full px-4 pb-2"
-				controls
-				aria-label="Character reply"
-				onPlay={(event) => {
-					if (speaking && speaking !== event.currentTarget) speaking.pause();
-					speaking = event.currentTarget;
-					voice.cancelRecording();
-					voice.setPlaying(true);
-				}}
-				onPause={() => voice.setPlaying(false)}
-				onEnded={() => voice.setPlaying(false)}
-				onError={() => voice.setPlaying(false)}
-			/>
+			{voice.hasAudio && voice.audioState === "idle" && (
+				<button
+					type="button"
+					className="mx-4 mb-2 rounded border px-3 py-1.5"
+					onClick={voice.replay}
+				>
+					Play reply
+				</button>
+			)}
+			{voice.audioState !== "idle" && (
+				<button
+					type="button"
+					className="mx-4 mb-2 rounded border px-3 py-1.5"
+					onClick={voice.interrupt}
+				>
+					Stop audio
+				</button>
+			)}
 		</>
 	);
 }

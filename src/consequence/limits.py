@@ -23,7 +23,8 @@ import os
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, fields
 
 from consequence.llm import ChatMessage, ChatReply, LLMProvider, ProviderUnavailable, TextReply, ToolCall, ToolSpec
@@ -223,6 +224,12 @@ class MeteredSpeech:
         self._limits.spend(self._client, SPEECH_TOKENS)
         return self._provider.mint_token()
 
-    def synthesize(self, character: str, text: str, voice: str | None = None) -> bytes:
+    @contextmanager
+    def stream_mp3(self, character: str, text: str, voice: str | None = None) -> Iterator[Iterator[bytes]]:
         self._limits.spend(self._client, SPEECH_CHARS, len(text))
-        return self._provider.synthesize(character, text, voice)
+        stream = getattr(self._provider, "stream_mp3", None)
+        if stream is None:
+            yield iter((self._provider.synthesize(character, text, voice),))
+        else:
+            with stream(character, text, voice) as chunks:
+                yield chunks
