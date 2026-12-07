@@ -6,9 +6,10 @@ const insecurePage = "Microphone access requires HTTPS or localhost.";
 type AudioChunk = { audio: ArrayBuffer; commit: boolean };
 
 /**
- * A short microphone check, not a capture: asks for permission, reports the input level (0–1) as it goes,
- * then releases the microphone. Resolves with the peak level heard, which is 0 for a muted or silent device.
- * Aborting ends the test early and releases the microphone at once.
+ * A short microphone check, not a capture: asks for permission, reports a display level (0–1) as it goes,
+ * then releases the microphone. Resolves with the peak raw RMS heard (0 for a muted device), for the caller
+ * to judge; the display curve is for the meter only. Aborting releases the microphone at once, whatever
+ * step the check is on, including a stream the browser grants after the abort.
  */
 export async function testMicrophoneLevel(
 	signal: AbortSignal,
@@ -16,40 +17,53 @@ export async function testMicrophoneLevel(
 	durationMs = 3_000,
 ) {
 	if (!navigator.mediaDevices?.getUserMedia) throw new Error(insecurePage);
+	signal.throwIfAborted();
 	// Made inside the click so the browser lets it run; the analyser needs a running context.
 	const context = new AudioContext();
 	let stream: MediaStream | undefined;
 	let timer: number | undefined;
+	let closed = false;
+	let finish: (() => void) | undefined;
+	function release() {
+		window.clearInterval(timer);
+		for (const track of stream?.getTracks() ?? []) track.stop();
+		if (!closed) {
+			closed = true;
+			void context.close().catch(() => {});
+		}
+		finish?.();
+	}
+	signal.addEventListener("abort", release, { once: true });
 	try {
 		stream = await navigator.mediaDevices.getUserMedia({ audio: true });
 		signal.throwIfAborted();
 		await context.resume();
+		signal.throwIfAborted();
 		const analyser = context.createAnalyser();
 		analyser.fftSize = 2048;
 		context.createMediaStreamSource(stream).connect(analyser);
 		const samples = new Float32Array(analyser.fftSize);
-		let peak = 0;
+		let peakRms = 0;
 		await new Promise<void>((resolve) => {
+			finish = resolve;
 			const started = performance.now();
-			signal.addEventListener("abort", () => resolve(), { once: true });
 			timer = window.setInterval(() => {
 				analyser.getFloatTimeDomainData(samples);
 				let sum = 0;
 				for (const s of samples) sum += s * s;
 				const rms = Math.sqrt(sum / samples.length);
+				peakRms = Math.max(peakRms, rms);
 				// Speech sits around 0.02–0.2 RMS; the square root spreads that across the meter.
-				const level = Math.min(1, Math.sqrt(rms) * 2);
-				peak = Math.max(peak, level);
-				onLevel(level);
-				if (signal.aborted || performance.now() - started >= durationMs)
-					resolve();
+				onLevel(Math.min(1, Math.sqrt(rms) * 2));
+				if (performance.now() - started >= durationMs) resolve();
 			}, 50);
 		});
-		return peak;
+		signal.throwIfAborted();
+		return peakRms;
 	} finally {
-		window.clearInterval(timer);
-		for (const track of stream?.getTracks() ?? []) track.stop();
-		void context.close();
+		signal.removeEventListener("abort", release);
+		// Also stops a stream that arrived after an abort.
+		release();
 	}
 }
 
