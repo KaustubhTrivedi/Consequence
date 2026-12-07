@@ -320,6 +320,26 @@ a {
   animation: rise-in 700ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* A decision's "What changed" summary arrives with a brief highlight that fades out. */
+.impact-flash {
+  animation: impact-flash 1600ms ease-out both;
+}
+
+@keyframes impact-flash {
+  from {
+    background-color: #fef3c7;
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .impact-flash {
+    animation: none;
+  }
+}
+
 @keyframes rise-in {
   from {
     opacity: 0;
