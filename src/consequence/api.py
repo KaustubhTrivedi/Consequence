@@ -31,6 +31,7 @@ from consequence.engine import (
     ConversationChanged,
     ConversationClosed,
     ConversationMismatch,
+    ConversationNotHeld,
     ConversationNotRinging,
     ConversationOpen,
     ConversationView,
@@ -59,7 +60,7 @@ from consequence.limits import DailyCapReached, LimitSettings, MeteredSpeech, Ra
 from consequence.llm import LLMProvider, ProviderUnavailable, default_provider, judge_provider
 from consequence.conversations import TIMELINE_ENDED, SpokenOutcome
 from consequence.offers import NotOffered, Offer, OfferConflict, ProposalOffers, normalised
-from consequence.scenario import PARTICIPANT, SuggestedAction
+from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
 from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, ScriptOutdated, play_next
 from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider, check_voice_overrides
@@ -218,9 +219,12 @@ def create_app(
     provider: LLMProvider | None = None,
     speech: SpeechProvider | None = None,
     limits: UsageLimits | None = None,
+    scenario: Scenario | None = None,
 ) -> FastAPI:
+    # The Hotel unless a test gives another Scenario (read here, so a patched HOTEL is the one used).
+    scenario = scenario or HOTEL
     # Each Character's ELEVENLABS_VOICE_<UID> must be its own, or one variable would voice two Characters.
-    check_voice_overrides(character.entity for character in HOTEL.characters)
+    check_voice_overrides(character.entity for character in scenario.characters)
     llm = provider or default_provider()
     # The commitment judge may run a cheaper model (CONSEQUENCE_JUDGE_MODEL); an injected provider serves both.
     judge_llm = judge_provider() if provider is None else llm
@@ -233,7 +237,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store = GraphStore(store_path)
-        app.state.engine = Engine(store, HOTEL)
+        app.state.engine = Engine(store, scenario)
         try:
             yield
         finally:
@@ -540,9 +544,11 @@ def create_app(
 
     @app.get("/timelines/{timeline_id}/calls")
     def calls(timeline_id: str, request: Request) -> Calls:
-        """The light view's calls in one read: `current` (the open or ringing call, or null), `waiting` (the
-        Characters whose trigger is ready but who can't ring yet, in priority order) and `reachable` (every
-        Character, with `available` false while a call is going or once the Timeline has ended)."""
+        """The light view's calls in one read: `current` (the open call, else the first ringing in priority order,
+        or null), `waiting` (the other ringing callers, in priority order), `held` (the calls on hold), each queued
+        caller with its `conversation_id`, `since_turn` and `impatience`, and `reachable` (every Character, with
+        `available` false while a call is open, while that Character has a call ringing or held, or once the
+        Timeline has ended)."""
         try:
             return engine(request).calls(timeline_id)
         except UnknownTimeline as err:
@@ -562,12 +568,36 @@ def create_app(
 
     @app.post("/conversations/{conversation_id}/answer")
     def answer_conversation(conversation_id: str, request: Request) -> ConversationView:
-        """The Participant picks up a ringing call. 409 if it isn't ringing or its Timeline has ended."""
+        """The Participant picks up a ringing call, any one in the call queue. A call open at the time goes on hold
+        in the same write (it stays in the queue, its offers kept but not confirmable until it is resumed). 409 if it
+        isn't ringing or its Timeline has ended."""
         try:
             return engine(request).answer_conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationNotRinging, TimelineEnded) as err:
+            raise HTTPException(409, str(err)) from err
+
+    @app.post("/conversations/{conversation_id}/hold")
+    def hold_conversation(conversation_id: str, request: Request) -> ConversationView:
+        """Put the open call on hold. It takes no lines, and its offers stay but can't be confirmed (409), until it is
+        resumed. 409 if it isn't open or its Timeline has ended."""
+        try:
+            return engine(request).hold_conversation(conversation_id)
+        except UnknownConversation as err:
+            raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+        except (ConversationClosed, TimelineEnded) as err:
+            raise HTTPException(409, str(err)) from err
+
+    @app.post("/conversations/{conversation_id}/resume")
+    def resume_conversation(conversation_id: str, request: Request) -> ConversationView:
+        """Take a call off hold; a call open at the time goes on hold in its place, in the same write. The held
+        call's offers stand again, each still redeemable once. 409 if it isn't on hold or its Timeline has ended."""
+        try:
+            return engine(request).resume_conversation(conversation_id)
+        except UnknownConversation as err:
+            raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+        except (ConversationNotHeld, TimelineEnded) as err:
             raise HTTPException(409, str(err)) from err
 
     @app.post("/conversations/{conversation_id}/decline")
@@ -861,7 +891,8 @@ def create_app(
 
     @app.post("/conversations/{conversation_id}/close")
     def close_conversation(conversation_id: str, request: Request) -> ConversationView:
-        """The Participant hangs up. The call's offered Proposals go with it, and none can be offered after."""
+        """The Participant hangs up an open call, or one on hold. The call's offered Proposals go with it, and none
+        can be offered after."""
         try:
             return engine(request).close_conversation(conversation_id, HUNG_UP)
         except UnknownConversation as err:

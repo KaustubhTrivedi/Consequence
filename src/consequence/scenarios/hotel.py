@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, Field
 
 from consequence.scenario import (
+    CALLER_WAITING,
     CLOCK_ADVANCED,
+    IMPATIENCE,
     PARTICIPANT,
     ActionType,
     CallTrigger,
@@ -97,6 +99,12 @@ FAIR_COMPENSATED_PERCENT = 25
 FAIR_CONTENT_PERCENT = 25
 # Each point of fatigue takes this many percent off a staff member's wellbeing.
 WELLBEING_PERCENT_LOST_PER_FATIGUE = 2
+
+# Callers kept waiting on the line or on hold grow impatient by one each Turn (the engine counts it on the Character).
+# A guest takes the first GUEST_PATIENCE_TURNS Turns of waiting in their stride; every Turn after that costs
+# IMPATIENCE_SATISFACTION_COST satisfaction.
+GUEST_PATIENCE_TURNS = 2
+IMPATIENCE_SATISFACTION_COST = 5
 
 
 def _room(number: int, *, suite: bool = False) -> EntitySpec:
@@ -630,6 +638,27 @@ def override_hurts_reputation(world: WorldReader, event: EventSpec) -> list[Even
             [SetProperty("hotel", "reputation", reputation - POLICY_OVERRIDE_REPUTATION_COST)],
         )
     ]
+
+
+def impatient_guests_lose_satisfaction(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    """A guest kept waiting on the phone past their patience loses satisfaction for every further Turn they wait.
+    Staff wait without complaint: their impatience is recorded, and costs nothing more."""
+    guest = event.data["character"]
+    if guest not in world.entities("Guest") or event.data["impatience"] <= GUEST_PATIENCE_TURNS:
+        return []
+    minutes = event.data["impatience"] * CLOCK_STEP_MINUTES
+    return _satisfaction_change(world, guest, -IMPATIENCE_SATISFACTION_COST, f"kept waiting on the phone for {minutes} min")
+
+
+def _patience_line(world: WorldReader, uid: str) -> list[str]:
+    """What a Character knows of how long the hotel has kept them waiting on the phone this shift."""
+    waited = (world.entity(uid) or {}).get(IMPATIENCE) or 0
+    if not waited:
+        return []
+    minutes = waited * CLOCK_STEP_MINUTES
+    if uid in world.entities("Guest") and waited > GUEST_PATIENCE_TURNS:
+        return [f"The hotel has kept you waiting on the phone for {minutes} minutes in all today, and you are losing patience."]
+    return [f"You have been kept waiting on the phone for {minutes} minutes in all today."]
 
 
 def unhappy_guests_hurt_reputation(world: WorldReader, event: EventSpec) -> list[EventSpec]:
@@ -1201,7 +1230,7 @@ def technician_briefing(world: WorldReader, history: "History") -> str:
         _hours_line(world, TECHNICIAN),
         _arrival(world, "The VIP wedding party"),
     ]
-    return "\n".join(lines)
+    return "\n".join([*lines, *_patience_line(world, TECHNICIAN)])
 
 
 def technician_rings(world: WorldReader) -> str | None:
@@ -1273,7 +1302,7 @@ def lees_briefing(world: WorldReader, history: "History") -> str:
     if policy:
         stands = "stands: no money back" if policy["active"] else "has been waived for today"
         lines.append(f"The hotel's {policy['name']} [id policy-no-refunds] policy {stands}.")
-    return "\n".join(lines)
+    return "\n".join([*lines, *_patience_line(world, LEES)])
 
 
 def _lees_stranded_in(world: WorldReader) -> list[str]:
@@ -1340,7 +1369,7 @@ def housekeeper_briefing(world: WorldReader, history: "History") -> str:
         for uid, g in world.entities("Guest").items()
         if world.related(uid, "STAYS_IN")
     ]
-    return "\n".join(lines)
+    return "\n".join([*lines, *_patience_line(world, HOUSEKEEPER)])
 
 
 def housekeeper_rings(world: WorldReader) -> CallTrigger | None:
@@ -1413,7 +1442,7 @@ def lead_briefing(world: WorldReader, history: "History") -> str:
         f"- {rooms[r]['name']} [id {r}] on floor {rooms[r]['floor']}{', a suite' if rooms[r]['suite'] else ''}"
         for r in free
     ] or ["- none"]
-    return "\n".join(lines)
+    return "\n".join([*lines, *_patience_line(world, LEAD)])
 
 
 def _party_rooms_out_of_service(world: WorldReader) -> list[tuple[dict, dict]]:
@@ -1668,6 +1697,7 @@ HOTEL = Scenario(
         Rule("vip_party_arrived", vip_reservations_resolve),
         Rule("vip_checkin_delayed", vip_waiting_costs_satisfaction),
         Rule("vip_reservation_resolved", vip_satisfaction_follows_outcome),
+        Rule(CALLER_WAITING, impatient_guests_lose_satisfaction),
     ),
     suggested_actions=suggest,
     clock_step=CLOCK_STEP_MINUTES,
@@ -1682,7 +1712,9 @@ HOTEL = Scenario(
         Objective("Staff wellbeing", STAFF_WELLBEING_POINTS, staff_wellbeing),
         Objective("Reputation", REPUTATION_POINTS, reputation),
     ),
-    # In priority order: when several triggers are ready, the first rings and the others wait.
+    # Callers kept waiting in the call queue grow impatient, and guests lose satisfaction for it.
+    callers_grow_impatient=True,
+    # In priority order: when several calls ring at once, the first is presented and the others wait behind it.
     characters=(
         Character(
             TECHNICIAN,

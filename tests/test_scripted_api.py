@@ -420,9 +420,10 @@ def test_scripted_shift_follows_the_promised_suite_from_booking_to_late_checkin(
         timeline = client.post("/runs", json={"seed": 11}).json()["timeline_id"]
         turns = []
         stages = []
-        for _ in range(4):
+        # Take whoever is presented next, until the shift ends or nobody rings: no fixed call order or count.
+        while turns == [] or not turns[-1]["ended"]:
             call = client.get(f"/timelines/{timeline}/calls").json()["current"]
-            assert call["status"] == "ringing"
+            assert call is not None and call["status"] == "ringing", call
             stages.append((call["character"], call["after_turn"]))
             if call["character"] == "staff-housekeeper":
                 assert "Suite 501" in call["opening_reason"]
@@ -437,7 +438,9 @@ def test_scripted_shift_follows_the_promised_suite_from_booking_to_late_checkin(
             if not turns[-1]["ended"]:
                 assert client.post(f"{url}/close").status_code == 200
 
-        assert stages == [("staff-maintenance", 0), ("guest-lee", 2), (LEAD, 4), ("staff-housekeeper", 5)]
+        # Each rang when its trigger became ready and waited in the queue: the Lees with the technician at Turn 0, the
+        # lead after Turn 1. Presented in priority order as the line freed.
+        assert stages == [("staff-maintenance", 0), ("guest-lee", 0), (LEAD, 1), ("staff-housekeeper", 5)]
         assert len(turns) == 8
         assert [turn["ended"] for turn in turns] == [False] * 7 + [True]
         promise = next(e for e in turns[4]["cascade"] if e["type"] == "room_change_accepted")

@@ -103,20 +103,14 @@ def _hold_call(
     script: tuple[ScriptedExchange, ...] | None = None,
     refused: tuple[int, str, dict, str] | None = None,
 ) -> None:
-    """Hold one scripted call: answer it if it is ringing (else the trainee opens it), play the script,
-    submit each agreement through the Engine as the Character or, for a concession, the
-    trainee, and hang up unless the Timeline ended first.
+    """Hold one scripted call: answer the Character's call wherever it is in the queue (ringing, or on hold), else
+    the trainee opens one, play the script, submit each agreement through the Engine as the Character or, for a
+    concession, the trainee, and hang up unless the Timeline ended first.
 
     `script` is the Character's committed script when None, else lines written for this call. `refused` is an
     offer the trainee makes after that many exchanges, which the Engine rejects and records.
     """
-    call = engine.current_conversation(timeline)
-    if call is None:
-        call = engine.open_conversation(timeline, character)
-    elif call.status == "ringing" and call.character == character:
-        call = engine.answer_conversation(call.id)
-    else:
-        raise RuntimeError(f"expected {character} to be ringing (or nobody) in {timeline}, found {call}")
+    call = _pick_up(engine, timeline, character)
     spec = next(c for c in HOTEL.characters if c.entity == character)
     played = 0
     while True:
@@ -150,6 +144,22 @@ def _hold_call(
         if engine.conversation(call.id).status == "closed":  # the Timeline ended in that Turn
             return
     engine.close_conversation(call.id, HUNG_UP)
+
+
+def _pick_up(engine: Engine, timeline: str, character: str):
+    """The Character's call, connected: answered if it rings (wherever it is in the queue), resumed if it is on hold,
+    else placed by the trainee. Whatever order the calls rang in."""
+    calls = engine.calls(timeline)
+    if calls.current is not None and calls.current.status == "open":
+        raise RuntimeError(f"expected no open call in {timeline}, found {calls.current}")
+    if calls.current is not None and calls.current.character == character:
+        return engine.answer_conversation(calls.current.id)
+    queued = next((q for q in [*calls.waiting, *calls.held] if q.uid == character), None)
+    if queued is None:
+        return engine.open_conversation(timeline, character)
+    if queued.status == "held":
+        return engine.resume_conversation(queued.conversation_id)
+    return engine.answer_conversation(queued.conversation_id)
 
 
 def build_demo(path: str | Path = DEFAULT_STORE) -> DemoRun:

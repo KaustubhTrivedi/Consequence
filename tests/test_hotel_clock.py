@@ -5,7 +5,7 @@ import pytest
 from consequence.engine import Engine, TimelineEnded
 from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL
-from idling import IDLE_ACTIONS
+from idling import PATIENT_HOTEL, IDLE_ACTIONS
 
 # Staff cycled through so that idling a Turn costs nothing until the fifth one.
 
@@ -13,7 +13,7 @@ from idling import IDLE_ACTIONS
 @pytest.fixture
 def game(tmp_path):
     store = GraphStore(tmp_path / "hotel-clock.rl")
-    engine = Engine(store, HOTEL)
+    engine = Engine(store, PATIENT_HOTEL)
     yield engine, engine.start_run(seed=1).timeline_id
     store.close()
 

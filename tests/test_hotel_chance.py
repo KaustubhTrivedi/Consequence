@@ -3,14 +3,14 @@
 from consequence.engine import Engine
 from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL
-from idling import IDLE_ACTIONS, submit_idle
+from idling import PATIENT_HOTEL, IDLE_ACTIONS, submit_idle
 
 
 
 def play(tmp_path, seed, name="hotel"):
     """Do nothing useful for six Turns: floor 2 stays flooded, so two VIPs are bumped."""
     store = GraphStore(tmp_path / f"{name}.rl")
-    engine = Engine(store, HOTEL)
+    engine = Engine(store, PATIENT_HOTEL)
     timeline = engine.start_run(seed=seed).timeline_id
     submit_idle(engine, timeline)
     return store, engine, timeline

@@ -82,6 +82,15 @@ class EventSpec:
 # like any other Event; its data carries `sim_time` (the new time) and `step`.
 CLOCK_ADVANCED = "clock_advanced"
 
+# The Event the engine records on every accepted Turn for each caller still waiting in the call queue (a call
+# ringing behind the current one, or on hold), when the Scenario's callers grow impatient. It follows the clock Event
+# (its cause), raises the Character entity's IMPATIENCE property by one, links to the waiting Conversation with
+# KEPT_WAITING, and Rules react to it like any other Event. Its data carries `character`, `conversation`, `status`
+# ("ringing" or "held") and `impatience` (the new value).
+CALLER_WAITING = "caller_waiting"
+# The Character entity property the engine counts a caller's impatience in: the Turns it has spent waiting or on hold.
+IMPATIENCE = "impatience"
+
 # The Event the engine records when an effect or Rule drew a chance but returned no Event, so a
 # draw that didn't come off is still visible. It carries the Chance Outcomes and changes nothing.
 CHANCE_RESOLVED = "chance_resolved"
@@ -298,6 +307,9 @@ class Scenario:
     objectives: tuple[Objective, ...] = ()
     # The personas the Participant can deal with, each speaking for one world entity.
     characters: tuple[Character, ...] = ()
+    # Whether callers kept waiting grow impatient: each accepted Turn records a CALLER_WAITING Event for every call
+    # still ringing behind the current one or on hold. False: waiting changes nothing in the world.
+    callers_grow_impatient: bool = False
     # An Action in plain words, as a phrase without its subject ("move the guest to Room 3"), from the world, the
     # Action type, its validated params, who would perform it, and who says it: a Character's entity uid (which may
     # speak of itself as "me"), or None for the light view. The engine puts "you'll", "I'll" or a name in front when

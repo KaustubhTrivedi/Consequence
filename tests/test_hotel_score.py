@@ -5,14 +5,14 @@ import pytest
 from consequence.engine import Engine
 from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL
-from idling import IDLE_ACTIONS
+from idling import PATIENT_HOTEL, IDLE_ACTIONS
 
 
 
 @pytest.fixture
 def game(tmp_path):
     store = GraphStore(tmp_path / "hotel-score.rl")
-    engine = Engine(store, HOTEL)
+    engine = Engine(store, PATIENT_HOTEL)
     yield engine, engine.start_run(seed=1).timeline_id
     store.close()
 
@@ -135,7 +135,7 @@ def test_the_same_decisions_always_give_the_same_score(game, tmp_path):
 
     other_store = GraphStore(tmp_path / "again.rl")
     try:
-        other = Engine(other_store, HOTEL)
+        other = Engine(other_store, PATIENT_HOTEL)
         other_timeline = other.start_run(seed=1).timeline_id
         played_well(other, other_timeline)
         assert other.score(other_timeline) == final

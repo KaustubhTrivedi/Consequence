@@ -24,7 +24,7 @@ from consequence import (
     wording,
     world,
 )
-from consequence.conversations import CHARACTER_ENDED, DECLINED, EXCHANGE_CAP, HUNG_UP, SYSTEM, TIMELINE_ENDED
+from consequence.conversations import CHARACTER_ENDED, DECLINED, EXCHANGE_CAP, HUNG_UP, SYSTEM, TIMELINE_ENDED, WITHDRAWN
 from consequence.graph_store import GraphStore, Transaction
 from consequence.history import explain_event, read_history
 from consequence.results import (
@@ -41,6 +41,7 @@ from consequence.results import (
     ConversationChanged,
     ConversationClosed,
     ConversationMismatch,
+    ConversationNotHeld,
     ConversationNotRinging,
     ConversationOpen,
     ConversationView,
@@ -96,6 +97,7 @@ __all__ = [
     "HUNG_UP",
     "SYSTEM",
     "TIMELINE_ENDED",
+    "WITHDRAWN",
     "Accepted",
     "ActionRecord",
     "AppliedChange",
@@ -107,6 +109,7 @@ __all__ = [
     "ConversationChanged",
     "ConversationClosed",
     "ConversationMismatch",
+    "ConversationNotHeld",
     "ConversationNotRinging",
     "ConversationOpen",
     "CharacterRef",
@@ -355,25 +358,29 @@ class Engine:
             log.exception("checking the opening triggers of timeline %s failed", timeline_id)
 
     def calls(self, timeline_id: str) -> Calls:
-        """The Timeline's current call, the Characters waiting and every Character with whether they can be
-        called, all from one read. Raises UnknownTimeline."""
+        """The Timeline's current call, the callers ringing behind it, the calls on hold and every Character with
+        whether they can be called, all from one read. Raises UnknownTimeline."""
         return self._store.run(lambda tx: conversations.calls(tx, self._scenario, timeline_id))
 
     def waiting(self, timeline_id: str) -> list[WaitingCharacter]:
-        """The Characters whose opening trigger is ready but who can't ring yet (a call is going), in the
-        Scenario's priority order, each with its opening reason. Raises UnknownTimeline."""
+        """The callers ringing behind the current call, in the Scenario's priority order, each with its opening
+        reason, call id and impatience. Raises UnknownTimeline."""
         return self._store.run(lambda tx: conversations.waiting(tx, self._scenario, timeline_id))
 
+    def held(self, timeline_id: str) -> list[WaitingCharacter]:
+        """The calls on hold, the longest held first. Raises UnknownTimeline."""
+        return self._store.run(lambda tx: conversations.held(tx, self._scenario, timeline_id))
+
     def reachable(self, timeline_id: str) -> list[CharacterRef]:
-        """The Characters the Participant may call now: all of them while no call is open or ringing, and
-        none while one is going or the Timeline has ended. Raises UnknownTimeline."""
+        """The Characters the Participant may call now: while no call is open, each one with no call ringing or
+        on hold; none while a call is open or once the Timeline has ended. Raises UnknownTimeline."""
         return self._store.run(lambda tx: conversations.reachable(tx, self._scenario, timeline_id))
 
     def open_conversation(self, timeline_id: str, character: str) -> ConversationView:
         """The Participant opens a Conversation with the Character speaking for entity `character`.
 
-        Raises UnknownCharacter, TimelineEnded, or ConversationOpen if the Timeline already has one
-        open or ringing.
+        Raises UnknownCharacter, TimelineEnded, or ConversationOpen if the Timeline already has a call open or
+        this Character already has a call ringing or on hold.
         """
         return self._store.run(lambda tx: conversations.open_conversation(tx, self._scenario, timeline_id, character))
 
@@ -386,7 +393,8 @@ class Engine:
         return self._store.run(lambda tx: conversations.read(tx, conversation_id))
 
     def current_conversation(self, timeline_id: str) -> ConversationView | None:
-        """The Timeline's own open or ringing Conversation, or None. A Branch's inherited calls are never current."""
+        """The Timeline's own open Conversation, else its first ringing one in priority order, or None. A held call is
+        never current, nor is a Branch's inherited call."""
         return self._store.run(lambda tx: conversations.current(tx, timeline_id))
 
     def conversations(self, timeline_id: str) -> list[ConversationView]:
@@ -395,9 +403,19 @@ class Engine:
         return self._store.run(lambda tx: conversations.in_lineage(tx, timeline_id))
 
     def answer_conversation(self, conversation_id: str) -> ConversationView:
-        """Pick up a ringing call: it opens, answered. Raises ConversationNotRinging otherwise, and
-        TimelineEnded if its Timeline has ended."""
+        """Pick up a ringing call, any one in the queue: it opens, answered, and a call open at the time goes on hold
+        in the same write. Raises ConversationNotRinging otherwise, and TimelineEnded if its Timeline has ended."""
         return self._store.run(lambda tx: conversations.answer(tx, conversation_id))
+
+    def hold_conversation(self, conversation_id: str) -> ConversationView:
+        """Put the open call on hold: it takes no lines, and nothing agreed in it can be confirmed, until it is
+        resumed. Raises ConversationClosed unless it is open, and TimelineEnded if its Timeline has ended."""
+        return self._store.run(lambda tx: conversations.hold(tx, conversation_id))
+
+    def resume_conversation(self, conversation_id: str) -> ConversationView:
+        """Take a call off hold; a call open at the time goes on hold in its place, in the same write. Raises
+        ConversationNotHeld unless it is on hold, and TimelineEnded if its Timeline has ended."""
+        return self._store.run(lambda tx: conversations.resume(tx, conversation_id))
 
     def decline_conversation(self, conversation_id: str) -> ConversationView:
         """Refuse a ringing call: it closes, declined, and stays recorded. Raises ConversationNotRinging
@@ -486,7 +504,7 @@ class Engine:
         return self._store.run(check)
 
     def close_conversation(self, conversation_id: str, reason: str) -> ConversationView:
-        """Close an open Conversation, recording why. Raises ConversationClosed if it already has."""
+        """Close an open or held Conversation, recording why. Raises ConversationClosed if it is ringing or closed."""
         closed = self._store.run(lambda tx: conversations.close(tx, self._scenario, conversation_id, reason))
         self._update_calls(closed.timeline_id)
         return closed

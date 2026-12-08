@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from consequence.demo import build_demo
-from consequence.engine import Engine
+from consequence.engine import WITHDRAWN, Engine
 from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL, HOUSEKEEPER, LEAD, LEES, TECHNICIAN
 from consequence.scenarios.hotel_script import HOUSEKEEPER_SCRIPT, LEAD_SCRIPT, TECHNICIAN_SCRIPT
@@ -124,22 +124,28 @@ def test_every_call_is_answered_and_its_agreements_link_to_it(tmp_path):
     path = tmp_path / "demo.rl"
     demo = build_demo(path)
     data, _ = read_everything(path)
-    main_calls, branch_calls = data["conversations"]
+    main_calls, all_branch_calls = data["conversations"]
 
-    # Each call in Main rings when its trigger is ready.
+    # Each call in Main rings when its trigger is ready, and waits in the call queue until it is answered: the Lees
+    # ring with the technician at Turn 0, the lead after Turn 1.
     assert [(c.character, c.opened_by, c.after_turn, c.outcome) for c in main_calls] == [
         (TECHNICIAN, "scenario", 0, "answered"),
-        (LEES, "scenario", 2, "answered"),
-        (LEAD, "scenario", 4, "answered"),
+        (LEES, "scenario", 0, "answered"),
+        (LEAD, "scenario", 1, "answered"),
         (HOUSEKEEPER, "scenario", 5, "answered"),
     ]
-    # The Branch forked before any call: its own technician call rings, repairs the flood, and nobody else rings.
-    assert [(c.character, c.opened_by, c.after_turn, c.outcome) for c in branch_calls] == [
+    # The Branch forked before any call: its own calls ring, but its emergency repair dries the flood before the Lees
+    # and the lead are answered, so both withdraw (recorded, not dropped), and the trainee calls everyone else.
+    assert [(c.character, c.opened_by, c.after_turn, c.outcome) for c in all_branch_calls] == [
         (TECHNICIAN, "scenario", 0, "answered"),
+        (LEES, "scenario", 0, "withdrawn"),
+        (LEAD, "scenario", 1, "withdrawn"),
         (LEES, "participant", 2, "answered"),
         (LEAD, "participant", 4, "answered"),
         (HOUSEKEEPER, "participant", 5, "answered"),
     ]
+    assert {c.close_reason for c in all_branch_calls if c.outcome == "withdrawn"} == {WITHDRAWN}
+    branch_calls = [c for c in all_branch_calls if c.outcome == "answered"]
     assert all(c.timeline_id == demo.main for c in main_calls)
     assert all(c.timeline_id == demo.branch for c in branch_calls)
     assert [c.close_reason for c in main_calls] == ["hung up", "hung up", "hung up", "Timeline ended"]
@@ -220,4 +226,5 @@ def test_the_scripted_calls_are_the_same_in_every_build_and_are_not_empty(tmp_pa
     (a, ids_a), (b, ids_b) = read_everything(first), read_everything(second)
 
     assert plain(a["conversations"], ids_a) == plain(b["conversations"], ids_b)
-    assert all(call.transcript for calls in a["conversations"] for call in calls)  # every Transcript was compared
+    answered = [call for calls in a["conversations"] for call in calls if call.outcome == "answered"]
+    assert answered and all(call.transcript for call in answered)  # every answered call's Transcript was compared

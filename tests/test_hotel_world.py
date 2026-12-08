@@ -5,12 +5,13 @@ import pytest
 from consequence.engine import Engine
 from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL
+from idling import PATIENT_HOTEL
 
 
 @pytest.fixture
 def world(tmp_path):
     store = GraphStore(tmp_path / "hotel.rl")
-    engine = Engine(store, HOTEL)
+    engine = Engine(store, PATIENT_HOTEL)
     view = engine.world_view(engine.start_run(seed=1).timeline_id)
     store.close()
     return view
@@ -66,7 +67,7 @@ def test_world_is_small_enough_to_read_at_a_glance(world):
 @pytest.fixture
 def played(tmp_path):
     store = GraphStore(tmp_path / "hotel-play.rl")
-    engine = Engine(store, HOTEL)
+    engine = Engine(store, PATIENT_HOTEL)
     timeline = engine.start_run(seed=1).timeline_id
     yield engine, timeline
     store.close()

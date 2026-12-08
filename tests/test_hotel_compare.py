@@ -3,7 +3,7 @@
 from consequence.engine import Engine
 from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL
-from idling import IDLE_ACTIONS
+from idling import PATIENT_HOTEL, IDLE_ACTIONS
 
 
 
@@ -13,7 +13,7 @@ def idle(engine, timeline, action):
 
 def test_moving_the_lees_at_turn_2_beats_leaving_them_and_the_comparison_says_why(tmp_path):
     store = GraphStore(tmp_path / "hotel-compare.rl")
-    engine = Engine(store, HOTEL)
+    engine = Engine(store, PATIENT_HOTEL)
     main = engine.start_run(seed=1).timeline_id
     for action in IDLE_ACTIONS:
         idle(engine, main, action)

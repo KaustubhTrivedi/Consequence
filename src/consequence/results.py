@@ -43,19 +43,25 @@ class UnknownConversation(LookupError):
 
 
 class ConversationOpen(RuntimeError):
-    """The Timeline already has an open or ringing Conversation; at most one is open or ringing at a time."""
+    """The Participant can't place this call: the Timeline already has a call open (one at a time), or the Character
+    already has a live call (ringing, open or on hold)."""
 
     def __init__(self, timeline_id: str, conversation_id: str) -> None:
-        super().__init__(f"timeline {timeline_id} already has conversation {conversation_id} open or ringing")
+        super().__init__(f"timeline {timeline_id} already has conversation {conversation_id} going")
         self.conversation_id = conversation_id
 
 
 class ConversationClosed(RuntimeError):
-    """The Conversation isn't open: it has closed, or it is still ringing. It takes no lines and cannot close."""
+    """The Conversation isn't open: it has closed, it is still ringing, or it is on hold. It takes no lines, and
+    nothing agreed in it can be confirmed until it is open again."""
 
 
 class ConversationNotRinging(RuntimeError):
     """Only a ringing Conversation can be answered or declined."""
+
+
+class ConversationNotHeld(RuntimeError):
+    """Only a Conversation on hold can be resumed."""
 
 
 class ConversationChanged(RuntimeError):
@@ -406,10 +412,11 @@ class ConversationView:
     opened_by: str
     # Why the Scenario rang. None for a call the Participant placed.
     opening_reason: str | None
-    # A Scenario-opened call rings until it is answered (open) or declined (closed).
-    status: Literal["ringing", "open", "closed"]
+    # A Scenario-opened call rings until it is answered (open), declined or withdrawn (closed). An open call can
+    # be put on hold (held) and resumed; several calls can ring or be held at once, but only one is open.
+    status: Literal["ringing", "open", "held", "closed"]
     # "answered" once the call connects, "declined" if the Participant refused it, "missed" if the
-    # Timeline ended while it rang. None while it rings.
+    # Timeline ended while it rang, "withdrawn" if the caller hung up because its reason passed. None while it rings.
     outcome: str | None
     close_reason: str | None
     # Plain text on what was agreed and what is still open, fixed when the call closed. None while it is going.
@@ -429,8 +436,8 @@ class CharacterRef:
 
 @dataclass(frozen=True)
 class CharacterAvailability:
-    """A Character the Participant may be able to call: `available` is false while a call is open or ringing,
-    or once the Timeline has ended, so a client can grey them out."""
+    """A Character the Participant may be able to call: `available` is false while a call is open, while this
+    Character already has a call ringing or on hold, or once the Timeline has ended, so a client can grey them out."""
 
     uid: str
     name: str
@@ -439,22 +446,35 @@ class CharacterAvailability:
 
 @dataclass(frozen=True)
 class WaitingCharacter:
-    """A Character whose opening trigger is ready but who can't ring yet, because a call is going."""
+    """A caller in the queue: a call ringing behind the current one, or a call on hold.
+
+    Each is a stored Conversation, so a caller stays in the queue until the call is answered, declined, withdrawn
+    or the Timeline ends, and the Participant can switch to it at any time.
+    """
 
     uid: str
     name: str
-    # Why the Scenario would ring, as its trigger gives it now.
-    opening_reason: str
+    # Why the Scenario rang. None for a call the Participant placed (only a held call can be one).
+    opening_reason: str | None
+    conversation_id: str = ""
+    status: Literal["ringing", "held"] = "ringing"
+    # The Turn count since when the caller has waited: when it began to ring, or when it was put on hold.
+    since_turn: int = 0
+    # How impatient the caller has grown: the Character entity's `impatience` property, the Turns it has spent
+    # waiting or on hold so far (0 when the Scenario's callers never grow impatient).
+    impatience: int = 0
 
 
 @dataclass(frozen=True)
 class Calls:
-    """The Timeline's calls in one read: the open or ringing call, the Characters waiting to ring, and every
-    Character with whether they can be called now."""
+    """The Timeline's calls in one read: the current call (the open one, else the first ringing in priority order),
+    the other callers ringing behind it, the calls on hold, and every Character with whether they can be called
+    now."""
 
     current: ConversationView | None
     waiting: list[WaitingCharacter]
     reachable: list[CharacterAvailability]
+    held: list[WaitingCharacter] = field(default_factory=list)
 
 
 def highlight(
