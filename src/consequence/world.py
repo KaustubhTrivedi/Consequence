@@ -1,6 +1,7 @@
 """A Timeline's world: its entity subgraph, how it is created and how the engine and Scenarios read it."""
 
 import random
+import re
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -64,6 +65,10 @@ def read_world(tx: Transaction, timeline_id: str) -> WorldView:
     return WorldView(timeline_id, entities, relationships, turn_count(tx, timeline_id))
 
 
+# Cypher clauses that write or call out. Scenario queries may only read.
+_WRITES = re.compile(r"\b(CREATE|MERGE|SET|DELETE|DETACH|REMOVE|DROP|CALL|LOAD|FOREACH)\b", re.IGNORECASE)
+
+
 def entity_label(labels: list[str]) -> str:
     """An entity node's Scenario label: the one besides `Entity`."""
     return next(lbl for lbl in labels if lbl != "Entity")
@@ -79,12 +84,15 @@ class TimelineReader:
         sim_time: int = 0,
         rng: random.Random | None = None,
         actor: str = PARTICIPANT,
+        conversation: str | None = None,
     ) -> None:
         self._tx = tx
         self._t = timeline_id
         self.sim_time = sim_time
         # The Turn's actor; the Participant outside a Turn.
         self.actor = actor
+        # The Conversation the Turn's Action was agreed in; None outside a call or a Turn.
+        self.conversation = conversation
         self._rng = rng
         self._chances: list[ChanceOutcome] = []
         self._drawing = False
@@ -127,6 +135,12 @@ class TimelineReader:
         """The outcomes rolled since the last call, in draw order."""
         taken, self._chances = self._chances, []
         return taken
+
+    def query(self, cypher: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """A read-only Cypher query with `$t` bound to this Timeline's id. Raises ValueError for a query that writes."""
+        if _WRITES.search(cypher):
+            raise ValueError("Scenario queries are read-only: change the world by returning Events")
+        return self._tx.execute(cypher, {**(params or {}), "t": self._t})
 
     def entity(self, uid: str) -> dict[str, Any] | None:
         rows = self._tx.execute(

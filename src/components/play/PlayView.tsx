@@ -21,6 +21,7 @@ import {
 	fetchWorld,
 	openConversation,
 	resumeConversation,
+	submitAction,
 } from "#/lib/api";
 import {
 	type QueueEntry,
@@ -38,7 +39,14 @@ import {
 import { CallStage } from "./CallStage";
 import { DecisionImpact } from "./DecisionImpact";
 import { decisionsStoreKey } from "./decisionSentences";
-import { Clock, Decisions, Facts, Reachable, Rooms } from "./LightView";
+import {
+	AdvanceClock,
+	Clock,
+	Decisions,
+	Facts,
+	Reachable,
+	Rooms,
+} from "./LightView";
 import { ShiftSummary } from "./ShiftSummary";
 import { useCallCards } from "./useCallCards";
 
@@ -183,6 +191,13 @@ function TimelinePlay({
 		if (openId && openId !== leavingId) replyQueue.activate(openId);
 	}, [openId, leavingId, replyQueue]);
 
+	// Lets time pass, for a Scenario whose clock moves only when the Participant lets it run to the next beat.
+	const advance = useMutation({
+		mutationFn: (type: string) =>
+			submitAction(timelineId, { type, params: {} }),
+		onSettled: () => refresh(),
+	});
+
 	const call = useMutation({
 		mutationFn: (character: string) => openConversation(timelineId, character),
 		onSuccess: (opened) => setFocusId(opened.id),
@@ -291,6 +306,16 @@ function TimelinePlay({
 					<p className="text-gray-500">Loading…</p>
 				)}
 				{showcase.facts && <Facts facts={showcase.facts(world.data)} />}
+				{showcase.advance && status.data && !ended && (
+					<AdvanceClock
+						label={showcase.advance.label(world.data)}
+						pending={advance.isPending}
+						failed={advance.isError || advance.data?.status === "rejected"}
+						onAdvance={() => {
+							if (showcase.advance) advance.mutate(showcase.advance.type);
+						}}
+					/>
+				)}
 			</header>
 			<div className="grid gap-5 @3xl:grid-cols-[minmax(0,1fr)_18rem]">
 				<div

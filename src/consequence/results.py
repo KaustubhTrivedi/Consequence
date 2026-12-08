@@ -109,7 +109,8 @@ class WorldView:
 @dataclass(frozen=True)
 class AppliedChange:
     """One recorded change. `set`: a property of `entity`. `link`/`unlink`: a relationship of
-    type `property` from `entity` to the uid in `after`/`before`."""
+    type `property` from `entity` to the uid in `after`/`before`. `create`: a new entity `entity` with the label
+    `property` and its initial properties as JSON in `after`."""
 
     kind: str
     entity: str
@@ -502,7 +503,7 @@ def highlight(
     ids_seen: list[str] = []
     for event in events:
         for c in event.changes:
-            if c.kind == "set":
+            if c.kind in ("set", "create"):
                 ids = [c.entity]
             elif c.kind == "link":
                 rel = (
@@ -521,6 +522,6 @@ def touched(event: CascadeEvent) -> list[str]:
     """Entity uids an Event's changes affected, in order of first appearance."""
     uids: list[str] = []
     for c in event.changes:
-        ends = [c.entity] if c.kind == "set" else [c.entity, c.after if c.kind == "link" else c.before]
+        ends = [c.entity] if c.kind in ("set", "create") else [c.entity, c.after if c.kind == "link" else c.before]
         uids.extend(u for u in ends if u not in uids)
     return uids

@@ -11,10 +11,12 @@ const hotel: ScenarioSummary = {
 	flagship: false,
 };
 
+/** The flagship's card while a server that doesn't register it yet answers the catalog: shown, not startable. */
 const upcoming: ScenarioSummary = {
-	name: "production-outage",
-	title: "Production Outage",
-	description: "Lead the incident response during a SaaS outage.",
+	name: "pulsemetrics",
+	title: "PulseMetrics: Tuesday, 2:14 PM",
+	description:
+		"Incident command during a SaaS outage: hold the perimeter around the engineer fixing it while Sales, PR, your largest customer and the CEO close in.",
 	estimated_minutes: 4.5,
 	flagship: true,
 };

@@ -18,6 +18,10 @@ export function Clock({
 	world?: WorldView;
 	showcase: Showcase;
 }) {
+	const clock = showcase.clock?.(world) ?? {
+		value: String(status.sim_time),
+		unit: showcase.clockUnit,
+	};
 	return (
 		<section
 			aria-label="Clock"
@@ -25,14 +29,45 @@ export function Clock({
 		>
 			<p>
 				<span className="text-3xl font-semibold tabular-nums">
-					{status.sim_time}
+					{clock.value}
 				</span>{" "}
-				<span className="text-gray-600">{showcase.clockUnit}</span>
+				<span className="text-gray-600">{clock.unit}</span>
 			</p>
 			{showcase.clockDetail && (
 				<p className="text-gray-700">{showcase.clockDetail(status, world)}</p>
 			)}
 		</section>
+	);
+}
+
+/** Lets time pass in a Scenario whose clock moves only when the Participant lets it. */
+export function AdvanceClock({
+	label,
+	pending,
+	failed,
+	onAdvance,
+}: {
+	label: string;
+	pending: boolean;
+	failed: boolean;
+	onAdvance: () => void;
+}) {
+	return (
+		<div className="flex flex-wrap items-center gap-3">
+			<button
+				type="button"
+				onClick={onAdvance}
+				disabled={pending}
+				className="rounded border border-gray-900 bg-white px-4 py-2 font-semibold hover:bg-gray-100 disabled:opacity-50"
+			>
+				{pending ? "The clock is running…" : label}
+			</button>
+			{failed && (
+				<p role="alert" className="text-sm text-red-700">
+					The clock couldn't move. Try again.
+				</p>
+			)}
+		</div>
 	);
 }
 

@@ -97,6 +97,9 @@ def _world_after(
                         props.pop(c.property, None)
                     else:
                         props[c.property] = c.before
+                elif c.kind == "create":
+                    # Created after the fork point: the Branch never had it. Its links were undone before this.
+                    entities.pop(c.entity, None)
                 elif c.kind == "link":
                     rels.remove((c.property, c.entity, c.after))
                 else:
