@@ -29,12 +29,33 @@ export function selectScenario(
 	);
 }
 
-export function scenarioCards(scenarios: ScenarioSummary[] | undefined) {
-	const catalog = scenarios ?? [hotel];
+export interface ScenarioCatalogState {
+	status: "pending" | "error" | "success";
+	data?: ScenarioSummary[];
+}
+
+export interface ScenarioCard {
+	scenario: ScenarioSummary;
+	available: boolean;
+}
+
+/**
+ * Cards for the home page. Nothing is shown until the server replies, so a
+ * registered flagship never flashes as a placeholder. After a failure only the
+ * built-in Hotel card (or the last known catalog) is shown, without claiming the
+ * flagship is absent. The "coming soon" slot appears only when a successful
+ * reply lists no flagship.
+ */
+export function scenarioCards({
+	status,
+	data,
+}: ScenarioCatalogState): ScenarioCard[] {
+	if (status === "pending") return [];
+	const catalog = data ?? [hotel];
 	const cards = [...catalog]
 		.sort((a, b) => Number(b.flagship) - Number(a.flagship))
 		.map((scenario) => ({ scenario, available: true }));
-	if (!catalog.some((scenario) => scenario.flagship)) {
+	if (status === "success" && !catalog.some((scenario) => scenario.flagship)) {
 		cards.unshift({ scenario: upcoming, available: false });
 	}
 	return cards;

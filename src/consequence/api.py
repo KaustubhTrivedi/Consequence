@@ -227,6 +227,10 @@ class CannotMapResult(BaseModel):
     message: str
 
 
+# What POST /runs without a `scenario` and GET /characters without ?scenario use, whatever the registration order.
+DEFAULT_SCENARIO = HOTEL.name
+
+
 def registered_scenarios() -> tuple[Scenario, ...]:
     return (HOTEL,)
 
@@ -243,7 +247,10 @@ def create_app(
     by_name = {item.name: item for item in scenarios}
     if len(by_name) != len(scenarios):
         raise ValueError("Scenario names must be unique.")
-    default_scenario = scenarios[0]
+    # A single injected Scenario is the default; otherwise Hotel, never whichever happens to be listed first.
+    default_name = scenario.name if scenario is not None else DEFAULT_SCENARIO
+    if default_name not in by_name:
+        raise ValueError(f"The default Scenario {default_name} is not registered.")
     # Each Character's ELEVENLABS_VOICE_<UID> must be its own, or one variable would voice two Characters.
     check_voice_overrides(dict.fromkeys(character.entity for item in scenarios for character in item.characters))
     llm = provider or default_provider()
@@ -261,7 +268,7 @@ def create_app(
         try:
             app.state.store = store
             app.state.engines = {name: Engine(store, item) for name, item in by_name.items()}
-            app.state.engine = app.state.engines[default_scenario.name]
+            app.state.engine = app.state.engines[default_name]
             yield
         finally:
             store.close()
@@ -284,6 +291,7 @@ def create_app(
     )
 
     def named_engine(request: Request, name: str | None) -> Engine:
+        """The engine for a Scenario the client named: 422 if it isn't registered."""
         if name is None:
             return request.app.state.engine
         sim = request.app.state.engines.get(name)
@@ -291,21 +299,35 @@ def create_app(
             raise HTTPException(422, f"unknown scenario {name}")
         return sim
 
+    def stored_engine(request: Request, name: str | None) -> Engine:
+        """The engine for a stored Run's Scenario. With no Run (name None), the default engine, so the existing
+        handler reports its usual missing timeline or call error. A Run whose Scenario this server no longer
+        registers is a 409: the request is fine, the server just can't run that Run."""
+        if name is None:
+            return request.app.state.engine
+        sim = request.app.state.engines.get(name)
+        if sim is None:
+            raise HTTPException(409, f"This run's scenario {name} is not available on this server.")
+        return sim
+
+    TIMELINE_RUN = "MATCH (r:Run)-[:HAS_TIMELINE]->(:Timeline {id: $id})"
+    CONVERSATION_RUN = "MATCH (r:Run)-[:HAS_TIMELINE]->(:Timeline)<-[:HELD_IN]-(:Conversation {id: $id})"
+
+    def run_scenario(tx: Any, match: str, identifier: str) -> str | None:
+        rows = tx.execute(f"{match} RETURN r.scenario AS name", {"id": identifier})
+        return rows[0]["name"] if rows else None
+
     def engine(
         request: Request, *, timeline_id: str | None = None, conversation_id: str | None = None
     ) -> Engine:
         if timeline_id is not None:
-            match = "MATCH (r:Run)-[:HAS_TIMELINE]->(:Timeline {id: $id})"
-            identifier = timeline_id
+            match, identifier = TIMELINE_RUN, timeline_id
         elif conversation_id is not None:
-            match = "MATCH (r:Run)-[:HAS_TIMELINE]->(:Timeline)<-[:HELD_IN]-(:Conversation {id: $id})"
-            identifier = conversation_id
+            match, identifier = CONVERSATION_RUN, conversation_id
         else:
             return named_engine(request, None)
         store: GraphStore = request.app.state.store
-        rows = store.run(lambda tx: tx.execute(f"{match} RETURN r.scenario AS name", {"id": identifier}))
-        # With no match, the existing handler reports its usual missing timeline or call error.
-        return named_engine(request, rows[0]["name"] if rows else None)
+        return stored_engine(request, store.run(lambda tx: run_scenario(tx, match, identifier)))
 
     @app.get("/scenarios")
     def list_scenarios() -> list[ScenarioSummary]:
@@ -747,15 +769,22 @@ def create_app(
         # counts only if it is still the call's last line.
         # Check before joining the graph writer queue as well. The offer may be redeemed by snapshot time.
         observed = offers.attached(conversation_id, refuse_reserved=True)
-        sim = engine(request, conversation_id=conversation_id)
-        snapshot, (offer_ids, attached) = sim.conversation_and(
-            conversation_id, lambda: (
+        store: GraphStore = request.app.state.store
+
+        def snapshot_job(tx: Any) -> tuple[str | None, conversations.ConversationView, Any]:
+            # The call's Scenario is read in the same writer job as the snapshot, so nothing widens the window
+            # between the check above and the snapshot (and the lookup costs no extra job). Like
+            # `Engine.conversation_and`, this raises UnknownConversation for a call that doesn't exist.
+            name = run_scenario(tx, CONVERSATION_RUN, conversation_id)
+            return name, conversations.read(tx, conversation_id), (
                 offers.offer_ids(conversation_id),
                 offers.attached(
                     conversation_id, refuse_reserved=True, observed_id=observed.offer_id if observed else None,
                 ),
-            ),
-        )
+            )
+
+        scenario_name, snapshot, (offer_ids, attached) = store.run(snapshot_job)
+        sim = stored_engine(request, scenario_name)
         last = snapshot.transcript[-1] if snapshot.transcript else None
         pending = attached if (
             isinstance(attached, commitments.ReadBack) and attached.at == len(snapshot.transcript)

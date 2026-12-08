@@ -17,22 +17,29 @@ const flagship: ScenarioSummary = {
 	flagship: true,
 };
 
+function builtInHotel(): ScenarioSummary {
+	const hotel = selectScenario(undefined);
+	assert.ok(hotel);
+	return hotel;
+}
+
 test("the pending catalog has no cards before the server replies", () => {
 	assert.deepEqual(scenarioCards({ status: "pending" }), []);
 });
 
 test("a failed catalog gives Hotel a startable card without claiming the flagship is absent", () => {
 	const cards = scenarioCards({ status: "error" });
-	assert.deepEqual(cards.map(({ scenario, available }) => [scenario.title, available]), [
-		["Hotel Crisis", true],
-	]);
+	assert.deepEqual(
+		cards.map(({ scenario, available }) => [scenario.title, available]),
+		[["Hotel Crisis", true]],
+	);
 	assert.equal(cards[0].scenario.estimated_minutes, 1);
 });
 
 test("a successful catalog without a flagship shows a locked flagship slot", () => {
 	const cards = scenarioCards({
 		status: "success",
-		data: [selectScenario(undefined)!],
+		data: [builtInHotel()],
 	});
 	assert.deepEqual(
 		cards.map(({ scenario, available }) => [scenario.title, available]),
@@ -45,11 +52,14 @@ test("a successful catalog without a flagship shows a locked flagship slot", () 
 });
 
 test("any registered flagship replaces the placeholder and is listed first", () => {
-	const hotel = selectScenario(undefined)!;
-	assert.deepEqual(scenarioCards({ status: "success", data: [hotel, flagship] }), [
-		{ scenario: flagship, available: true },
-		{ scenario: hotel, available: true },
-	]);
+	const hotel = builtInHotel();
+	assert.deepEqual(
+		scenarioCards({ status: "success", data: [hotel, flagship] }),
+		[
+			{ scenario: flagship, available: true },
+			{ scenario: hotel, available: true },
+		],
+	);
 });
 
 test("a failed refresh preserves a known flagship while retry is available", () => {
@@ -71,7 +81,7 @@ test("legacy play and judge selections default to Hotel and keep the timeline", 
 });
 
 test("an explicit selection must be registered and a saved timeline takes precedence", () => {
-	const hotel = selectScenario(undefined)!;
+	const hotel = builtInHotel();
 	const catalog = [hotel, flagship];
 	assert.equal(selectScenario(catalog, flagship.name), flagship);
 	assert.equal(selectScenario(catalog, hotel.name, flagship.name), flagship);

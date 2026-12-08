@@ -58,6 +58,7 @@ def test_selected_scenario_owns_its_runs_branches_and_calls_after_restart(tmp_pa
         assert client.get("/characters").json()[0]["name"] == HOTEL.characters[0].name
         assert client.get("/characters", params={"scenario": second.name}).json()[0]["name"] == second.characters[0].name
         default = client.post("/runs", json={}).json()
+        assert client.get(f"/timelines/{default['timeline_id']}").json()["scenario_name"] == HOTEL.name
         chosen = client.post("/runs", json={"scenario": second.name}).json()
         assert default["run_id"] == "run-1"
         assert chosen["run_id"] == "run-2"
@@ -77,6 +78,14 @@ def test_selected_scenario_owns_its_runs_branches_and_calls_after_restart(tmp_pa
         assert (turn["status"], turn["sim_time"]) == ("accepted", 3)
         branch = client.post(f"{url}/fork", json={"at_turn": 0}).json()["timeline_id"]
         assert client.get(f"/timelines/{branch}").json()["scenario_name"] == second.name
+
+    # A Run whose Scenario this server no longer registers says so, rather than blaming the request.
+    monkeypatch.setattr(api, "registered_scenarios", lambda: (HOTEL,))
+    with TestClient(create_app(path)) as client:
+        gone = client.get(f"/timelines/{chosen['timeline_id']}")
+        assert gone.status_code == 409
+        assert second.name in gone.json()["detail"]
+        assert client.get(f"/timelines/{default['timeline_id']}").status_code == 200
 
 
 def test_start_a_run_and_fetch_its_world(tmp_path):

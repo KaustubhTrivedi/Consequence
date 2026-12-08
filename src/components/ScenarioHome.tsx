@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { ArrowRight, Clock3, GitFork } from "lucide-react";
+import { ArrowRight, Clock3, GitFork, RotateCw } from "lucide-react";
 import { DEFAULT_SCENARIO, scenarioCards } from "#/showcase/scenarios";
 import { useScenarioCatalog } from "./scenarioSession";
 
@@ -8,6 +8,8 @@ const linkStyle =
 
 export function ScenarioHome() {
 	const catalog = useScenarioCatalog();
+	const cards = scenarioCards(catalog);
+	const loading = catalog.status === "pending";
 
 	return (
 		<main className="mx-auto max-w-5xl px-5 py-12 sm:px-8 sm:py-20">
@@ -24,8 +26,37 @@ export function ScenarioHome() {
 				<h2 id="scenario-heading" className="mb-4 text-xl font-semibold">
 					Choose a scenario
 				</h2>
-				<ul className="grid gap-4 sm:grid-cols-2">
-					{scenarioCards(catalog.data).map(({ scenario, available }) => {
+				{catalog.status === "error" && (
+					<div
+						role="alert"
+						className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-700/30 bg-amber-50 px-4 py-3 text-sm text-amber-950"
+					>
+						<p>
+							Couldn't reach the server, so the full scenario list may be
+							missing.
+						</p>
+						<button
+							type="button"
+							onClick={() => catalog.refetch()}
+							disabled={catalog.isFetching}
+							className={`${linkStyle} border border-amber-800/40 bg-white text-amber-950 hover:bg-amber-100 disabled:opacity-60`}
+						>
+							<RotateCw size={15} aria-hidden="true" />
+							{catalog.isFetching ? "Retrying…" : "Retry"}
+						</button>
+					</div>
+				)}
+				{loading && <output className="sr-only">Loading scenarios…</output>}
+				<ul aria-busy={loading} className="grid gap-4 sm:grid-cols-2">
+					{loading &&
+						["first", "second"].map((slot) => (
+							<li
+								key={slot}
+								aria-hidden="true"
+								className="min-h-60 animate-pulse rounded-xl border border-gray-200 bg-gray-100/80 motion-reduce:animate-none"
+							/>
+						))}
+					{cards.map(({ scenario, available }) => {
 						const minutes = scenario.estimated_minutes;
 						return (
 							<li
