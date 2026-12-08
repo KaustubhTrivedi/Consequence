@@ -6,19 +6,17 @@ import type {
 	TimelineStatus,
 	WorldView,
 } from "#/lib/api";
-import {
-	hotelClock,
-	type KeyFacts,
-	PLAY_COPY,
-	type RoomState,
-} from "#/showcase/hotel";
+import type { RoomState } from "#/showcase/hotel";
+import type { Showcase } from "#/showcase/registry";
 
 export function Clock({
 	status,
 	world,
+	showcase,
 }: {
 	status: TimelineStatus;
 	world?: WorldView;
+	showcase: Showcase;
 }) {
 	return (
 		<section
@@ -29,31 +27,22 @@ export function Clock({
 				<span className="text-3xl font-semibold tabular-nums">
 					{status.sim_time}
 				</span>{" "}
-				<span className="text-gray-600">{PLAY_COPY.clockUnit}</span>
+				<span className="text-gray-600">{showcase.clockUnit}</span>
 			</p>
-			<p className="text-gray-700">{hotelClock(status, world)}</p>
+			{showcase.clockDetail && (
+				<p className="text-gray-700">{showcase.clockDetail(status, world)}</p>
+			)}
 		</section>
 	);
 }
 
-export function Facts({ facts }: { facts: KeyFacts | undefined }) {
-	const items: [string, string][] = [
-		[
-			PLAY_COPY.factLabels.budget,
-			facts ? facts.budget.toLocaleString("en-US") : "–",
-		],
-		[PLAY_COPY.factLabels.roomsOut, facts ? String(facts.roomsOut) : "–"],
-		[
-			PLAY_COPY.factLabels.guestsStranded,
-			facts ? String(facts.guestsStranded) : "–",
-		],
-	];
+export function Facts({ facts }: { facts: [string, string][] }) {
 	return (
 		<dl
 			aria-label="Key facts"
 			className="grid grid-cols-2 gap-3 @md:grid-cols-3"
 		>
-			{items.map(([label, value]) => (
+			{facts.map(([label, value]) => (
 				<div key={label} className="rounded border bg-white px-3 py-2">
 					<dt className="wrap-anywhere text-xs text-gray-600">{label}</dt>
 					<dd className="text-xl font-semibold tabular-nums">{value}</dd>

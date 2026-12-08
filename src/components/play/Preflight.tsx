@@ -1,4 +1,4 @@
-// The technical pre-flight on the start screens (play at `/`, judge at `/judge`): can the server be reached,
+// The technical pre-flight on the start screens (play at `/play`, judge at `/judge`): can the server be reached,
 // is voice on, is there a live model or only the script, and does the microphone pick the trainee up.
 // Nothing here blocks the start button: each degraded mode has a fallback, which is spelled out next to it.
 
@@ -6,7 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { type Capabilities, fetchCapabilities } from "#/lib/api";
 import { testMicrophoneLevel } from "#/lib/speech";
-import { PREFLIGHT_COPY as COPY } from "#/showcase/hotel";
+import { PREFLIGHT_COPY as COPY } from "./preflightCopy";
 
 type Status = keyof typeof COPY.status;
 
@@ -93,7 +93,13 @@ function Item({
 }
 
 /** The checklist, then `children` (the start button) with the fallbacks that apply written beside it. */
-export function Preflight({ children }: { children: ReactNode }) {
+export function Preflight({
+	children,
+	practiceLines,
+}: {
+	children: ReactNode;
+	practiceLines?: readonly string[];
+}) {
 	const capabilities = useQuery({
 		queryKey: ["capabilities"],
 		queryFn: ({ signal }) => fetchCapabilitiesWithin(signal),
@@ -294,14 +300,16 @@ export function Preflight({ children }: { children: ReactNode }) {
 							)}
 						</div>
 						<p className="text-gray-600">{COPY.headphones}</p>
-						<div>
-							<p className="text-gray-600">{COPY.practiceHeading}:</p>
-							<ul className="list-disc pl-5 text-gray-800">
-								{COPY.practiceLines.map((line) => (
-									<li key={line}>“{line}”</li>
-								))}
-							</ul>
-						</div>
+						{practiceLines?.length ? (
+							<div>
+								<p className="text-gray-600">Lines to practise:</p>
+								<ul className="list-disc pl-5 text-gray-800">
+									{practiceLines.map((line) => (
+										<li key={line}>“{line}”</li>
+									))}
+								</ul>
+							</div>
+						) : null}
 					</div>
 				</li>
 			</ul>

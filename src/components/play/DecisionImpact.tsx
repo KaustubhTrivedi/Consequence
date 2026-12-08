@@ -6,7 +6,7 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import type { History, WorldView } from "#/lib/api";
 import {
 	type Behind,
-	decisionImpact,
+	type decisionImpact,
 	IMPACT_COPY,
 	type DecisionImpact as Impact,
 	type ImpactLine,
@@ -15,6 +15,7 @@ import {
 } from "#/showcase/decisionImpact";
 
 export function DecisionImpact({
+	readImpact,
 	actionId,
 	history,
 	world,
@@ -23,6 +24,7 @@ export function DecisionImpact({
 	focusAfterDismiss,
 }: {
 	/** The decision that just committed, or null before the first one. */
+	readImpact: typeof decisionImpact;
 	actionId: string | null;
 	history: History | undefined;
 	world: WorldView | undefined;
@@ -39,9 +41,9 @@ export function DecisionImpact({
 	const reading = useMemo(
 		() =>
 			actionId && history && world
-				? decisionImpact(actionId, history, world)
+				? readImpact(actionId, history, world)
 				: null,
-		[actionId, history, world],
+		[readImpact, actionId, history, world],
 	);
 	// Each new pair of snapshots that is still out of step asks once for the one behind to be fetched again.
 	const askAgain = useRef(onBehind);

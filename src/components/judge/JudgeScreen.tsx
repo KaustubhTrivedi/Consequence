@@ -1,64 +1,52 @@
 // Judge mode at `/judge`: the play screen on the left, the live graph of the same Timeline on the right.
 // Split 50/50 on wide screens, stacked on narrow ones. The Timeline is in the URL, like the play screen.
 
-import { useMutation } from "@tanstack/react-query";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import { readSavedSentences } from "#/components/play/decisionSentences";
 import { PlayView } from "#/components/play/PlayView";
-import { Preflight } from "#/components/play/Preflight";
-import { startRun } from "#/lib/api";
-import { JUDGE_COPY } from "#/showcase/hotel";
+import { ScenarioStart } from "#/components/play/ScenarioStart";
+import { useScenarioSession } from "#/components/scenarioSession";
+import type { Showcase } from "#/showcase/registry";
+import type { ScenarioSearch } from "#/showcase/scenarios";
 import { JudgeGraph } from "./JudgeGraph";
 import type { LiveCall, PendingOffer } from "./position";
 
-export function JudgeScreen({ timeline }: { timeline?: string }) {
-	const navigate = useNavigate({ from: "/judge" });
-	const start = useMutation({
-		mutationFn: () => startRun(),
-		onSuccess: (run) => navigate({ search: { timeline: run.timeline_id } }),
-	});
-
-	if (!timeline)
-		return (
-			<main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-5 p-8">
-				<h1 className="text-3xl font-semibold">{JUDGE_COPY.title}</h1>
-				<p className="text-gray-700">{JUDGE_COPY.intro}</p>
-				<Preflight>
-					<button
-						type="button"
-						onClick={() => start.mutate()}
-						disabled={start.isPending}
-						className="self-start rounded bg-gray-900 px-5 py-2.5 text-white hover:bg-gray-700 disabled:opacity-50"
-					>
-						{start.isPending ? "Starting…" : JUDGE_COPY.start}
-					</button>
-				</Preflight>
-				{start.isError && (
-					<p className="text-red-700">Couldn't start: {start.error.message}</p>
-				)}
-			</main>
-		);
+export function JudgeScreen({
+	scenario,
+	timeline,
+	onStarted,
+}: ScenarioSearch & { onStarted: (search: ScenarioSearch) => void }) {
+	const session = useScenarioSession({ scenario, timeline }, onStarted);
+	if (!timeline) return <ScenarioStart mode="judge" session={session} />;
 
 	return (
 		<Split
-			// Keyed so a new shift starts with a clean screen.
 			key={timeline}
 			timeline={timeline}
-			onPlayAgain={() => start.mutate()}
-			playingAgain={start.isPending}
-			error={start.isError ? start.error.message : null}
+			scenario={session.name}
+			title={session.title}
+			showcase={session.showcase}
+			onPlayAgain={() => session.start.mutate(session.name)}
+			playingAgain={session.start.isPending}
+			error={session.start.isError ? session.start.error.message : null}
 		/>
 	);
 }
 
 function Split({
 	timeline,
+	scenario,
+	title,
+	showcase,
 	onPlayAgain,
 	playingAgain,
 	error,
 }: {
 	timeline: string;
+	scenario: string;
+	title: string;
+	showcase: Showcase;
 	onPlayAgain: () => void;
 	playingAgain: boolean;
 	error: string | null;
@@ -76,31 +64,37 @@ function Split({
 		<div className="flex flex-col lg:h-screen">
 			<header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b bg-gray-900 px-4 py-2 text-sm text-white">
 				<span className="font-semibold">Judge mode</span>
-				<span className="text-gray-300">{JUDGE_COPY.hotelName}</span>
-				<span className="ml-auto flex gap-4 text-gray-300">
+				<span className="text-gray-300">
+					{showcase.judge.location || title}
+				</span>
+				<span className="ml-auto flex flex-wrap gap-x-4 gap-y-1 text-gray-300">
 					<Link
-						to="/"
-						search={{ timeline }}
+						to="/play"
+						search={{ scenario, timeline }}
 						className="underline hover:text-white"
 					>
 						Player view
 					</Link>
 					<Link
 						to="/dev"
-						search={{ timeline }}
+						search={{ scenario, timeline }}
 						className="underline hover:text-white"
 					>
 						Developer view
+					</Link>
+					<Link to="/" className="underline hover:text-white">
+						All scenarios
 					</Link>
 				</span>
 			</header>
 			<div className="grid min-h-0 flex-1 lg:grid-cols-2">
 				<section
-					aria-label={JUDGE_COPY.scenarioPane}
+					aria-label={showcase.judge.scenarioPane}
 					className="min-w-0 border-b lg:overflow-y-auto lg:border-r lg:border-b-0"
 				>
 					<PlayView
 						timelineId={timeline}
+						showcase={showcase}
 						onPlayAgain={onPlayAgain}
 						playingAgain={playingAgain}
 						onDecision={(id, sentence) =>
@@ -111,14 +105,18 @@ function Split({
 					/>
 					{error && (
 						<p className="px-6 pb-6 text-red-700">
-							Couldn't start a new shift: {error}
+							Couldn't start again. {error}
 						</p>
 					)}
 				</section>
-				<section aria-label={JUDGE_COPY.graphPane} className="min-h-0 min-w-0">
+				<section
+					aria-label={showcase.judge.graphPane}
+					className="min-h-0 min-w-0"
+				>
 					<JudgeGraph
 						key={timeline}
 						timelineId={timeline}
+						showcase={showcase}
 						sentences={sentences}
 						offer={offer}
 						onLine={call}

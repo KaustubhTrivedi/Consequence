@@ -16,10 +16,10 @@ export function ShiftSummary({
 }) {
 	return (
 		<section
-			aria-label="End of shift"
+			aria-label="Run summary"
 			className="rounded border bg-white p-4 sm:p-6"
 		>
-			<h2 className="text-xl font-semibold">Your shift is over</h2>
+			<h2 className="text-xl font-semibold">Scenario complete</h2>
 			{status.end_reason && (
 				<p className="mt-1 text-gray-700">{status.end_reason}</p>
 			)}

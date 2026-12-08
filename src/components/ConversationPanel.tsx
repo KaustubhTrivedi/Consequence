@@ -36,10 +36,10 @@ export const conversationKey = (timelineId: string) => [
 	timelineId,
 ];
 
-export function useCharacters() {
+function useCharacters(scenario: string) {
 	return useQuery({
-		queryKey: ["characters"],
-		queryFn: fetchCharacters,
+		queryKey: ["characters", scenario],
+		queryFn: () => fetchCharacters(scenario),
 		staleTime: Number.POSITIVE_INFINITY,
 	});
 }
@@ -54,12 +54,14 @@ export function useCurrentConversation(timelineId: string) {
 /** One "Call" button per Character. Disabled while a call is open or ringing, or once the Timeline has ended. */
 export function CallControls({
 	timelineId,
+	scenario,
 	ended,
 }: {
 	timelineId: string;
+	scenario: string;
 	ended: boolean;
 }) {
-	const characters = useCharacters();
+	const characters = useCharacters(scenario);
 	const current = useCurrentConversation(timelineId);
 	const queryClient = useQueryClient();
 	const open = useMutation({
@@ -128,18 +130,20 @@ export type DescribeProposal = (proposal: ConversationProposal) => string;
  */
 export function ConversationPanel({
 	timelineId,
+	scenario,
 	onConfirm,
 	confirming,
 	describe,
 }: {
 	timelineId: string;
+	scenario: string;
 	onConfirm: ConfirmProposal;
 	confirming: boolean;
 	describe: DescribeProposal;
 }) {
 	const replyQueue = useReplyQueue(timelineId);
 	const current = useCurrentConversation(timelineId);
-	const characters = useCharacters();
+	const characters = useCharacters(scenario);
 	// The call that just closed, kept with its recap until dismissed or another call comes in.
 	const [endedCall, setEndedCall] = useState<Conversation | null>(null);
 	// A call dismissed once its recap showed. Until the current-call refetch drops it, the cache still holds
@@ -778,13 +782,19 @@ function ProposalCard({
 }
 
 /** "Agreed during the call with <Character>", for an Action linked to a Conversation. */
-export function AgreedInCall({ conversationId }: { conversationId: string }) {
+export function AgreedInCall({
+	conversationId,
+	scenario,
+}: {
+	conversationId: string;
+	scenario: string;
+}) {
 	const conversation = useQuery({
 		queryKey: ["conversation-by-id", conversationId],
 		queryFn: () => fetchConversation(conversationId),
 		staleTime: Number.POSITIVE_INFINITY,
 	});
-	const characters = useCharacters();
+	const characters = useCharacters(scenario);
 	const uid = conversation.data?.character;
 	if (!uid) return null;
 	const name = characters.data?.find((c) => c.uid === uid)?.name ?? uid;

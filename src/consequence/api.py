@@ -1,4 +1,4 @@
-"""JSON HTTP API: thin adapters over the Engine. One store and one Scenario per process.
+"""JSON HTTP API: thin adapters over the Engine. Registered Scenarios share one store per process.
 
 Handlers are sync on purpose: GraphStore blocks, so FastAPI runs them in its
 thread pool instead of on the event loop.
@@ -94,6 +94,15 @@ class CodedHTTPError(Exception):
 
 class StartRun(BaseModel):
     seed: int = 1
+    scenario: str | None = None
+
+
+class ScenarioSummary(BaseModel):
+    name: str
+    title: str
+    description: str
+    estimated_minutes: float | None
+    flagship: bool
 
 
 class ForkAt(BaseModel):
@@ -218,6 +227,10 @@ class CannotMapResult(BaseModel):
     message: str
 
 
+def registered_scenarios() -> tuple[Scenario, ...]:
+    return (HOTEL,)
+
+
 def create_app(
     store_path: str | PathLike[str],
     frontend_origin: str = DEFAULT_FRONTEND_ORIGIN,
@@ -226,10 +239,13 @@ def create_app(
     limits: UsageLimits | None = None,
     scenario: Scenario | None = None,
 ) -> FastAPI:
-    # The Hotel unless a test gives another Scenario (read here, so a patched HOTEL is the one used).
-    scenario = scenario or HOTEL
+    scenarios = (scenario,) if scenario is not None else registered_scenarios()
+    by_name = {item.name: item for item in scenarios}
+    if len(by_name) != len(scenarios):
+        raise ValueError("Scenario names must be unique.")
+    default_scenario = scenarios[0]
     # Each Character's ELEVENLABS_VOICE_<UID> must be its own, or one variable would voice two Characters.
-    check_voice_overrides(character.entity for character in scenario.characters)
+    check_voice_overrides(dict.fromkeys(character.entity for item in scenarios for character in item.characters))
     llm = provider or default_provider()
     # The commitment judge may run a cheaper model (CONSEQUENCE_JUDGE_MODEL); an injected provider serves both.
     judge_llm = judge_provider() if provider is None else llm
@@ -242,8 +258,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store = GraphStore(store_path)
-        app.state.engine = Engine(store, scenario)
         try:
+            app.state.store = store
+            app.state.engines = {name: Engine(store, item) for name, item in by_name.items()}
+            app.state.engine = app.state.engines[default_scenario.name]
             yield
         finally:
             store.close()
@@ -265,8 +283,42 @@ def create_app(
         allow_headers=["*"],
     )
 
-    def engine(request: Request) -> Engine:
-        return request.app.state.engine
+    def named_engine(request: Request, name: str | None) -> Engine:
+        if name is None:
+            return request.app.state.engine
+        sim = request.app.state.engines.get(name)
+        if sim is None:
+            raise HTTPException(422, f"unknown scenario {name}")
+        return sim
+
+    def engine(
+        request: Request, *, timeline_id: str | None = None, conversation_id: str | None = None
+    ) -> Engine:
+        if timeline_id is not None:
+            match = "MATCH (r:Run)-[:HAS_TIMELINE]->(:Timeline {id: $id})"
+            identifier = timeline_id
+        elif conversation_id is not None:
+            match = "MATCH (r:Run)-[:HAS_TIMELINE]->(:Timeline)<-[:HELD_IN]-(:Conversation {id: $id})"
+            identifier = conversation_id
+        else:
+            return named_engine(request, None)
+        store: GraphStore = request.app.state.store
+        rows = store.run(lambda tx: tx.execute(f"{match} RETURN r.scenario AS name", {"id": identifier}))
+        # With no match, the existing handler reports its usual missing timeline or call error.
+        return named_engine(request, rows[0]["name"] if rows else None)
+
+    @app.get("/scenarios")
+    def list_scenarios() -> list[ScenarioSummary]:
+        return [
+            ScenarioSummary(
+                name=item.name,
+                title=item.display_title,
+                description=item.description,
+                estimated_minutes=item.estimated_minutes,
+                flagship=item.flagship,
+            )
+            for item in scenarios
+        ]
 
     def client_key(request: Request) -> str:
         """Who a costly call is counted against: the client's IP (behind a proxy, uvicorn's --proxy-headers
@@ -316,7 +368,7 @@ def create_app(
     ) -> StreamingResponse:
         speech = metered_speech(request)
         require_speech(speech)
-        sim = engine(request)
+        sim = engine(request, conversation_id=body.conversation_id)
         try:
             call = sim.conversation(body.conversation_id)
         except UnknownConversation:
@@ -351,7 +403,7 @@ def create_app(
 
     @app.post("/runs", status_code=201)
     def start_run(body: StartRun, request: Request) -> RunStarted:
-        return engine(request).start_run(seed=body.seed)
+        return named_engine(request, body.scenario).start_run(seed=body.seed)
 
     @app.get("/runs/{run_id}")
     def run(run_id: str, request: Request) -> RunView:
@@ -368,7 +420,7 @@ def create_app(
         Returns `{run_id, timeline_id (the new Branch), parent_id, at_turn}`.
         """
         try:
-            return engine(request).fork(timeline_id, body.at_turn)
+            return engine(request, timeline_id=timeline_id).fork(timeline_id, body.at_turn)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except InvalidForkPoint as err:
@@ -378,7 +430,7 @@ def create_app(
     def compare(a: str, b: str, request: Request) -> Comparison:
         """Timeline `b` against `a`: Score difference first, then the entities and Events that differ."""
         try:
-            return engine(request).compare(a, b)
+            return engine(request, timeline_id=a).compare(a, b)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {err}") from err
         except IncomparableTimelines as err:
@@ -388,14 +440,14 @@ def create_app(
     def timeline(timeline_id: str, request: Request) -> TimelineStatus:
         """Status, simulated time (minutes), Turn number, Turns remaining and end reason."""
         try:
-            return engine(request).timeline_status(timeline_id)
+            return engine(request, timeline_id=timeline_id).timeline_status(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
     @app.get("/timelines/{timeline_id}/world")
     def world(timeline_id: str, request: Request) -> WorldView:
         try:
-            return engine(request).world_view(timeline_id)
+            return engine(request, timeline_id=timeline_id).world_view(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
@@ -455,7 +507,7 @@ def create_app(
         an offer being redeemed or already redeemed returns 409. An offer made before a newer line
         was said in the call is out of date (422, nothing recorded).
         A Character's Action needs a `conversation_id`."""
-        sim = engine(request)
+        sim = engine(request, timeline_id=timeline_id)
         if body.offer_id is not None and body.conversation_id is None:
             raise HTTPException(422, "offer_id confirms a Proposal from a call: it needs that conversation_id")
         try:
@@ -490,7 +542,7 @@ def create_app(
     ) -> ProposalResult | CannotMapResult:
         """Propose an Action for free text. Nothing is submitted or recorded."""
         try:
-            result = Translator(metered_llm(request)).translate(engine(request), timeline_id, body.text)
+            result = Translator(metered_llm(request)).translate(engine(request, timeline_id=timeline_id), timeline_id, body.text)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except ProviderUnavailable as err:
@@ -504,14 +556,14 @@ def create_app(
     @app.get("/timelines/{timeline_id}/suggestions")
     def suggestions(timeline_id: str, request: Request) -> list[SuggestedAction]:
         try:
-            return engine(request).suggested_actions(timeline_id)
+            return engine(request, timeline_id=timeline_id).suggested_actions(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
     @app.get("/timelines/{timeline_id}/history")
     def history(timeline_id: str, request: Request) -> History:
         try:
-            return engine(request).history(timeline_id)
+            return engine(request, timeline_id=timeline_id).history(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
@@ -519,20 +571,20 @@ def create_app(
     def score(timeline_id: str, request: Request) -> Score:
         """The Score by Objective, each line with its evidence Events. Provisional while the Timeline is active."""
         try:
-            return engine(request).score(timeline_id)
+            return engine(request, timeline_id=timeline_id).score(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
     @app.get("/characters")
-    def list_characters(request: Request) -> list[CharacterSummary]:
+    def list_characters(request: Request, scenario: str | None = None) -> list[CharacterSummary]:
         """The Scenario's Characters the Participant can call."""
-        return [CharacterSummary(uid=c.entity, name=c.name) for c in engine(request).scenario.characters]
+        return [CharacterSummary(uid=c.entity, name=c.name) for c in named_engine(request, scenario).scenario.characters]
 
     @app.post("/timelines/{timeline_id}/conversations", status_code=201)
     def open_conversation(timeline_id: str, body: OpenConversation, request: Request) -> ConversationView:
         """The Participant opens a Conversation with a Character. Talking takes no Turn and changes nothing."""
         try:
-            return engine(request).open_conversation(timeline_id, body.character)
+            return engine(request, timeline_id=timeline_id).open_conversation(timeline_id, body.character)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
         except UnknownCharacter as err:
@@ -544,7 +596,7 @@ def create_app(
     def current_conversation(timeline_id: str, request: Request) -> ConversationView | None:
         """The Timeline's open or ringing Conversation, or null. Refetch it after every Turn: a Character may ring."""
         try:
-            return engine(request).current_conversation(timeline_id)
+            return engine(request, timeline_id=timeline_id).current_conversation(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
@@ -556,7 +608,7 @@ def create_app(
         `available` false while a call is open, while that Character has a call ringing or held, or once the
         Timeline has ended)."""
         try:
-            return engine(request).calls(timeline_id)
+            return engine(request, timeline_id=timeline_id).calls(timeline_id)
         except UnknownTimeline as err:
             raise HTTPException(404, f"unknown timeline {timeline_id}") from err
 
@@ -568,7 +620,7 @@ def create_app(
         which clips it to the fork. By id it shows the parent's full call.
         """
         try:
-            return engine(request).conversation(conversation_id)
+            return engine(request, conversation_id=conversation_id).conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
 
@@ -578,7 +630,7 @@ def create_app(
         in the same write (it stays in the queue, its offers kept but not confirmable until it is resumed). 409 if it
         isn't ringing or its Timeline has ended."""
         try:
-            return engine(request).answer_conversation(conversation_id)
+            return engine(request, conversation_id=conversation_id).answer_conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationNotRinging, TimelineEnded) as err:
@@ -589,7 +641,7 @@ def create_app(
         """Put the open call on hold. It takes no lines, and its offers stay but can't be confirmed (409), until it is
         resumed. 409 if it isn't open or its Timeline has ended."""
         try:
-            return engine(request).hold_conversation(conversation_id)
+            return engine(request, conversation_id=conversation_id).hold_conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationClosed, TimelineEnded) as err:
@@ -600,7 +652,7 @@ def create_app(
         """Take a call off hold; a call open at the time goes on hold in its place, in the same write. The held
         call's offers stand again, each still redeemable once. 409 if it isn't on hold or its Timeline has ended."""
         try:
-            return engine(request).resume_conversation(conversation_id)
+            return engine(request, conversation_id=conversation_id).resume_conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationNotHeld, TimelineEnded) as err:
@@ -609,7 +661,7 @@ def create_app(
     @app.post("/conversations/{conversation_id}/decline")
     def decline_conversation(conversation_id: str, request: Request) -> ConversationView:
         """The Participant refuses a ringing call. The declined call stays recorded. 409 as for answering."""
-        sim = engine(request)
+        sim = engine(request, conversation_id=conversation_id)
         try:
             declined = sim.decline_conversation(conversation_id)
         except UnknownConversation as err:
@@ -663,7 +715,7 @@ def create_app(
             commitment=commitment,
         )
 
-    def say_implicit(request: Request, sim: Engine, service: CharacterService, conversation_id: str, text: str) -> SayResult:
+    def say_implicit(request: Request, service: CharacterService, conversation_id: str, text: str) -> SayResult:
         """Implicit mode (ADR-0005): the exchange is saved only once the commitment judge's verdict is in.
 
         - No Proposal in the reply and no read-back pending: saved and answered as in confirm mode. That includes a
@@ -695,6 +747,7 @@ def create_app(
         # counts only if it is still the call's last line.
         # Check before joining the graph writer queue as well. The offer may be redeemed by snapshot time.
         observed = offers.attached(conversation_id, refuse_reserved=True)
+        sim = engine(request, conversation_id=conversation_id)
         snapshot, (offer_ids, attached) = sim.conversation_and(
             conversation_id, lambda: (
                 offers.offer_ids(conversation_id),
@@ -862,11 +915,11 @@ def create_app(
         server's line in its voice: the outcome of the Turn the server submitted, or a read-back of exactly the offer
         to confirm. Either way `reply` is what was saved, for the client to speak. Talking itself changes nothing.
         """
-        sim = engine(request)
         service = CharacterService(metered_llm(request))
         try:
             if body.commit == "implicit":
-                return say_implicit(request, sim, service, conversation_id, body.text)
+                return say_implicit(request, service, conversation_id, body.text)
+            sim = engine(request, conversation_id=conversation_id)
             reply = service.say(sim, conversation_id, body.text)
             timeline_id = sim.conversation(conversation_id).timeline_id
         except UnknownConversation as err:
@@ -931,7 +984,7 @@ def create_app(
         (the detail says why; nothing is played), or another line got in first; 422 if the Character has no script.
         A 409's body also has a `code` saying which (`SCRIPTED_STOP_CODES`): switch on it, never on the detail.
         """
-        sim = engine(request)
+        sim = engine(request, conversation_id=conversation_id)
         try:
             # One snapshot decides whether to offer the last agreement again or to play on: the exchange is saved only
             # if the Transcript is still exactly as read, so a concurrent Next can't make this one skip an agreement.
@@ -991,7 +1044,7 @@ def create_app(
         """The Participant hangs up an open call, or one on hold. The call's offered Proposals go with it, and none
         can be offered after."""
         try:
-            return engine(request).close_conversation(conversation_id, HUNG_UP)
+            return engine(request, conversation_id=conversation_id).close_conversation(conversation_id, HUNG_UP)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except ConversationClosed as err:

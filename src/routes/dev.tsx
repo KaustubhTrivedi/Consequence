@@ -1,13 +1,16 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { z } from "zod";
 import { DevView } from "#/components/dev/DevView";
+import { parseScenarioSearch } from "#/showcase/scenarios";
 
 export const Route = createFileRoute("/dev")({
-	validateSearch: z.object({ timeline: z.string().optional() }),
+	validateSearch: parseScenarioSearch,
 	component: Dev,
 });
 
 function Dev() {
-	const { timeline } = Route.useSearch();
-	return <DevView timeline={timeline} />;
+	const search = Route.useSearch();
+	const navigate = Route.useNavigate();
+	return (
+		<DevView {...search} onStarted={(search) => void navigate({ search })} />
+	);
 }

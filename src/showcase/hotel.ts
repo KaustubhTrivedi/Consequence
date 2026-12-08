@@ -81,7 +81,7 @@ function fillOf(entity: EntityView): string | undefined {
 
 export function toGraph(
 	world: WorldView,
-	{ byKind = false }: { byKind?: boolean } = {},
+	{ byKind = false, hotel = true }: { byKind?: boolean; hotel?: boolean } = {},
 ): {
 	nodes: WorldNode[];
 	edges: WorldEdge[];
@@ -89,10 +89,12 @@ export function toGraph(
 	return {
 		nodes: world.entities.map((e) => ({
 			id: e.id,
-			band: bandOf(e),
+			band: hotel ? bandOf(e) : e.label,
 			label: typeof e.props.name === "string" ? e.props.name : e.id,
 			kind: e.label,
-			fill: fillOf(e) ?? (byKind ? KIND_FILLS[e.label] : undefined),
+			fill: hotel
+				? (fillOf(e) ?? (byKind ? KIND_FILLS[e.label] : undefined))
+				: undefined,
 		})),
 		edges: world.relationships.map((r) => ({
 			id: r.id,
@@ -112,6 +114,7 @@ export function toGraph(
 export function performedBy(
 	action: Pick<ActionRecord, "id" | "type" | "params" | "actor"> | null,
 	world: WorldView,
+	formatAction = describeAction,
 ): { node: WorldNode; edge: WorldEdge } | null {
 	if (!action || action.actor === PARTICIPANT) return null;
 	if (!world.entities.some((e) => e.id === action.actor)) return null;
@@ -119,7 +122,7 @@ export function performedBy(
 		node: {
 			id: action.id,
 			band: "Action",
-			label: describeAction(action, world),
+			label: formatAction(action, world),
 			kind: "Decision",
 			fill: COLORS.characterAction,
 		},
@@ -143,12 +146,13 @@ export function decisionOverlay(
 		Partial<Pick<ActionRecord, "conversation_id">>,
 	conversation: { id: string; character: string } | null,
 	world: WorldView,
+	formatAction = describeAction,
 ): { nodes: WorldNode[]; edges: WorldEdge[] } {
-	const byCharacter = performedBy(action, world);
+	const byCharacter = performedBy(action, world, formatAction);
 	const node: WorldNode = byCharacter?.node ?? {
 		id: action.id,
 		band: "Action",
-		label: describeAction(action, world),
+		label: formatAction(action, world),
 		kind: "Decision",
 		fill: COLORS.participantAction,
 	};
@@ -206,6 +210,7 @@ export function exchangeFocus(
 	call: Pick<Conversation, "id" | "character" | "status"> | null | undefined,
 	offer: PendingOffer | null,
 	world: WorldView,
+	hotel = true,
 ): { nodes: WorldNode[]; edges: WorldEdge[]; highlight: string[] } {
 	const empty = { nodes: [], edges: [], highlight: [] };
 	if (!call || call.status === "closed") return empty;
@@ -219,12 +224,14 @@ export function exchangeFocus(
 			for (const r of world.relationships) {
 				if (!frontier.includes(r.source) || involved.has(r.target)) continue;
 				involved.add(r.target);
-				if (byId.get(r.target)?.label !== "Hotel") next.push(r.target);
+				if (!hotel || byId.get(r.target)?.label !== "Hotel")
+					next.push(r.target);
 			}
 			frontier = next;
 		}
-		for (const id of CALL_SUBJECTS[call.character]?.(world) ?? [])
-			involved.add(id);
+		if (hotel)
+			for (const id of CALL_SUBJECTS[call.character]?.(world) ?? [])
+				involved.add(id);
 	}
 	const nodes: WorldNode[] = [
 		{
@@ -250,7 +257,7 @@ export function exchangeFocus(
 		nodes.push({
 			id,
 			band: "Action",
-			label: `Proposal · ${describeAction(offer, world)}`,
+			label: `Proposal · ${(hotel ? describeAction : describeRecordedAction)(offer, world)}`,
 			kind: "Proposal",
 			fill: COLORS.proposal,
 		});
@@ -291,13 +298,14 @@ export function exchangeLine(
 	call: Pick<Conversation, "id" | "character" | "status"> | null | undefined,
 	offer: PendingOffer | null,
 	world: WorldView,
+	formatAction = describeAction,
 ): string {
 	if (!call || call.status === "closed") return "No call on the line.";
 	const name = entityName(call.character, world) ?? call.character;
 	if (call.status === "ringing") return `${name} is calling.`;
 	const open =
 		offer?.conversationId === call.id
-			? ` Open proposal: ${describeAction(offer, world)}.`
+			? ` Open proposal: ${formatAction(offer, world)}.`
 			: "";
 	return `On a call with ${name}.${open}`;
 }
@@ -335,8 +343,14 @@ export function causalOverlay(
 	turn: Pick<TurnRecord, "action" | "cascade">,
 	conversation: { id: string; character: string } | null,
 	world: WorldView,
+	formatAction = describeAction,
 ): { nodes: WorldNode[]; edges: WorldEdge[] } {
-	const { nodes, edges } = decisionOverlay(turn.action, conversation, world);
+	const { nodes, edges } = decisionOverlay(
+		turn.action,
+		conversation,
+		world,
+		formatAction,
+	);
 	const known = new Set(world.entities.map((e) => e.id));
 	const eventIds = new Set(turn.cascade.map((e) => e.id));
 	for (const [i, event] of turn.cascade.entries()) {
@@ -529,7 +543,7 @@ export const JUDGE_LEGEND = [
 
 /** What judge mode says, in the showcase's words. The engine's own terms stay in the components. */
 export const JUDGE_COPY = {
-	hotelName: "The Linden Hotel",
+	location: "The Linden Hotel",
 	/** The Scenario's name when an older API doesn't send one. */
 	scenarioFallback: "Hotel Crisis",
 	title: "The Linden Hotel · judge mode",
@@ -591,6 +605,13 @@ export function describeAction(
 	if (action.type === "accept_room_change") {
 		return `Accept ${entityName(action.params.room, world) ?? action.params.room} for ${entityName(action.params.reservation, world) ?? action.params.reservation}`;
 	}
+	return describeRecordedAction(action, world);
+}
+
+export function describeRecordedAction(
+	action: Pick<ActionRecord, "type" | "params">,
+	world: WorldView,
+): string {
 	// Parameters that name an entity show its name; the rest (a kind, an amount) show as they are.
 	const entities: string[] = [];
 	const details: string[] = [];
@@ -658,80 +679,11 @@ export function hotelClock(
 }
 
 /** The technical check on the start screens (play and judge): server, voice, model and microphone. */
-export const PREFLIGHT_COPY = {
-	heading: "Before you start",
-	status: {
-		ready: "Ready",
-		checking: "Checking",
-		unavailable: "Unavailable",
-		action: "Needs action",
-	},
-	pill: {
-		checking: "Checking…",
-		offline: "Server unreachable",
-		live: (voice: boolean) =>
-			`${voice ? "Voice on" : "Text only"} · Live model`,
-		scripted: (voice: boolean) =>
-			`Scripted · ${voice ? "with audio" : "no audio"}`,
-	},
-	server: {
-		label: "Hotel server",
-		checking: "Contacting the server…",
-		ready: "Connected.",
-		down: "Can't reach the server. The shift can't start until it's reachable.",
-		retry: "Retry",
-		recheck: "Check again",
-	},
-	// Each mode written with both flags: a scripted call moves on with Next, so nobody speaks or types in it.
-	voice: {
-		label: "Voice",
-		live: "Voice is on: you'll talk to people out loud.",
-		liveOff: "Voice is off. You can still type your replies.",
-		scripted:
-			"Calls are scripted, so you won't speak or type: you'll hear each line and press Next.",
-		scriptedOff:
-			"Voice is off and calls are scripted: you'll read each line and press Next.",
-	},
-	model: {
-		label: "Characters",
-		live: "Live model: people answer in their own words.",
-		scripted:
-			"Scripted mode: no live model, so each call plays from a written script and moves on when you press Next. What's agreed still goes through the hotel's rules.",
-	},
-	lastKnown: (text: string) => `Last known: ${text}`,
-	unknown: "Unknown until the server is reachable.",
-	mic: {
-		label: "Microphone",
-		idle: "Check that your microphone picks you up. Say something when the meter appears.",
-		check: "Check microphone",
-		again: "Check again",
-		listening: "Listening… say something.",
-		heard: "Your microphone picks you up.",
-		silent:
-			"We barely heard anything. Your microphone may be muted, too far away, or the wrong device. You can still start.",
-		denied: "Microphone permission was denied.",
-		missing: "No microphone was found.",
-		failed: "The microphone could not be opened.",
-		fallback: "You can still type.",
-		notUsed: "Scripted calls don't use the microphone.",
-		level: "Microphone level",
-	},
-	headphones:
-		"Wear headphones if you can, so the people you talk to don't hear themselves through your speakers.",
-	practiceHeading: "Lines to practise",
-	practiceLines: [
-		"I'll pay for the emergency crew.",
-		"I'll move the Lee family to Room 303.",
-		"Please prepare Suite 501 for the wedding party.",
-	],
-	fallback: {
-		offline: "The shift can't start until the server is reachable.",
-		text: "Voice is off: you'll type instead of speak.",
-		noMic: "No working microphone: you can type instead of speak.",
-		scripted: (voice: boolean) =>
-			`Scripted calls: press Next to move each call on${voice ? "; you'll hear each line" : ""}.`,
-	},
-} as const;
+export const PRACTICE_LINES = [
+	"I'll pay for the emergency crew.",
+	"I'll move the Lee family to Room 303.",
+	"Please prepare Suite 501 for the wedding party.",
+] as const;
 
 export interface KeyFacts {
 	budget: number;

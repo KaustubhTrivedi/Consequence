@@ -1,50 +1,35 @@
-import { useMutation } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { startRun } from "#/lib/api";
-import { PLAY_COPY } from "#/showcase/hotel";
+import { Link } from "@tanstack/react-router";
+import { useScenarioSession } from "#/components/scenarioSession";
+import type { ScenarioSearch } from "#/showcase/scenarios";
 import { PlayView } from "./PlayView";
-import { Preflight } from "./Preflight";
+import { ScenarioStart } from "./ScenarioStart";
 
-/** The play screen at `/`: the title, then the shift. The Timeline is in the URL so a reload keeps playing. */
-export function PlayScreen({ timeline }: { timeline?: string }) {
-	const navigate = useNavigate({ from: "/" });
-	const start = useMutation({
-		mutationFn: () => startRun(),
-		onSuccess: (run) => navigate({ search: { timeline: run.timeline_id } }),
-	});
-
-	if (timeline)
-		return (
-			<main className="mx-auto max-w-5xl">
-				<PlayView
-					timelineId={timeline}
-					onPlayAgain={() => start.mutate()}
-					playingAgain={start.isPending}
-				/>
-				{start.isError && (
-					<p className="px-6 pb-6 text-red-700">
-						Couldn't start a new shift: {start.error.message}
-					</p>
-				)}
-			</main>
-		);
+export function PlayScreen({
+	scenario,
+	timeline,
+	onStarted,
+}: ScenarioSearch & { onStarted: (search: ScenarioSearch) => void }) {
+	const session = useScenarioSession({ scenario, timeline }, onStarted);
+	if (!timeline) return <ScenarioStart mode="play" session={session} />;
 
 	return (
-		<main className="mx-auto flex min-h-screen max-w-xl flex-col justify-center gap-5 p-8">
-			<h1 className="text-3xl font-semibold">{PLAY_COPY.title}</h1>
-			<p className="text-gray-700">{PLAY_COPY.intro}</p>
-			<Preflight>
-				<button
-					type="button"
-					onClick={() => start.mutate()}
-					disabled={start.isPending}
-					className="self-start rounded bg-gray-900 px-5 py-2.5 text-white hover:bg-gray-700 disabled:opacity-50"
-				>
-					{start.isPending ? "Starting…" : PLAY_COPY.start}
-				</button>
-			</Preflight>
-			{start.isError && (
-				<p className="text-red-700">Couldn't start: {start.error.message}</p>
+		<main className="mx-auto max-w-5xl">
+			<header className="flex flex-wrap items-center justify-between gap-2 px-4 pt-4 sm:px-6">
+				<h1 className="text-xl font-semibold">{session.title}</h1>
+				<Link to="/" className="text-sm font-semibold underline">
+					All scenarios
+				</Link>
+			</header>
+			<PlayView
+				timelineId={timeline}
+				showcase={session.showcase}
+				onPlayAgain={() => session.start.mutate(session.name)}
+				playingAgain={session.start.isPending}
+			/>
+			{session.start.isError && (
+				<p role="alert" className="px-6 pb-6 text-red-700">
+					Couldn't start again. {session.start.error.message}
+				</p>
 			)}
 		</main>
 	);

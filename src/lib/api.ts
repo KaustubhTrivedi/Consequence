@@ -36,6 +36,16 @@ export interface TimelineStatus {
 	run_id: string;
 	/** The Scenario this Timeline plays, by its title. */
 	scenario: string;
+	scenario_name?: string;
+	clock_step?: number;
+}
+
+export interface ScenarioSummary {
+	name: string;
+	title: string;
+	description: string;
+	estimated_minutes: number | null;
+	flagship: boolean;
 }
 
 /** The actor of every Action the Participant performs. A Character acts under its entity uid. */
@@ -193,8 +203,17 @@ export async function loadSpeech(
 	start();
 }
 
-export function startRun(seed = 1): Promise<RunStarted> {
-	return request("/runs", { method: "POST", body: JSON.stringify({ seed }) });
+export function fetchScenarios(
+	signal: AbortSignal,
+): Promise<ScenarioSummary[]> {
+	return request("/scenarios", { signal });
+}
+
+export function startRun(scenario: string, seed = 1): Promise<RunStarted> {
+	return request("/runs", {
+		method: "POST",
+		body: JSON.stringify({ scenario, seed }),
+	});
 }
 
 export function fetchTimeline(timelineId: string): Promise<TimelineStatus> {
@@ -632,8 +651,8 @@ export interface ScriptedResult extends SayResult {
 /** Longest line the Participant may say in one exchange. */
 export const MAX_LINE_CHARS = 1000;
 
-export function fetchCharacters(): Promise<CharacterSummary[]> {
-	return request("/characters");
+export function fetchCharacters(scenario: string): Promise<CharacterSummary[]> {
+	return request(`/characters?scenario=${encodeURIComponent(scenario)}`);
 }
 
 export function fetchConversation(
