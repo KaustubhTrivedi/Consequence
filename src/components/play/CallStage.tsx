@@ -9,7 +9,7 @@ import {
 	ConversationReplyAudio,
 	ConversationVoiceControls,
 	useConversationVoice,
-	useReplyQueue,
+	type useReplyQueue,
 } from "#/components/ConversationVoice";
 import {
 	ApiError,
@@ -43,6 +43,8 @@ export interface StageProps {
 	ringing: Conversation | null | undefined;
 	/** The calls shown as cards, newest first: the open one, then closed ones with their recaps until dismissed. */
 	cards: Conversation[];
+	/** The screen's one reply queue: switching calls interrupts it, so a held call's reply never plays over the next. */
+	replyQueue: ReturnType<typeof useReplyQueue>;
 	nameOf: (uid: string) => string;
 	/** Re-read everything the light view shows. Resolves once it has. */
 	onChanged: () => Promise<unknown>;
@@ -59,16 +61,12 @@ export interface StageProps {
 }
 
 export function CallStage(props: StageProps) {
-	const { ringing, cards, ended } = props;
-	const replyQueue = useReplyQueue(props.timelineId);
+	const { ringing, cards, ended, replyQueue } = props;
 	const ring = ringing?.status === "ringing" ? ringing : null;
 	const onLine = cards.some((card) => card.status === "open");
+	// A new ring is announced once by the play screen's call announcer, not here.
 	return (
 		<div className="flex min-w-0 flex-col gap-4">
-			{/* Always mounted, so a new ring is announced. */}
-			<output className="sr-only">
-				{ring ? `${props.nameOf(ring.character)} is calling.` : ""}
-			</output>
 			{ring && (
 				<IncomingCall
 					key={ring.id}
@@ -198,7 +196,6 @@ function CallCard({
 }: StageProps & {
 	conversation: Conversation;
 	name: string;
-	replyQueue: ReturnType<typeof useReplyQueue>;
 }) {
 	const closed = conversation.status === "closed";
 	const [text, setText] = useState("");

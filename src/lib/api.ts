@@ -558,9 +558,12 @@ export interface Conversation {
 	opened_by: string;
 	/** Why the Character rang. Null for a call the Participant placed. */
 	opening_reason: string | null;
-	/** A call the Scenario rings stays "ringing" until it is answered (open) or declined (closed). */
-	status: "ringing" | "open" | "closed";
-	/** "answered", "declined", or "missed" (the Timeline ended while it rang). Null while ringing. */
+	/**
+	 * A call the Scenario rings stays "ringing" until it is answered (open), declined or withdrawn (closed). An open
+	 * call goes "held" when the trainee switches to another, and opens again when resumed.
+	 */
+	status: "ringing" | "open" | "held" | "closed";
+	/** "answered", "declined", "missed" (the Timeline ended while it rang) or "withdrawn" (its reason passed). Null while ringing. */
 	outcome: string | null;
 	close_reason: string | null;
 	/** Plain text on what was agreed and what is still open, fixed when the call closed. Null while it is going. */
@@ -699,7 +702,7 @@ export function scriptedStop(error: ApiError): ScriptedStop | null {
 	}
 }
 
-/** Pick up a ringing call. */
+/** Pick up a ringing call, any one in the queue. A call open at the time goes on hold. */
 export function answerConversation(
 	conversationId: string,
 ): Promise<Conversation> {
@@ -721,7 +724,26 @@ export function declineConversation(
 	);
 }
 
-/** Hang up. */
+/** Put the open call on hold: it takes no lines, and nothing agreed in it can be confirmed, until it is resumed. */
+export function holdConversation(
+	conversationId: string,
+): Promise<Conversation> {
+	return request(`/conversations/${encodeURIComponent(conversationId)}/hold`, {
+		method: "POST",
+	});
+}
+
+/** Take a call off hold. A call open at the time goes on hold in its place. */
+export function resumeConversation(
+	conversationId: string,
+): Promise<Conversation> {
+	return request(
+		`/conversations/${encodeURIComponent(conversationId)}/resume`,
+		{ method: "POST" },
+	);
+}
+
+/** Hang up an open call, or one on hold. */
 export function closeConversation(
 	conversationId: string,
 ): Promise<Conversation> {
@@ -730,25 +752,36 @@ export function closeConversation(
 	});
 }
 
-/** A Character whose call is ready but who can't ring yet because a call is going. */
+/** A caller in the call queue: a call ringing behind the current one, or a call on hold. */
 export interface WaitingCharacter {
 	uid: string;
 	name: string;
-	/** Why the Scenario would ring, as its trigger gives it now. */
-	opening_reason: string;
+	/** Why the Scenario rang. Null for a call the trainee placed (only a held call can be one). */
+	opening_reason: string | null;
+	conversation_id: string;
+	status: "ringing" | "held";
+	/** The Turn count since when the caller has waited: when it began to ring, or when it went on hold. */
+	since_turn: number;
+	/** The Turns this Character has spent waiting or on hold so far (the world's own count). */
+	impatience: number;
 }
 
-/** A Character the Participant may call. `available` is false while a call is open or ringing, or once the Timeline has ended. */
+/** A Character the Participant may call. `available` is false while a call is open, while this Character has a call ringing or on hold, or once the Timeline has ended. */
 export interface CharacterAvailability {
 	uid: string;
 	name: string;
 	available: boolean;
 }
 
-/** The light view's calls in one read: the open or ringing call, who is waiting (in ring order), and who can be reached. */
+/**
+ * The light view's calls in one read: the current call (the open one, else the first ringing), the callers ringing
+ * behind it (in priority order), the calls on hold, and who can be reached.
+ */
 export interface Calls {
 	current: Conversation | null;
 	waiting: WaitingCharacter[];
+	/** Optional: an older server sends none. */
+	held?: WaitingCharacter[];
 	reachable: CharacterAvailability[];
 }
 

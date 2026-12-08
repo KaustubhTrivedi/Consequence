@@ -486,6 +486,9 @@ export function describeChance(outcome: ChanceOutcome): string {
 /** Simulated minutes after the pipe burst at which the VIP wedding party checks in. The Hotel Scenario's own number. */
 export const PARTY_ARRIVES_AT = 60;
 
+/** Simulated minutes each decision (Turn) moves the Hotel's clock on: how long a caller in the queue waits per Turn. */
+export const MINUTES_PER_TURN = 10;
+
 /** The wording of the play screen: the title page, the clock and the key facts. Hotel words stay out of the components. */
 export const PLAY_COPY = {
 	title: "The Linden Hotel",

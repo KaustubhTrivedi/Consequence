@@ -5,7 +5,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
-import { fetchConversation, fetchHistory, fetchWorld } from "#/lib/api";
+import {
+	fetchCalls,
+	fetchConversation,
+	fetchHistory,
+	fetchWorld,
+} from "#/lib/api";
+import { queueEntries } from "#/lib/callQueue";
 import {
 	actorName,
 	causalDepth,
@@ -18,8 +24,10 @@ import {
 	JUDGE_COPY,
 	JUDGE_LEGEND,
 	judgeStages,
+	MINUTES_PER_TURN,
 	toGraph,
 } from "#/showcase/hotel";
+import { litWithQueue, queueCaption, queueIds } from "./callQueue";
 import { matchJudgeSnapshot, snapshotRetryTarget } from "./judgeSnapshot";
 import { useCascadePlayback } from "./useCascadePlayback";
 
@@ -143,7 +151,7 @@ export function JudgeGraph({
 	);
 	const playback = useCascadePlayback(turn?.action.id ?? null, stages.length);
 	const stage = stages[playback.active];
-	const highlighted = useMemo(
+	const ripple = useMemo(
 		() => [
 			...new Set(
 				stages.slice(0, playback.active + 1).flatMap((step) => step.highlight),
@@ -151,6 +159,14 @@ export function JudgeGraph({
 		],
 		[stages, playback.active],
 	);
+	// The callers kept waiting in the call queue (ringing or on hold), read with the play screen's own query.
+	const calls = useQuery({
+		queryKey: [...playKey(timelineId), "calls"],
+		queryFn: () => fetchCalls(timelineId),
+	});
+	// An ended shift's queue is empty on the server.
+	const waiting = useMemo(() => queueEntries(calls.data), [calls.data]);
+	const waitingCaption = queueCaption(waiting, MINUTES_PER_TURN);
 	const graph = useMemo(() => {
 		if (!shown) return null;
 		const base = toGraph(shown.world, { byKind: true });
@@ -163,10 +179,16 @@ export function JudgeGraph({
 		);
 		return { nodes, edges: [...base.edges, ...(overlay?.edges ?? [])] };
 	}, [shown, overlay, stages]);
+	// The ripple, with the waiting callers lit beside it (never ahead of the stage that lights them).
+	const highlighted = useMemo(() => {
+		const drawn = new Set(graph?.nodes.map((n) => n.id));
+		return litWithQueue(stages, playback.active, queueIds(waiting, drawn));
+	}, [graph, stages, playback.active, waiting]);
+	// The zoom follows the ripple alone, so a caller waiting across the hotel doesn't pull the camera away.
 	const focusIds = useMemo(() => {
 		const nodes = new Set(graph?.nodes.map((n) => n.id));
-		return highlighted.filter((id) => nodes.has(id));
-	}, [graph, highlighted]);
+		return ripple.filter((id) => nodes.has(id));
+	}, [graph, ripple]);
 
 	const sentence =
 		turn && shown
@@ -330,6 +352,9 @@ export function JudgeGraph({
 				>
 					{caption}
 				</p>
+				{waitingCaption && (
+					<p className="text-sm text-amber-900">{waitingCaption}</p>
+				)}
 				{shown && turn && (
 					<>
 						{turn.cascade.length > 0 && (

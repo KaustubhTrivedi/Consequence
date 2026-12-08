@@ -9,31 +9,40 @@ import { type Conversation, fetchConversation } from "#/lib/api";
  *
  * `current` is the Timeline's open or ringing call as the server last said (undefined while loading). A
  * ringing call is never a card: it has its own Answer/Decline. A call closed here (`close`) stays closed
- * whatever a refresh still in flight says about it.
+ * whatever a refresh still in flight says about it. A call on hold (`held`, its ids) is in the call queue, not a
+ * card: its card leaves (its microphone closes) and comes back, from the server's Transcript, when it is resumed.
  */
-export function useCallCards(current: Conversation | null | undefined) {
+export function useCallCards(
+	current: Conversation | null | undefined,
+	held: string[] = [],
+) {
 	const [cards, setCards] = useState<Conversation[]>([]);
 	const closedHere = useRef(new Set<string>());
 
+	const heldKey = held.join(",");
 	useEffect(() => {
 		if (current === undefined) return;
 		const open =
 			current?.status === "open" && !closedHere.current.has(current.id)
 				? current
 				: null;
+		const onHold = new Set(heldKey ? heldKey.split(",") : []);
 		setCards((prev) => {
-			// A card the server no longer has open is shown closed at once; its recap is fetched below.
-			const next = prev.map((card) =>
-				card.status === "open" && card.id !== open?.id
-					? { ...card, status: "closed" as const }
-					: card,
-			);
+			// A card the server no longer has open is shown closed at once (its recap is fetched below), unless the
+			// call went on hold: then it leaves the cards for the queue.
+			const next = prev
+				.filter((card) => !(onHold.has(card.id) && card.id !== open?.id))
+				.map((card) =>
+					card.status === "open" && card.id !== open?.id
+						? { ...card, status: "closed" as const }
+						: card,
+				);
 			if (!open) return next;
 			return next.some((card) => card.id === open.id)
 				? next.map((card) => (card.id === open.id ? open : card))
 				: [open, ...next];
 		});
-	}, [current]);
+	}, [current, heldKey]);
 
 	// A call shown closed without its recap (it vanished from the server's current call, or it closed in a
 	// reply whose last lines aren't here yet) is read once, for its recap and final lines.

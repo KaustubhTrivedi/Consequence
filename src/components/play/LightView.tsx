@@ -1,10 +1,9 @@
 // The light view: what the trainee keeps an eye on while they talk. The clock, a few key facts, who is
-// waiting, who can be reached and the decisions made so far. No graph.
+// waiting (see CallQueue), who can be reached and the decisions made so far. No graph.
 
 import type {
 	CharacterAvailability,
 	TimelineStatus,
-	WaitingCharacter,
 	WorldView,
 } from "#/lib/api";
 import {
@@ -100,30 +99,6 @@ export function Rooms({ rooms }: { rooms: RoomState[] | undefined }) {
 							</li>
 						);
 					})}
-				</ul>
-			)}
-		</section>
-	);
-}
-
-export function Waiting({ waiting }: { waiting: WaitingCharacter[] }) {
-	return (
-		<section aria-label="Waiting">
-			<h2 className="text-xs font-semibold uppercase tracking-wide text-gray-600">
-				Waiting for you
-			</h2>
-			{waiting.length === 0 ? (
-				<p className="mt-1 text-gray-500">No one.</p>
-			) : (
-				<ul className="mt-1 space-y-1">
-					{waiting.map((w) => (
-						<li key={w.uid} className="wrap-anywhere">
-							<span className="font-medium">{w.name}</span>
-							{w.opening_reason && (
-								<span className="text-gray-600">: {w.opening_reason}</span>
-							)}
-						</li>
-					))}
 				</ul>
 			)}
 		</section>
