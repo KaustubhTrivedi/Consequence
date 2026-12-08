@@ -212,6 +212,8 @@ class TimelineStatus:
     run_id: str
     # The Scenario the Timeline plays, by its title.
     scenario: str
+    scenario_name: str
+    clock_step: int
 
 
 @dataclass(frozen=True)

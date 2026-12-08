@@ -8,6 +8,7 @@ import {
 	liveCall,
 	type PendingOffer,
 } from "#/components/judge/position";
+import { playKey } from "#/components/scenarioSession";
 import {
 	ApiError,
 	answerConversation,
@@ -26,13 +27,8 @@ import {
 	queueEntries,
 	type SwitchOutcome,
 } from "#/lib/callQueue";
-import {
-	actorName,
-	describeAction,
-	keyFacts,
-	MINUTES_PER_TURN,
-	roomStates,
-} from "#/showcase/hotel";
+import { actorName } from "#/showcase/hotel";
+import type { Showcase } from "#/showcase/registry";
 import {
 	CallAnnouncer,
 	CallQueueIndicator,
@@ -46,9 +42,6 @@ import { Clock, Decisions, Facts, Reachable, Rooms } from "./LightView";
 import { ShiftSummary } from "./ShiftSummary";
 import { useCallCards } from "./useCallCards";
 
-/** Every query of one Timeline's play screen shares this prefix, so one invalidation re-reads them all. */
-const playKey = (timelineId: string) => ["play", timelineId];
-
 /** The play screen for one Timeline. Keyed by it, so a new shift (or a switch of Timeline) starts from a clean screen. */
 export function PlayView(props: PlayViewProps) {
 	return <TimelinePlay key={props.timelineId} {...props} />;
@@ -56,6 +49,7 @@ export function PlayView(props: PlayViewProps) {
 
 interface PlayViewProps {
 	timelineId: string;
+	showcase: Showcase;
 	/** Shown at the end of the shift. */
 	onPlayAgain?: () => void;
 	playingAgain?: boolean;
@@ -69,6 +63,7 @@ interface PlayViewProps {
 
 function TimelinePlay({
 	timelineId,
+	showcase,
 	onPlayAgain,
 	playingAgain,
 	onDecision,
@@ -134,10 +129,10 @@ function TimelinePlay({
 				(turn) =>
 					sentences[turn.action.id] ??
 					(world.data
-						? `${actorName(turn.action.actor, world.data)}: ${describeAction(turn.action, world.data)}`
+						? `${actorName(turn.action.actor, world.data)}: ${showcase.describeAction(turn.action, world.data)}`
 						: turn.action.type.replaceAll("_", " ")),
 			),
-		[history.data, sentences, world.data],
+		[history.data, sentences, world.data, showcase],
 	);
 
 	// The decision that committed last in this tab: "What changed" shows its impact until the next one.
@@ -246,7 +241,7 @@ function TimelinePlay({
 				: null;
 	const queueProps = {
 		entries,
-		minutesPerTurn: MINUTES_PER_TURN,
+		minutesPerTurn: status.data?.clock_step ?? showcase.clockStep,
 		onLine: openCall !== null,
 		onLineWith: openCall ? nameOf(openCall.character) : null,
 		// A failed switch reports when its own queue refresh landed (onSettled awaits it before the switch rejects), so
@@ -274,14 +269,14 @@ function TimelinePlay({
 	if (status.isError && !status.data)
 		return (
 			<div className="p-6">
-				<p className="text-red-700">This shift couldn't be loaded.</p>
+				<p className="text-red-700">This run couldn't be loaded.</p>
 				{onPlayAgain && (
 					<button
 						type="button"
 						onClick={onPlayAgain}
 						className="mt-3 rounded bg-gray-900 px-4 py-2 text-white hover:bg-gray-700"
 					>
-						Start a new shift
+						Start a new run
 					</button>
 				)}
 			</div>
@@ -291,11 +286,11 @@ function TimelinePlay({
 		<div className="@container flex min-w-0 flex-col gap-5 p-4 sm:p-6">
 			<header className="flex flex-col gap-3">
 				{status.data ? (
-					<Clock status={status.data} world={world.data} />
+					<Clock status={status.data} world={world.data} showcase={showcase} />
 				) : (
 					<p className="text-gray-500">Loading…</p>
 				)}
-				<Facts facts={world.data ? keyFacts(world.data) : undefined} />
+				{showcase.facts && <Facts facts={showcase.facts(world.data)} />}
 			</header>
 			<div className="grid gap-5 @3xl:grid-cols-[minmax(0,1fr)_18rem]">
 				<div
@@ -333,24 +328,27 @@ function TimelinePlay({
 						ended={ended}
 					/>
 					{calls.isError && !calls.data && (
-						<p className="text-red-700">Couldn't reach the hotel line.</p>
+						<p className="text-red-700">Couldn't reach the call service.</p>
 					)}
 				</div>
 				<aside className="flex min-w-0 flex-col gap-5">
-					<DecisionImpact
-						actionId={lastDecision}
-						history={history.data}
-						world={world.data}
-						unavailable={history.isError || world.isError}
-						// Joins a fetch already on its way rather than restarting it.
-						onBehind={(behind) => {
-							if (behind.includes("history"))
-								void history.refetch({ cancelRefetch: false });
-							if (behind.includes("world"))
-								void world.refetch({ cancelRefetch: false });
-						}}
-						focusAfterDismiss={playColumn}
-					/>
+					{showcase.decisionImpact && (
+						<DecisionImpact
+							readImpact={showcase.decisionImpact}
+							actionId={lastDecision}
+							history={history.data}
+							world={world.data}
+							unavailable={history.isError || world.isError}
+							// Joins a fetch already on its way rather than restarting it.
+							onBehind={(behind) => {
+								if (behind.includes("history"))
+									void history.refetch({ cancelRefetch: false });
+								if (behind.includes("world"))
+									void world.refetch({ cancelRefetch: false });
+							}}
+							focusAfterDismiss={playColumn}
+						/>
+					)}
 					<section aria-label="Waiting">
 						<h2 className="text-xs font-semibold uppercase tracking-wide text-gray-600">
 							Waiting for you
@@ -369,7 +367,11 @@ function TimelinePlay({
 						calling={call.isPending ? (call.variables ?? null) : null}
 						onCall={(uid) => call.mutate(uid)}
 					/>
-					<Rooms rooms={world.data ? roomStates(world.data) : undefined} />
+					{showcase.rooms && (
+						<Rooms
+							rooms={world.data ? showcase.rooms(world.data) : undefined}
+						/>
+					)}
 					<Decisions sentences={decisions} />
 				</aside>
 			</div>

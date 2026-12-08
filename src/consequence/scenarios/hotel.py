@@ -1629,6 +1629,8 @@ def describe_action(
 HOTEL = Scenario(
     name="hotel-crisis",
     title="Hotel Crisis",
+    description="Manage a flooded hotel floor an hour before a VIP wedding party checks in.",
+    estimated_minutes=1,
     build_world=build_world,
     action_types=(
         ActionType(

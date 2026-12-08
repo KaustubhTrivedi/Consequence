@@ -1,10 +1,91 @@
 """HTTP API smoke test: a thin adapter over the Engine."""
 
+from dataclasses import replace
+
 from fastapi.testclient import TestClient
 
+from consequence import api
 from consequence.api import create_app
 from consequence.offers import Offer
+from consequence.scenario import ScriptedExchange
+from consequence.scenarios.hotel import HOTEL
 from idling import IDLE_ACTIONS, PATIENT_HOTEL
+
+
+def test_scenario_list_describes_the_hotel_demo(tmp_path):
+    with TestClient(create_app(tmp_path / "scenarios.rl")) as client:
+        response = client.get("/scenarios")
+        assert response.status_code == 200
+        assert response.json() == [{
+            "name": "hotel-crisis",
+            "title": "Hotel Crisis",
+            "description": HOTEL.description,
+            "estimated_minutes": 1,
+            "flagship": False,
+        }]
+
+
+def test_selected_scenario_owns_its_runs_branches_and_calls_after_restart(tmp_path, monkeypatch):
+    second = replace(
+        HOTEL,
+        name="alternate-scenario",
+        title="Alternate Scenario",
+        description="A different briefing.",
+        flagship=True,
+        estimated_minutes=4.5,
+        clock_step=3,
+        characters=tuple(
+            replace(
+                c,
+                name=f"Alternate {c.name}",
+                script=(ScriptedExchange("Go ahead.", "Alternate scenario reporting in."),),
+            )
+            for c in HOTEL.characters
+        ),
+    )
+    monkeypatch.setattr(api, "registered_scenarios", lambda: (second, HOTEL))
+    path = tmp_path / "multiple-scenarios.rl"
+
+    with TestClient(create_app(path)) as client:
+        assert client.get("/scenarios").json()[0] == {
+            "name": second.name,
+            "title": second.title,
+            "description": second.description,
+            "estimated_minutes": 4.5,
+            "flagship": True,
+        }
+        assert client.post("/runs", json={"scenario": "unknown"}).status_code == 422
+        assert client.get("/characters").json()[0]["name"] == HOTEL.characters[0].name
+        assert client.get("/characters", params={"scenario": second.name}).json()[0]["name"] == second.characters[0].name
+        default = client.post("/runs", json={}).json()
+        assert client.get(f"/timelines/{default['timeline_id']}").json()["scenario_name"] == HOTEL.name
+        chosen = client.post("/runs", json={"scenario": second.name}).json()
+        assert default["run_id"] == "run-1"
+        assert chosen["run_id"] == "run-2"
+
+    with TestClient(create_app(path)) as client:
+        hotel = client.get(f"/timelines/{default['timeline_id']}").json()
+        assert (hotel["scenario_name"], hotel["clock_step"]) == (HOTEL.name, HOTEL.clock_step)
+        url = f"/timelines/{chosen['timeline_id']}"
+        status = client.get(url).json()
+        assert (status["scenario_name"], status["scenario"], status["clock_step"]) == (second.name, second.title, 3)
+        call = client.get(f"{url}/calls").json()["current"]["id"]
+        assert client.post(f"/conversations/{call}/answer").status_code == 200
+        step = client.post(f"/conversations/{call}/scripted/next")
+        assert step.status_code == 200
+        assert "Alternate scenario reporting in." in step.text
+        turn = client.post(f"{url}/actions", json=IDLE_ACTIONS[0]).json()
+        assert (turn["status"], turn["sim_time"]) == ("accepted", 3)
+        branch = client.post(f"{url}/fork", json={"at_turn": 0}).json()["timeline_id"]
+        assert client.get(f"/timelines/{branch}").json()["scenario_name"] == second.name
+
+    # A Run whose Scenario this server no longer registers says so, rather than blaming the request.
+    monkeypatch.setattr(api, "registered_scenarios", lambda: (HOTEL,))
+    with TestClient(create_app(path)) as client:
+        gone = client.get(f"/timelines/{chosen['timeline_id']}")
+        assert gone.status_code == 409
+        assert second.name in gone.json()["detail"]
+        assert client.get(f"/timelines/{default['timeline_id']}").status_code == 200
 
 
 def test_start_a_run_and_fetch_its_world(tmp_path):
@@ -117,7 +198,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "active", "sim_time": 0, "turn": 0,
             "turn_cap": 8, "turns_remaining": 8, "end_reason": None, "run_id": "run-1",
-            "scenario": "Hotel Crisis",
+            "scenario": "Hotel Crisis", "scenario_name": "hotel-crisis", "clock_step": 10,
         }
         url = f"/timelines/{timeline_id}/actions"
         bodies = [
@@ -132,7 +213,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "ended", "sim_time": 60, "turn": 6,
             "turn_cap": 8, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min", "run_id": "run-1",
-            "scenario": "Hotel Crisis",
+            "scenario": "Hotel Crisis", "scenario_name": "hotel-crisis", "clock_step": 10,
         }
         ended = client.post(url, json={"type": "override_policy", "params": {"policy": "policy-no-refunds"}})
         assert ended.status_code == 409

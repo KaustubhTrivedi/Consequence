@@ -1,6 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useNavigate } from "@tanstack/react-router";
+import {
+	createContext,
+	Fragment,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import { ComparePanel } from "#/components/ComparePanel";
 import {
 	AgreedInCall,
@@ -9,6 +17,8 @@ import {
 	conversationKey,
 } from "#/components/ConversationPanel";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
+import { ScenarioStart } from "#/components/play/ScenarioStart";
+import { playKey, useScenarioSession } from "#/components/scenarioSession";
 import {
 	type Accepted,
 	type ActionResult,
@@ -33,7 +43,6 @@ import {
 	type RunView,
 	type Score,
 	type SuggestedAction,
-	startRun,
 	submitAction,
 	type TimelineNode,
 	type TimelineStatus,
@@ -44,62 +53,53 @@ import {
 } from "#/lib/api";
 import {
 	actorName,
-	describeAction,
 	describeChance,
 	describeChange,
-	HOTEL_BANDS,
-	HOTEL_LEGEND,
-	hotelClock,
 	performedBy,
-	toGraph,
 } from "#/showcase/hotel";
 
-export function DevView({ timeline }: { timeline?: string }) {
-	// Keyed so switching Timelines resets per-Timeline UI state such as selection.
+import { getShowcase } from "#/showcase/registry";
+import { DEFAULT_SCENARIO, type ScenarioSearch } from "#/showcase/scenarios";
+
+const DevShowcase = createContext(getShowcase(DEFAULT_SCENARIO));
+
+export function DevView({
+	scenario,
+	timeline,
+	onStarted,
+}: ScenarioSearch & { onStarted: (search: ScenarioSearch) => void }) {
+	const session = useScenarioSession({ scenario, timeline }, onStarted);
 	return timeline ? (
-		<WorldScreen key={timeline} timelineId={timeline} />
+		<DevShowcase.Provider value={session.showcase}>
+			<WorldScreen
+				key={timeline}
+				timelineId={timeline}
+				scenario={session.name}
+				title={session.title}
+			/>
+		</DevShowcase.Provider>
 	) : (
-		<StartScreen />
+		<ScenarioStart mode="dev" session={session} />
 	);
 }
 
-function StartScreen() {
-	const navigate = useNavigate({ from: "/dev" });
-	const start = useMutation({
-		mutationFn: () => startRun(),
-		onSuccess: (run) => navigate({ search: { timeline: run.timeline_id } }),
-	});
-
-	return (
-		<main className="mx-auto flex h-screen max-w-xl flex-col justify-center gap-4 p-8">
-			<h1 className="text-3xl font-bold">Hotel Crisis</h1>
-			<p className="text-gray-600">
-				A burst pipe has flooded floor 2. A VIP wedding party checks in within
-				the hour. Every decision you make changes the hotel.
-			</p>
-			<button
-				type="button"
-				onClick={() => start.mutate()}
-				disabled={start.isPending}
-				className="self-start rounded bg-gray-900 px-4 py-2 text-white disabled:opacity-50"
-			>
-				{start.isPending ? "Starting…" : "Start the crisis"}
-			</button>
-			{start.isError && (
-				<p className="text-red-600">Could not start: {start.error.message}</p>
-			)}
-		</main>
-	);
-}
-
-function WorldScreen({ timelineId }: { timelineId: string }) {
+function WorldScreen({
+	timelineId,
+	scenario,
+	title,
+}: {
+	timelineId: string;
+	scenario: string;
+	title: string;
+}) {
+	const showcase = useContext(DevShowcase);
 	const navigate = useNavigate({ from: "/dev" });
 	const world = useQuery({
 		queryKey: ["world", timelineId],
 		queryFn: () => fetchWorld(timelineId),
 	});
 	const status = useQuery({
-		queryKey: ["timeline", timelineId],
+		queryKey: [...playKey(timelineId), "status"],
 		queryFn: () => fetchTimeline(timelineId),
 	});
 	const suggestions = useQuery({
@@ -121,7 +121,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 		mutationFn: (atTurn: number) => forkTimeline(timelineId, atTurn),
 		onSuccess: async (forked) => {
 			await queryClient.invalidateQueries({ queryKey: ["run", forked.run_id] });
-			navigate({ search: { timeline: forked.timeline_id } });
+			navigate({ search: { scenario, timeline: forked.timeline_id } });
 		},
 	});
 	const score = useQuery({
@@ -230,7 +230,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 					queryKey: ["suggestions", timelineId],
 				});
 				await queryClient.invalidateQueries({
-					queryKey: ["timeline", timelineId],
+					queryKey: [...playKey(timelineId), "status"],
 				});
 				await queryClient.invalidateQueries({
 					queryKey: ["score", timelineId],
@@ -276,19 +276,22 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 					: null) ??
 				null);
 	const performer = useMemo(
-		() => (shownWorld ? performedBy(shownAction, shownWorld) : null),
-		[shownAction, shownWorld],
+		() =>
+			shownWorld
+				? performedBy(shownAction, shownWorld, showcase.describeAction)
+				: null,
+		[shownAction, shownWorld, showcase],
 	);
 	const graph = useMemo(() => {
 		if (!shownWorld) return null;
-		const base = toGraph(shownWorld);
+		const base = showcase.graph(shownWorld);
 		return performer
 			? {
 					nodes: [...base.nodes, performer.node],
 					edges: [...base.edges, performer.edge],
 				}
 			: base;
-	}, [shownWorld, performer]);
+	}, [shownWorld, performer, showcase]);
 	const highlighted = useMemo(() => {
 		// A diverging Event may come from the other Timeline, so keep only ids this graph has.
 		const known = new Set([
@@ -328,13 +331,20 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 
 	return (
 		<div className="flex h-screen flex-col">
-			<header className="flex items-center gap-4 border-b px-4 py-3 text-sm">
-				<span className="font-semibold">Hotel Crisis</span>
+			<header className="flex flex-wrap items-center gap-4 border-b px-4 py-3 text-sm">
+				<span className="font-semibold">{title}</span>
+				<Link to="/" className="underline">
+					All scenarios
+				</Link>
 				<span className="text-gray-500">Timeline {timelineId}</span>
 				{status.data && <ClockStatus status={status.data} world={world.data} />}
-				<CallControls timelineId={timelineId} ended={ended} />
+				<CallControls
+					timelineId={timelineId}
+					scenario={scenario}
+					ended={ended}
+				/>
 				<span className="ml-auto flex gap-3">
-					{HOTEL_LEGEND.map((item) => (
+					{showcase.legend().map((item) => (
 						<span key={item.label} className="flex items-center gap-1">
 							<span
 								className="inline-block h-3 w-3 rounded-full"
@@ -348,7 +358,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 			<div className="flex flex-1 overflow-hidden">
 				<div className="relative flex-1">
 					{world.isPending && (
-						<p className="p-4 text-gray-500">Loading the hotel…</p>
+						<p className="p-4 text-gray-500">Loading the world…</p>
 					)}
 					{world.isError && (
 						<p className="p-4 text-red-600">
@@ -359,7 +369,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 						<ClientWorldGraph
 							nodes={graph.nodes}
 							edges={graph.edges}
-							bands={HOTEL_BANDS}
+							bands={showcase.graphBands(graph.nodes)}
 							highlighted={highlighted}
 							onNodeClick={setSelectedId}
 						/>
@@ -367,10 +377,11 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 				</div>
 				<ConversationPanel
 					timelineId={timelineId}
+					scenario={scenario}
 					confirming={submit.isPending}
 					describe={(proposal) =>
 						world.data
-							? describeAction(proposal, world.data)
+							? showcase.describeAction(proposal, world.data)
 							: proposal.type.replaceAll("_", " ")
 					}
 					onConfirm={async (proposal, conversationId) => {
@@ -509,7 +520,9 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 						<TimelineTree
 							run={run.data}
 							currentId={timelineId}
-							onSwitch={(id) => navigate({ search: { timeline: id } })}
+							onSwitch={(id) =>
+								navigate({ search: { scenario, timeline: id } })
+							}
 							comparingId={compareWith}
 							onCompare={(id) => {
 								setDivergingEvent(null);
@@ -542,6 +555,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 					)}
 					{selectedEventId && world.data && (
 						<ExplanationPanel
+							scenario={scenario}
 							explanation={chosen}
 							error={explanation.isError}
 							world={world.data}
@@ -575,6 +589,7 @@ function FreeTextAction({
 		inputText: string,
 	) => void;
 }) {
+	const showcase = useContext(DevShowcase);
 	const [text, setText] = useState("");
 	const [reading, setReading] = useState<{
 		text: string;
@@ -647,7 +662,7 @@ function FreeTextAction({
 					</p>
 					<p className="font-medium">{proposal.paraphrase}</p>
 					<p className="mt-1 text-gray-700">
-						{describeAction(proposal, world)}
+						{showcase.describeAction(proposal, world)}
 					</p>
 					<div className="mt-3 flex gap-2">
 						<button
@@ -684,6 +699,7 @@ function ClockStatus({
 	status: TimelineStatus;
 	world?: WorldView;
 }) {
+	const showcase = useContext(DevShowcase);
 	return (
 		<span className="flex items-center gap-2">
 			<span className="font-mono font-semibold">T+{status.sim_time} min</span>
@@ -691,9 +707,11 @@ function ClockStatus({
 				<span className="rounded bg-gray-900 px-2 py-0.5 text-white">
 					Ended: {status.end_reason}
 				</span>
-			) : (
-				<span className="text-gray-500">{hotelClock(status, world)}</span>
-			)}
+			) : showcase.clockDetail ? (
+				<span className="text-gray-500">
+					{showcase.clockDetail(status, world)}
+				</span>
+			) : null}
 		</span>
 	);
 }
@@ -774,6 +792,7 @@ function RejectedAttempts({
 	attempts: RejectedRecord[];
 	world: WorldView;
 }) {
+	const showcase = useContext(DevShowcase);
 	return (
 		<>
 			{attempts.map((r) => (
@@ -781,7 +800,7 @@ function RejectedAttempts({
 					<p>
 						Rejected
 						{r.actor !== PARTICIPANT && ` (${actorName(r.actor, world)})`}:{" "}
-						{describeAction(r, world)}
+						{showcase.describeAction(r, world)}
 					</p>
 					<p className="text-xs">{r.reasons.join("; ")}</p>
 				</li>
@@ -805,6 +824,7 @@ function HistoryPanel({
 	onFork: (turn: number) => void;
 	forking: boolean;
 }) {
+	const showcase = useContext(DevShowcase);
 	if (history.turns.length === 0 && history.rejected_after.length === 0) {
 		return null;
 	}
@@ -828,7 +848,7 @@ function HistoryPanel({
 								Turn {turn.number}
 								{turn.action.actor !== PARTICIPANT &&
 									` (${actorName(turn.action.actor, world)})`}
-								: {describeAction(turn.action, world)}
+								: {showcase.describeAction(turn.action, world)}
 							</p>
 							<ul className="mt-1 space-y-1">
 								{turn.cascade.map((event) => (
@@ -926,14 +946,17 @@ function TimelineTree({
 }
 
 function ExplanationPanel({
+	scenario,
 	explanation,
 	error,
 	world,
 }: {
+	scenario: string;
 	explanation: Explanation | null;
 	error: boolean;
 	world: WorldView;
 }) {
+	const showcase = useContext(DevShowcase);
 	if (error)
 		return <p className="text-red-600">Could not explain that event.</p>;
 	if (!explanation) return <p className="text-gray-500">Tracing the cause…</p>;
@@ -943,7 +966,7 @@ function ExplanationPanel({
 			<ol className="space-y-3">
 				<li className="border-l-2 border-gray-900 pl-3">
 					<p className="font-medium">
-						{describeAction(explanation.action, world)}
+						{showcase.describeAction(explanation.action, world)}
 					</p>
 					<p className="text-xs text-gray-500">
 						{explanation.action.actor === PARTICIPANT
@@ -951,7 +974,10 @@ function ExplanationPanel({
 							: `Performed by ${actorName(explanation.action.actor, world)}`}
 					</p>
 					{explanation.action.conversation_id && (
-						<AgreedInCall conversationId={explanation.action.conversation_id} />
+						<AgreedInCall
+							conversationId={explanation.action.conversation_id}
+							scenario={scenario}
+						/>
 					)}
 					{explanation.action.input_text && (
 						<p className="text-xs text-gray-500">
@@ -992,7 +1018,7 @@ function RejectionNotice({ rejection }: { rejection: Rejected }) {
 				))}
 			</ul>
 			<p className="mt-2 text-xs">
-				The hotel is unchanged. The attempt is on record.
+				The world is unchanged. The attempt is on record.
 			</p>
 		</section>
 	);

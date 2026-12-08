@@ -1,13 +1,13 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { z } from "zod";
-import { PlayScreen } from "#/components/play/PlayScreen";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { ScenarioHome } from "#/components/ScenarioHome";
+import { parseScenarioSearch } from "#/showcase/scenarios";
 
 export const Route = createFileRoute("/")({
-	validateSearch: z.object({ timeline: z.string().optional() }),
-	component: Play,
+	validateSearch: parseScenarioSearch,
+	beforeLoad: ({ search }) => {
+		if (search.timeline || search.scenario) {
+			throw redirect({ to: "/play", search, replace: true });
+		}
+	},
+	component: ScenarioHome,
 });
-
-function Play() {
-	const { timeline } = Route.useSearch();
-	return <PlayScreen timeline={timeline} />;
-}

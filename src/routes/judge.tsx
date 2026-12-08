@@ -1,13 +1,19 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { z } from "zod";
 import { JudgeScreen } from "#/components/judge/JudgeScreen";
+import { parseScenarioSearch } from "#/showcase/scenarios";
 
 export const Route = createFileRoute("/judge")({
-	validateSearch: z.object({ timeline: z.string().optional() }),
+	validateSearch: parseScenarioSearch,
 	component: Judge,
 });
 
 function Judge() {
-	const { timeline } = Route.useSearch();
-	return <JudgeScreen timeline={timeline} />;
+	const search = Route.useSearch();
+	const navigate = Route.useNavigate();
+	return (
+		<JudgeScreen
+			{...search}
+			onStarted={(search) => void navigate({ search })}
+		/>
+	);
 }

@@ -6,6 +6,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
+import { playKey } from "#/components/scenarioSession";
 import {
 	fetchCalls,
 	fetchConversation,
@@ -18,19 +19,13 @@ import {
 	actorName,
 	causalDepth,
 	causalOverlay,
-	describeAction,
 	describeChange,
-	exchangeFocus,
 	exchangeLine,
 	firstMaterialEffect,
 	goneLinks,
-	JUDGE_BANDS,
-	JUDGE_COPY,
-	JUDGE_LEGEND,
 	judgeStages,
-	MINUTES_PER_TURN,
-	toGraph,
 } from "#/showcase/hotel";
+import type { Showcase } from "#/showcase/registry";
 import {
 	type CallsRefetch,
 	callsAtTurn,
@@ -48,18 +43,18 @@ import {
 } from "./position";
 import { useCascadePlayback } from "./useCascadePlayback";
 
-// These share the play screen's query keys, so the play view's own refresh after each Turn re-reads them too.
-const playKey = (timelineId: string) => ["play", timelineId];
 const controlClass =
 	"rounded border px-2 py-0.5 hover:bg-gray-100 aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent";
 
 export function JudgeGraph({
 	timelineId,
+	showcase,
 	sentences,
 	offer,
 	onLine,
 }: {
 	timelineId: string;
+	showcase: Showcase;
 	/** The decisions' own sentences by Action id, as the trainee heard them. */
 	sentences: Record<string, string>;
 	/** The Proposal the current call has open, as the play view last reported it. */
@@ -183,8 +178,15 @@ export function JudgeGraph({
 
 	const overlay = useMemo(
 		() =>
-			shown && turn ? causalOverlay(turn, conversation, shown.world) : null,
-		[shown, turn, conversation],
+			shown && turn
+				? causalOverlay(
+						turn,
+						conversation,
+						shown.world,
+						showcase.describeAction,
+					)
+				: null,
+		[shown, turn, conversation, showcase],
 	);
 	const stages = useMemo(
 		() =>
@@ -193,12 +195,15 @@ export function JudgeGraph({
 	);
 	// The current exchange stays lit under the ripple, and moves with each new call and offer.
 	const position = useMemo(
-		() => (shown ? exchangeFocus(currentCall, openOffer, shown.world) : null),
-		[shown, currentCall, openOffer],
+		() =>
+			shown
+				? showcase.exchangeFocus(currentCall, openOffer, shown.world)
+				: null,
+		[shown, currentCall, openOffer, showcase],
 	);
 	const playback = useCascadePlayback(turn?.action.id ?? null, stages.length);
 	const stage = stages[playback.active];
-	// The current exchange plus the ripple so far; the camera follows this, never a caller waiting across the hotel.
+	// The current exchange plus the ripple so far; the camera follows this, never a caller waiting across the scenario.
 	// The ripple's stages win over the call: what a later stage lights stays dark until it plays.
 	const exchange = useMemo(
 		() => litIds(position?.highlight ?? [], stages, playback.active),
@@ -234,11 +239,14 @@ export function JudgeGraph({
 		() => queueEntries(callsAtTurn(calls.data, shownTurn) ?? undefined),
 		[calls.data, shownTurn],
 	);
-	const waitingCaption = queueCaption(waiting, MINUTES_PER_TURN);
+	const waitingCaption = queueCaption(
+		waiting,
+		status.data?.clock_step ?? showcase.clockStep,
+	);
 	const graph = useMemo(() => {
 		if (!shown) return null;
 		const merged = mergeGraphs(
-			toGraph(shown.world, { byKind: true }),
+			showcase.graph(shown.world, { byKind: true }),
 			overlay ?? { nodes: [], edges: [] },
 			position ?? { nodes: [], edges: [] },
 		);
@@ -253,7 +261,7 @@ export function JudgeGraph({
 				: n,
 		);
 		return { nodes, edges: merged.edges };
-	}, [shown, overlay, position, stages]);
+	}, [shown, overlay, position, stages, showcase]);
 	// The current exchange and the ripple, with the waiting and held callers lit beside them. Every one of them follows
 	// the same staging rule: what a later stage lights (a caller's impatience included) stays dark until it plays.
 	const highlighted = useMemo(() => {
@@ -264,7 +272,7 @@ export function JudgeGraph({
 			playback.active,
 		);
 	}, [graph, position, stages, playback.active, waiting]);
-	// The zoom follows the exchange and the ripple alone, so a caller waiting across the hotel doesn't pull the camera away.
+	// The zoom follows the exchange and the ripple alone, so a caller waiting across the scenario doesn't pull the camera away.
 	const focusIds = useMemo(() => {
 		const nodes = new Set(graph?.nodes.map((n) => n.id));
 		return exchange.filter((id) => nodes.has(id));
@@ -273,7 +281,7 @@ export function JudgeGraph({
 	const sentence =
 		turn && shown
 			? (sentences[turn.action.id] ??
-				`${actorName(turn.action.actor, shown.world)}: ${describeAction(turn.action, shown.world)}`)
+				`${actorName(turn.action.actor, shown.world)}: ${showcase.describeAction(turn.action, shown.world)}`)
 			: null;
 	const effect = stage && firstMaterialEffect(stage.events);
 	const caption =
@@ -293,14 +301,21 @@ export function JudgeGraph({
 	const gone =
 		turn && shown && playback.atEnd ? goneLinks(turn, shown.world) : [];
 
-	const header = positionHeader(status.data, JUDGE_COPY.scenarioFallback);
+	const header = positionHeader(status.data, showcase.judge.scenarioFallback);
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			<header className="border-b bg-gray-50 px-4 py-2">
-				<h2 className="font-semibold">{header ?? JUDGE_COPY.loadingWorld}</h2>
+				<h2 className="font-semibold">
+					{header ?? showcase.judge.loadingWorld}
+				</h2>
 				{shown && (
 					<p className="text-sm text-gray-700">
-						{exchangeLine(currentCall, openOffer, shown.world)}
+						{exchangeLine(
+							currentCall,
+							openOffer,
+							shown.world,
+							showcase.describeAction,
+						)}
 					</p>
 				)}
 			</header>
@@ -357,7 +372,7 @@ export function JudgeGraph({
 						<p className="text-lg font-semibold leading-snug">{sentence}</p>
 						{conversation && (
 							<p className="text-sm text-gray-600">
-								{JUDGE_COPY.callWith}{" "}
+								{showcase.judge.callWith}{" "}
 								{actorName(conversation.character, shown.world)}
 							</p>
 						)}
@@ -410,7 +425,7 @@ export function JudgeGraph({
 					</>
 				) : !syncError && mismatch === null ? (
 					<p className="text-sm text-gray-600">
-						{!shown ? JUDGE_COPY.loadingWorld : JUDGE_COPY.empty}
+						{!shown ? showcase.judge.loadingWorld : showcase.judge.empty}
 					</p>
 				) : null}
 				{(syncError || mismatch !== null) && (
@@ -418,8 +433,8 @@ export function JudgeGraph({
 						<output>
 							{syncError
 								? shown
-									? "Couldn't refresh the hotel graph."
-									: "Couldn't load the hotel graph."
+									? "Couldn't refresh the graph."
+									: "Couldn't load the graph."
 								: fetching || retryTarget !== null
 									? "Graph out of sync. Retrying…"
 									: "Graph still out of sync."}
@@ -475,7 +490,7 @@ export function JudgeGraph({
 						)}
 						{gone.length > 0 && (
 							<p className="text-xs text-amber-800">
-								{JUDGE_COPY.staleWorld}{" "}
+								{showcase.judge.staleWorld}{" "}
 								{gone.map((c) => describeChange(c, shown.world)).join("; ")}.
 							</p>
 						)}
@@ -487,9 +502,9 @@ export function JudgeGraph({
 					<ClientWorldGraph
 						nodes={graph.nodes}
 						edges={graph.edges}
-						bands={JUDGE_BANDS}
+						bands={showcase.graphBands(graph.nodes, true)}
 						highlighted={highlighted}
-						// Zoom to the lit path so its labels are readable; with no decision, show the whole hotel.
+						// Zoom to the lit path so its labels are readable; with no decision, show the whole graph.
 						focus={focusIds}
 						// With a decision selected, only its path keeps its labels.
 						dimUnlit
@@ -503,7 +518,7 @@ export function JudgeGraph({
 				aria-label="Legend"
 				className="flex flex-wrap gap-x-4 gap-y-1 border-t bg-white px-4 py-2 text-xs"
 			>
-				{JUDGE_LEGEND.map((item) => (
+				{showcase.legend(true).map((item) => (
 					<li key={item.label} className="flex items-center gap-1">
 						<span
 							className="inline-block h-3 w-3 rounded-full"
@@ -513,7 +528,7 @@ export function JudgeGraph({
 					</li>
 				))}
 				<li className="flex items-center gap-1 text-gray-600">
-					{JUDGE_COPY.legendNote}
+					{showcase.judge.legendNote}
 				</li>
 			</ul>
 		</div>

@@ -322,6 +322,9 @@ class Scenario:
     spoken_name: Callable[[WorldReader, str], str | None] | None = None
     # The Scenario's name as people read it ("Hotel Crisis"), for headers such as judge mode's. Blank: `name`.
     title: str = ""
+    description: str = ""
+    estimated_minutes: float | None = None
+    flagship: bool = False
 
     @property
     def display_title(self) -> str:
