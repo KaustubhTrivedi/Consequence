@@ -819,11 +819,17 @@ def create_app(
             lambda reasons: wording.say_names(names, commitments.refused(reasons)),
         )
         # Committed only in the activation the exchange began in: a call held and picked up again since has moved on,
-        # and its reply was never heard (409, nothing recorded; a pending read-back stays for a fresh yes).
-        result = redeem(
-            sim, timeline_id, conversation_id, offer_id, offer, offer.params, spoken=spoken,
-            activation=snapshot.activation,
-        )
+        # and its reply was never heard (409, nothing recorded; a pending read-back stays for a fresh yes). If this
+        # commitment published its own offer and the Turn records nothing, the card it replaced is offered again.
+        try:
+            result = redeem(
+                sim, timeline_id, conversation_id, offer_id, offer, offer.params, spoken=spoken,
+                activation=snapshot.activation,
+            )
+        except BaseException:
+            if pending is None:
+                offers.restore(conversation_id, [offer_id])
+            raise
         if isinstance(result, Rejected):
             line, reasons = wording.say_names(names, commitments.refused(result.reasons)), result.reasons
         else:

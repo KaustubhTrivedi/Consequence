@@ -28,9 +28,10 @@ import {
 	toGraph,
 } from "#/showcase/hotel";
 import {
+	type CallsRefetch,
 	callsAtTurn,
-	callsBehind,
 	litWithQueue,
+	nextCallsRefetch,
 	queueCaption,
 	queueIds,
 } from "./callQueue";
@@ -174,13 +175,23 @@ export function JudgeGraph({
 	// Paired with the snapshot on screen, so the caption and lit callers never get ahead of the ripple.
 	const shownTurn = shown?.world.turn;
 	// A queue read before the Turn on screen is read again, so it doesn't stay hidden until the next refresh.
+	// Bounded per Turn gap, and not while the query is failing: an outage doesn't turn into a request loop.
 	const { refetch: refetchCalls } = calls;
 	const callsTurn = calls.data?.turn;
 	const callsFetching = calls.fetchStatus !== "idle";
+	const callsFailed = calls.isError;
+	const lastRefetch = useRef<CallsRefetch | null>(null);
 	useEffect(() => {
-		if (!callsFetching && callsBehind(callsTurn, shownTurn))
-			void refetchCalls({ cancelRefetch: false });
-	}, [callsFetching, callsTurn, shownTurn, refetchCalls]);
+		const next = nextCallsRefetch(lastRefetch.current, {
+			callsTurn,
+			shownTurn,
+			fetching: callsFetching,
+			failed: callsFailed,
+		});
+		if (!next) return;
+		lastRefetch.current = next;
+		void refetchCalls({ cancelRefetch: false });
+	}, [callsFetching, callsFailed, callsTurn, shownTurn, refetchCalls]);
 	const waiting = useMemo(
 		() => queueEntries(callsAtTurn(calls.data, shownTurn) ?? undefined),
 		[calls.data, shownTurn],

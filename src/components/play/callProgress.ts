@@ -41,3 +41,21 @@ export function takesInput(state: {
 }): boolean {
 	return !state.closed && !state.leaving;
 }
+
+/**
+ * Retry an unsent line: re-check the model first, then send only if the card still takes input at that moment (a
+ * switch may have begun while the check was awaited). Returns whether it was sent.
+ */
+export async function retryUnsent(
+	line: string,
+	deps: {
+		recheck: () => Promise<boolean>;
+		takesInput: () => boolean;
+		send: (line: string) => void;
+	},
+): Promise<boolean> {
+	if (!(await deps.recheck())) return false;
+	if (!deps.takesInput()) return false;
+	deps.send(line);
+	return true;
+}

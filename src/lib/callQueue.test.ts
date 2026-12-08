@@ -7,6 +7,7 @@ import {
 	arrivalAnnouncement,
 	CallArrivals,
 	focusFirstConnected,
+	focusOnceQueueRead,
 	MUTE_KEY,
 	queueEntries,
 	queueSummary,
@@ -252,4 +253,24 @@ test("after a failed switch focus returns to the indicator, or to the play colum
 	focusFirstConnected(null, target("play column", true));
 	assert.deepEqual(focused, ["indicator", "play column", "play column"]);
 	assert.equal(focusFirstConnected(target("gone", false), undefined), null);
+});
+
+test("after a failed switch focus waits for the queue read to render before choosing a target", () => {
+	const focused: string[] = [];
+	const indicator = {
+		isConnected: true,
+		focus: () => focused.push("indicator"),
+	};
+	const column = {
+		isConnected: true,
+		focus: () => focused.push("play column"),
+	};
+	// The switch failed, but the refresh it triggered hasn't rendered: the indicator is still on the page.
+	assert.equal(focusOnceQueueRead(100, 100, indicator, column), false);
+	assert.deepEqual(focused, []);
+	// The refresh rendered and the last caller had withdrawn: the indicator is gone.
+	indicator.isConnected = false;
+	assert.equal(focusOnceQueueRead(100, 250, indicator, column), true);
+	assert.deepEqual(focused, ["play column"]);
+	assert.equal(focusOnceQueueRead(null, 300, indicator, column), false);
 });

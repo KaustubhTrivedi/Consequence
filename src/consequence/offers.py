@@ -87,6 +87,8 @@ class _Published:
     reserved: set[str] = field(default_factory=set)
     # Keep redeemed ids across publications until the call retires.
     redeemed: dict[str, Offer] = field(default_factory=dict)
+    # A direct commitment's publication keeps the one it replaced, to put back if its Turn records nothing.
+    previous: "_Published | None" = None
 
 
 @dataclass
@@ -151,8 +153,20 @@ class ProposalOffers:
             self._published[conversation_id] = _Published(
                 timeline_id, generation, dict(zip(ids, offers, strict=True)),
                 redeemed=current.redeemed if current is not None else {},
+                previous=current if observed_ids is not None else None,
             )
             return ids
+
+    def restore(self, conversation_id: str, ids: list[str]) -> bool:
+        """A direct commitment published as `ids` recorded nothing: put back the publication it replaced (the card
+        the call still offers). Only while `ids` are still the call's offers, unused and not in flight: a newer
+        publication, a redemption or the call's retirement since wins. Returns whether it was put back."""
+        with self._lock:
+            current = self._published.get(conversation_id)
+            if current is None or current.previous is None or list(current.offers) != ids or current.reserved:
+                return False
+            self._published[conversation_id] = current.previous
+            return True
 
     def offered(self, conversation_id: str) -> list[Offer]:
         with self._lock:

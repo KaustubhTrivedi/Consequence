@@ -318,3 +318,39 @@ def test_declining_a_ring_whose_reason_changed_before_the_queue_caught_up_does_n
         body = calls(client, timeline)
         assert all(c["uid"] != "staff-housekeeper" for c in body["waiting"])
         assert body["current"] is None or body["current"]["character"] != "staff-housekeeper"
+
+
+# --- third review round ---
+
+
+def test_a_stale_direct_commitment_paused_after_publication_still_leaves_the_card(tmp_path, monkeypatch):
+    """The reviewer's interleaving: the direct commitment's offer is published, then the call is switched away and back
+    before its Turn. The stale Turn is refused, and the card the call offered before is put back."""
+    from test_implicit_commitments_api import verdict
+
+    provider = Judged(replies=[meal(), meal()], verdicts=[verdict("not_committed"), verdict("committed")])
+    with TestClient(create_app(tmp_path / "live.rl", provider=provider, speech=Speech())) as client:
+        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        lead = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
+        say = lambda text: client.post(f"/conversations/{lead}/say", json={"text": text, "commit": "implicit"})  # noqa: E731
+        card = say("What would help?").json()["proposal"]
+        technician = calls(client, timeline)["waiting"][0]["conversation_id"]
+        engine: Engine = client.app.state.engine
+        real = engine.while_open
+
+        def published_then_away_and_back(*args, **kwargs):
+            ids = real(*args, **kwargs)
+            if ids and ids != [card["offer_id"]]:
+                # Just after the direct commitment's publication, before its Turn.
+                monkeypatch.setattr(engine, "while_open", real)
+                engine.answer_conversation(technician)
+                engine.resume_conversation(lead)
+            return ids
+
+        monkeypatch.setattr(engine, "while_open", published_then_away_and_back)
+        stale = say("A meal worth 200 for you, on us.")
+        assert stale.status_code == 409, stale.text
+        assert turns(client, timeline) == []
+
+        kept = confirm(client, timeline, lead, card)
+        assert (kept.status_code, kept.json()["status"]) == (200, "accepted"), kept.text

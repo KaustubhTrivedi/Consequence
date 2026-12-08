@@ -30,7 +30,12 @@ import {
 	scriptedStop,
 	submitAction,
 } from "#/lib/api";
-import { scriptFinished, takesInput, unsettledAgreement } from "./callProgress";
+import {
+	retryUnsent,
+	scriptFinished,
+	takesInput,
+	unsettledAgreement,
+} from "./callProgress";
 
 function errorText(error: unknown): string {
 	if (error instanceof ApiError && error.detail) return error.detail;
@@ -215,6 +220,9 @@ function CallCard({
 	// queue, or stays if the switch failed).
 	const leaving = leavingId === conversation.id;
 	const input = takesInput({ closed, leaving });
+	// The card's state as of its latest render, for code that runs after an await (a retry).
+	const takesInputNow = useRef(input);
+	takesInputNow.current = input;
 	const voice = useConversationVoice(conversation.id, input, replyQueue);
 	const queryClient = useQueryClient();
 	const section = useRef<HTMLElement>(null);
@@ -394,19 +402,24 @@ function CallCard({
 		end.current?.scrollIntoView({ block: "end" });
 	}, [lines, say.isPending, next.isPending]);
 
-	const send = (input: string) => {
-		const line = input.trim();
-		if (!line || say.isPending || hangUp.isPending || !input) return;
+	const send = (said: string) => {
+		const line = said.trim();
+		if (!line || say.isPending || hangUp.isPending || !takesInputNow.current)
+			return;
 		voice.cancelRecording();
 		say.mutate(line);
 	};
 
 	const retry = async () => {
 		if (!unsent) return;
-		// Re-read capabilities first: if the model is still away the card stays on the script, line kept.
-		const caps = await capabilities.refetch();
-		if (caps.data?.character_llm === false) return;
-		send(unsent.line);
+		// Re-read capabilities first: if the model is still away the card stays on the script, line kept. A switch
+		// begun meanwhile leaves it unsent too.
+		await retryUnsent(unsent.line, {
+			recheck: async () =>
+				(await capabilities.refetch()).data?.character_llm !== false,
+			takesInput: () => takesInputNow.current,
+			send,
+		});
 	};
 
 	const busy =

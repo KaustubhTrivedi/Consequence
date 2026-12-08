@@ -153,3 +153,19 @@ export function focusFirstConnected(
 	target?.focus();
 	return target;
 }
+
+/**
+ * After a failed switch, wait for the queue read it triggered to render (`readAt`, the queue's last read time, past
+ * `since`, the read time when the switch began), then move focus to the first target still on the page. A mutation
+ * can settle before its refresh renders, so focusing at once could land on an indicator about to disappear. Returns
+ * whether focus moved (the wait is over).
+ */
+export function focusOnceQueueRead(
+	since: number | null,
+	readAt: number,
+	...targets: (Focusable | null | undefined)[]
+): boolean {
+	if (since === null || readAt <= since) return false;
+	focusFirstConnected(...targets);
+	return true;
+}

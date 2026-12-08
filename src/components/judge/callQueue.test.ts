@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { QueueEntry } from "#/lib/callQueue";
 import {
+	CALLS_REFETCHES_PER_GAP,
 	callsAtTurn,
 	callsBehind,
 	litWithQueue,
+	nextCallsRefetch,
 	queueCaption,
 	queueIds,
 } from "./callQueue.ts";
@@ -103,4 +105,26 @@ test("a queue read before the Turn the graph shows is read again; one ahead wait
 	assert.equal(callsBehind(5, 4), false);
 	assert.equal(callsBehind(undefined, 4), false);
 	assert.equal(callsBehind(3, undefined), false);
+});
+
+test("a queue behind the graph is read again a bounded number of times, and never while it is failing", () => {
+	const behind = { callsTurn: 3, shownTurn: 4, fetching: false, failed: false };
+	let last = null;
+	let reads = 0;
+	// The outage case: every read returns the old Turn again (or fails and keeps the old data).
+	for (let i = 0; i < 10; i++) {
+		const next = nextCallsRefetch(last, behind);
+		if (!next) break;
+		last = next;
+		reads++;
+	}
+	assert.equal(reads, CALLS_REFETCHES_PER_GAP);
+	assert.equal(nextCallsRefetch(null, { ...behind, failed: true }), null);
+	assert.equal(nextCallsRefetch(null, { ...behind, fetching: true }), null);
+	// A new gap (the graph moved on) gets its own reads.
+	assert.deepEqual(nextCallsRefetch(last, { ...behind, shownTurn: 5 }), {
+		gap: "3:5",
+		attempts: 1,
+	});
+	assert.equal(nextCallsRefetch(null, { ...behind, callsTurn: 4 }), null);
 });

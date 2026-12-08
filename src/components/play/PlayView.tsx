@@ -337,6 +337,7 @@ function TimelinePlay({
 			<CallAnnouncer text={alerts.announcement} />
 			<CallQueueIndicator
 				focusFallback={playColumn}
+				queueReadAt={Math.max(calls.dataUpdatedAt, calls.errorUpdatedAt)}
 				{...queueProps}
 				rings={alerts.rings}
 				muted={alerts.muted}

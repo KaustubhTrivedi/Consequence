@@ -69,3 +69,34 @@ export function callsBehind(
 		callsTurn !== undefined && shownTurn !== undefined && callsTurn < shownTurn
 	);
 }
+
+/** How many times one Turn gap between the queue and the graph is read again before waiting for the next change. */
+export const CALLS_REFETCHES_PER_GAP = 2;
+
+/** One Turn gap (queue read at `callsTurn`, graph at `shownTurn`) and how many reads it has had. */
+export interface CallsRefetch {
+	gap: string;
+	attempts: number;
+}
+
+/**
+ * Whether to read the queue again, and the gap's new count if so: only while it is behind the graph, not already
+ * fetching, not failing (an outage waits for the next ordinary refresh), and at most CALLS_REFETCHES_PER_GAP times
+ * for the same gap.
+ */
+export function nextCallsRefetch(
+	last: CallsRefetch | null,
+	state: {
+		callsTurn: number | undefined;
+		shownTurn: number | undefined;
+		fetching: boolean;
+		failed: boolean;
+	},
+): CallsRefetch | null {
+	if (state.fetching || state.failed) return null;
+	if (!callsBehind(state.callsTurn, state.shownTurn)) return null;
+	const gap = `${state.callsTurn}:${state.shownTurn}`;
+	const attempts = last?.gap === gap ? last.attempts : 0;
+	if (attempts >= CALLS_REFETCHES_PER_GAP) return null;
+	return { gap, attempts: attempts + 1 };
+}

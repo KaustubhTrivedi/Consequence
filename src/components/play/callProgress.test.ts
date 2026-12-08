@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	retryUnsent,
 	scriptFinished,
 	takesInput,
 	unsettledAgreement,
@@ -77,4 +78,28 @@ test("a card being switched away from takes no typing, sending or microphone", (
 	assert.equal(takesInput({ closed: false, leaving: false }), true);
 	assert.equal(takesInput({ closed: false, leaving: true }), false);
 	assert.equal(takesInput({ closed: true, leaving: false }), false);
+});
+
+test("a retry that was awaiting the model sends nothing if a switch began meanwhile", async () => {
+	const sent: string[] = [];
+	let leaving = false;
+	const deps = {
+		recheck: async () => {
+			leaving = true; // the trainee switched calls while the capabilities were being read
+			return true;
+		},
+		takesInput: () => takesInput({ closed: false, leaving }),
+		send: (line: string) => sent.push(line),
+	};
+	assert.equal(await retryUnsent("Hello?", deps), false);
+	leaving = false;
+	assert.equal(
+		await retryUnsent("Hello?", { ...deps, recheck: async () => true }),
+		true,
+	);
+	assert.equal(
+		await retryUnsent("Hello?", { ...deps, recheck: async () => false }),
+		false,
+	);
+	assert.deepEqual(sent, ["Hello?"]);
 });

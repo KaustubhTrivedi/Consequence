@@ -9,7 +9,7 @@ import { CallPing } from "#/lib/callPing";
 import {
 	arrivalAnnouncement,
 	CallArrivals,
-	focusFirstConnected,
+	focusOnceQueueRead,
 	type QueueEntry,
 	queueSummary,
 	readMuted,
@@ -106,6 +106,7 @@ export function CallAnnouncer({ text }: { text: string }) {
 
 export function CallQueueIndicator({
 	focusFallback,
+	queueReadAt,
 	entries,
 	minutesPerTurn,
 	onLine,
@@ -121,6 +122,8 @@ export function CallQueueIndicator({
 }: {
 	/** Where focus goes after a failed switch if the indicator has gone (its last caller withdrew). */
 	focusFallback?: RefObject<HTMLElement | null>;
+	/** When the queue was last read (data or error): focus after a failed switch waits for the next read. */
+	queueReadAt: number;
 	entries: QueueEntry[];
 	minutesPerTurn: number;
 	/** Whether the trainee is on a call, and with whom: switching puts that call on hold. */
@@ -141,6 +144,19 @@ export function CallQueueIndicator({
 	const panel = useId();
 	const toggle = useRef<HTMLButtonElement>(null);
 	const summary = queueSummary(entries);
+	// After a failed switch: the queue read time when it began. Focus moves once a later read has rendered.
+	const [refocusSince, setRefocusSince] = useState<number | null>(null);
+	useEffect(() => {
+		if (
+			focusOnceQueueRead(
+				refocusSince,
+				queueReadAt,
+				toggle.current,
+				focusFallback?.current,
+			)
+		)
+			setRefocusSince(null);
+	}, [refocusSince, queueReadAt, focusFallback]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: close the list once nobody is left in it.
 	useEffect(() => {
 		if (!summary) setOpen(false);
@@ -220,10 +236,11 @@ export function CallQueueIndicator({
 						onLine={onLine}
 						onLineWith={onLineWith}
 						onSwitch={async (entry) => {
-							// The list stays open until the switch lands: on failure focus returns to the indicator,
-							// and the error shows in the list.
-							if ((await onSwitch(entry)) === false)
-								focusFirstConnected(toggle.current, focusFallback?.current);
+							// The list stays open until the switch lands: on failure focus returns to the indicator
+							// (or the play column if the refresh removed it) once the refresh has rendered, and the
+							// error shows in the list.
+							const since = queueReadAt;
+							if ((await onSwitch(entry)) === false) setRefocusSince(since);
 							else setOpen(false);
 						}}
 						onDecline={onDecline}
