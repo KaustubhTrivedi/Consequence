@@ -1,7 +1,9 @@
 /// <reference types="node" />
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { ReplyQueue } from "#/lib/replyQueue";
 import {
+	inputGate,
 	retryUnsent,
 	scriptFinished,
 	takesInput,
@@ -100,6 +102,32 @@ test("a retry that was awaiting the model sends nothing if a switch began meanwh
 	assert.equal(
 		await retryUnsent("Hello?", { ...deps, recheck: async () => false }),
 		false,
+	);
+	assert.deepEqual(sent, ["Hello?"]);
+});
+
+test("a retry resuming after the switch started, before React rendered the handoff, sends nothing", async () => {
+	const queue = new ReplyQueue();
+	const sent: string[] = [];
+	// As of the last render the card still takes input: the handoff hasn't rendered.
+	const rendered = { current: takesInput({ closed: false, leaving: false }) };
+	const gate = inputGate(rendered, queue, "call-lees");
+	const deps = {
+		// The trainee switches while the capabilities are re-read: the switch marks the call away synchronously.
+		recheck: async () => {
+			queue.leave("call-lees");
+			return true;
+		},
+		takesInput: gate,
+		send: (line: string) => sent.push(line),
+	};
+	assert.equal(await retryUnsent("Hello?", deps), false);
+	assert.deepEqual(sent, []);
+	// The switch failed: the call is active again, and a retry sends.
+	queue.activate("call-lees");
+	assert.equal(
+		await retryUnsent("Hello?", { ...deps, recheck: async () => true }),
+		true,
 	);
 	assert.deepEqual(sent, ["Hello?"]);
 });

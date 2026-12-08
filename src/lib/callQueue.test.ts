@@ -7,7 +7,7 @@ import {
 	arrivalAnnouncement,
 	CallArrivals,
 	focusFirstConnected,
-	focusOnceQueueRead,
+	focusOnceQueueShows,
 	MUTE_KEY,
 	queueEntries,
 	queueSummary,
@@ -255,7 +255,7 @@ test("after a failed switch focus returns to the indicator, or to the play colum
 	assert.equal(focusFirstConnected(target("gone", false), undefined), null);
 });
 
-test("after a failed switch focus waits for the queue read to render before choosing a target", () => {
+test("after a failed switch focus waits for the switch's own refresh to render, not any later read", () => {
 	const focused: string[] = [];
 	const indicator = {
 		isConnected: true,
@@ -265,12 +265,16 @@ test("after a failed switch focus waits for the queue read to render before choo
 		isConnected: true,
 		focus: () => focused.push("play column"),
 	};
-	// The switch failed, but the refresh it triggered hasn't rendered: the indicator is still on the page.
-	assert.equal(focusOnceQueueRead(100, 100, indicator, column), false);
+	// The switch began with the queue read at 100 and failed; its own refresh landed in the cache at 200.
+	const refreshedAt = 200;
+	// Not rendered yet: nothing moves.
+	assert.equal(focusOnceQueueShows(refreshedAt, 100, indicator, column), false);
+	// An unrelated read (at 150) rendered first, with the indicator still on the page: still nothing moves.
+	assert.equal(focusOnceQueueShows(refreshedAt, 150, indicator, column), false);
 	assert.deepEqual(focused, []);
-	// The refresh rendered and the last caller had withdrawn: the indicator is gone.
+	// The switch's own refresh rendered and removed the indicator (its last caller withdrew): the play column.
 	indicator.isConnected = false;
-	assert.equal(focusOnceQueueRead(100, 250, indicator, column), true);
+	assert.equal(focusOnceQueueShows(refreshedAt, 200, indicator, column), true);
 	assert.deepEqual(focused, ["play column"]);
-	assert.equal(focusOnceQueueRead(null, 300, indicator, column), false);
+	assert.equal(focusOnceQueueShows(null, 300, indicator, column), false);
 });

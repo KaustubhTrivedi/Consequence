@@ -259,3 +259,15 @@ def test_a_direct_commitments_publication_puts_back_the_one_it_replaced_only_whi
         reservation.commit()
     assert offers.restore("c", ids) is False
     assert offers.offer_ids("c") == []
+
+
+def test_overlapping_direct_commitments_put_back_the_card_not_each_others_offers():
+    offers = ProposalOffers()
+    card, first, second = Offer("a", {}, "participant"), Offer("b", {}, "participant"), Offer("c", {}, "participant")
+    [card_id] = offers.publish("c", "t", [card], 2)
+    first_ids = offers.publish("c", "t", [first], 2, observed_ids=[card_id])
+    second_ids = offers.publish("c", "t", [second], 2, observed_ids=first_ids)
+    # Both Turns record nothing, in either order: the card comes back, never the first commitment's offer.
+    assert offers.restore("c", first_ids) is False
+    assert offers.restore("c", second_ids) is True
+    assert offers.offer_ids("c") == [card_id]

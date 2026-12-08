@@ -9,10 +9,11 @@ import { CallPing } from "#/lib/callPing";
 import {
 	arrivalAnnouncement,
 	CallArrivals,
-	focusOnceQueueRead,
+	focusOnceQueueShows,
 	type QueueEntry,
 	queueSummary,
 	readMuted,
+	type SwitchOutcome,
 	shouldPing,
 	waitedText,
 	writeMuted,
@@ -132,8 +133,8 @@ export function CallQueueIndicator({
 	rings: number;
 	muted: boolean;
 	onToggleMute: () => void;
-	/** Resolves false if the switch failed. */
-	onSwitch: (entry: QueueEntry) => unknown;
+	/** Switch to a waiting call; a failed switch says when its own queue refresh landed. */
+	onSwitch: (entry: QueueEntry) => Promise<SwitchOutcome>;
 	onDecline: (entry: QueueEntry) => void;
 	onHangUp: (entry: QueueEntry) => void;
 	/** The call a switch, decline or hang-up is under way for. */
@@ -144,19 +145,19 @@ export function CallQueueIndicator({
 	const panel = useId();
 	const toggle = useRef<HTMLButtonElement>(null);
 	const summary = queueSummary(entries);
-	// After a failed switch: the queue read time when it began. Focus moves once a later read has rendered.
-	const [refocusSince, setRefocusSince] = useState<number | null>(null);
+	// After a failed switch: when its own queue refresh landed. Focus moves once the queue on screen shows it.
+	const [refocusAt, setRefocusAt] = useState<number | null>(null);
 	useEffect(() => {
 		if (
-			focusOnceQueueRead(
-				refocusSince,
+			focusOnceQueueShows(
+				refocusAt,
 				queueReadAt,
 				toggle.current,
 				focusFallback?.current,
 			)
 		)
-			setRefocusSince(null);
-	}, [refocusSince, queueReadAt, focusFallback]);
+			setRefocusAt(null);
+	}, [refocusAt, queueReadAt, focusFallback]);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: close the list once nobody is left in it.
 	useEffect(() => {
 		if (!summary) setOpen(false);
@@ -237,11 +238,11 @@ export function CallQueueIndicator({
 						onLineWith={onLineWith}
 						onSwitch={async (entry) => {
 							// The list stays open until the switch lands: on failure focus returns to the indicator
-							// (or the play column if the refresh removed it) once the refresh has rendered, and the
-							// error shows in the list.
-							const since = queueReadAt;
-							if ((await onSwitch(entry)) === false) setRefocusSince(since);
-							else setOpen(false);
+							// (or the play column if the switch's refresh removed it) once that refresh has
+							// rendered, and the error shows in the list.
+							const outcome = await onSwitch(entry);
+							if (outcome.switched) setOpen(false);
+							else setRefocusAt(outcome.refreshedAt);
 						}}
 						onDecline={onDecline}
 						onHangUp={onHangUp}

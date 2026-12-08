@@ -31,6 +31,7 @@ import {
 	submitAction,
 } from "#/lib/api";
 import {
+	inputGate,
 	retryUnsent,
 	scriptFinished,
 	takesInput,
@@ -223,6 +224,8 @@ function CallCard({
 	// The card's state as of its latest render, for code that runs after an await (a retry).
 	const takesInputNow = useRef(input);
 	takesInputNow.current = input;
+	// ...and not being left: a switch marks the call away synchronously, before the handoff renders.
+	const stillTakesInput = inputGate(takesInputNow, replyQueue, conversation.id);
 	const voice = useConversationVoice(conversation.id, input, replyQueue);
 	const queryClient = useQueryClient();
 	const section = useRef<HTMLElement>(null);
@@ -404,7 +407,7 @@ function CallCard({
 
 	const send = (said: string) => {
 		const line = said.trim();
-		if (!line || say.isPending || hangUp.isPending || !takesInputNow.current)
+		if (!line || say.isPending || hangUp.isPending || !stillTakesInput())
 			return;
 		voice.cancelRecording();
 		say.mutate(line);
@@ -417,7 +420,7 @@ function CallCard({
 		await retryUnsent(unsent.line, {
 			recheck: async () =>
 				(await capabilities.refetch()).data?.character_llm !== false,
-			takesInput: () => takesInputNow.current,
+			takesInput: stillTakesInput,
 			send,
 		});
 	};

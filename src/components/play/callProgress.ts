@@ -1,6 +1,7 @@
 // What a call card may do right now, from the call as the server last said and the switch under way. No React here.
 
 import type { ScriptedStop, TranscriptLine } from "#/lib/api";
+import type { ReplyQueue } from "#/lib/replyQueue";
 
 /**
  * Whether the call's last scripted agreement is still unsettled: its offering line is the Transcript's last, still
@@ -58,4 +59,17 @@ export async function retryUnsent(
 	if (!deps.takesInput()) return false;
 	deps.send(line);
 	return true;
+}
+
+/**
+ * Whether the card takes input right now, for code that runs after an await: as of its latest render, and not being
+ * left. A switch marks the outgoing call away in the reply queue synchronously when it starts, before React renders
+ * the handoff, so a retry resuming in between sees it.
+ */
+export function inputGate(
+	rendered: { readonly current: boolean },
+	queue: Pick<ReplyQueue, "isAway">,
+	conversationId: string,
+): () => boolean {
+	return () => rendered.current && !queue.isAway(conversationId);
 }

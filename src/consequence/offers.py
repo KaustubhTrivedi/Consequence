@@ -87,7 +87,9 @@ class _Published:
     reserved: set[str] = field(default_factory=set)
     # Keep redeemed ids across publications until the call retires.
     redeemed: dict[str, Offer] = field(default_factory=dict)
-    # A direct commitment's publication keeps the one it replaced, to put back if its Turn records nothing.
+    # A direct commitment's publication is provisional until its Turn records an outcome. It keeps the last valid
+    # publication before it (never another provisional one), to put back if its Turn records nothing.
+    provisional: bool = False
     previous: "_Published | None" = None
 
 
@@ -153,17 +155,27 @@ class ProposalOffers:
             self._published[conversation_id] = _Published(
                 timeline_id, generation, dict(zip(ids, offers, strict=True)),
                 redeemed=current.redeemed if current is not None else {},
-                previous=current if observed_ids is not None else None,
+                provisional=observed_ids is not None,
+                # Overlapping commitments: the card goes back, not another commitment's abandoned offer.
+                previous=(
+                    None if observed_ids is None
+                    else current.previous if current is not None and current.provisional
+                    else current
+                ),
             )
             return ids
 
     def restore(self, conversation_id: str, ids: list[str]) -> bool:
-        """A direct commitment published as `ids` recorded nothing: put back the publication it replaced (the card
-        the call still offers). Only while `ids` are still the call's offers, unused and not in flight: a newer
-        publication, a redemption or the call's retirement since wins. Returns whether it was put back."""
+        """A direct commitment published as `ids` recorded nothing: put back the last valid publication before it (the
+        card the call still offers). Only while `ids` are still the call's offers, unused and not in flight: a newer
+        publication, a redemption or the call's retirement since wins. A newer overlapping commitment carries the
+        same card, so whichever of them is current when it fails puts it back. Returns whether it was put back."""
         with self._lock:
             current = self._published.get(conversation_id)
-            if current is None or current.previous is None or list(current.offers) != ids or current.reserved:
+            if (
+                current is None or not current.provisional or current.previous is None
+                or list(current.offers) != ids or current.reserved
+            ):
                 return False
             self._published[conversation_id] = current.previous
             return True
@@ -257,3 +269,5 @@ class ProposalOffers:
                 current.reserved.remove(offer_id)
                 if reservation.recorded:
                     current.redeemed[offer_id] = current.offers.pop(offer_id)
+                    # Recorded: a commitment's publication is settled, with nothing to put back.
+                    current.provisional, current.previous = False, None

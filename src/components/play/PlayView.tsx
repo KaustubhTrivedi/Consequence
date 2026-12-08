@@ -16,7 +16,11 @@ import {
 	openConversation,
 	resumeConversation,
 } from "#/lib/api";
-import { type QueueEntry, queueEntries } from "#/lib/callQueue";
+import {
+	type QueueEntry,
+	queueEntries,
+	type SwitchOutcome,
+} from "#/lib/callQueue";
 import {
 	actorName,
 	describeAction,
@@ -86,6 +90,11 @@ function TimelinePlay({
 
 	const refresh = () =>
 		queryClient.invalidateQueries({ queryKey: playKey(timelineId) });
+	// When the call queue was last read into the cache (data or error), rendered or not.
+	const callsReadAt = () => {
+		const state = queryClient.getQueryState([...playKey(timelineId), "calls"]);
+		return state ? Math.max(state.dataUpdatedAt, state.errorUpdatedAt) : 0;
+	};
 
 	// The decisions' own sentences, by Action id. A Turn this tab didn't hear committed (after a reload)
 	// reads from the history instead.
@@ -218,12 +227,19 @@ function TimelinePlay({
 		minutesPerTurn: MINUTES_PER_TURN,
 		onLine: openCall !== null,
 		onLineWith: openCall ? nameOf(openCall.character) : null,
-		// Resolves true once switched, false if the switch failed (the indicator keeps focus then).
-		onSwitch: (entry: QueueEntry) =>
-			queueAction
+		// A failed switch reports when its own queue refresh landed (onSettled awaits it before the switch rejects), so
+		// the indicator restores focus once that refresh has rendered.
+		onSwitch: (entry: QueueEntry): Promise<SwitchOutcome> => {
+			// The outgoing call stops taking input at once, before the handoff renders (onMutate runs later).
+			if (openCall) replyQueue.leave(openCall.id);
+			return queueAction
 				.mutateAsync({ entry, action: "switch" })
-				.then(() => true)
-				.catch(() => false),
+				.then(() => ({ switched: true as const }))
+				.catch(() => ({
+					switched: false as const,
+					refreshedAt: callsReadAt(),
+				}));
+		},
 		onDecline: (entry: QueueEntry) =>
 			queueAction.mutate({ entry, action: "decline" }),
 		onHangUp: (entry: QueueEntry) =>

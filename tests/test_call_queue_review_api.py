@@ -354,3 +354,64 @@ def test_a_stale_direct_commitment_paused_after_publication_still_leaves_the_car
 
         kept = confirm(client, timeline, lead, card)
         assert (kept.status_code, kept.json()["status"]) == (200, "accepted"), kept.text
+
+
+# --- fourth review round ---
+
+
+def test_two_overlapping_stale_commitments_leave_the_original_card(tmp_path, monkeypatch):
+    """The reviewer's interleaving: commitment A publishes its offer and pauses; commitment B publishes over it, the
+    call is switched away and back, and B pauses; A's Turn is refused as stale first, then B's. The original card
+    confirms, once."""
+    import threading
+
+    from test_implicit_commitments_api import verdict
+
+    provider = Judged(
+        replies=[meal(), meal(), meal()],
+        verdicts=[verdict("not_committed"), verdict("committed"), verdict("committed")],
+    )
+    with TestClient(create_app(tmp_path / "live.rl", provider=provider, speech=Speech())) as client:
+        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        lead = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
+        say = lambda text: client.post(f"/conversations/{lead}/say", json={"text": text, "commit": "implicit"})  # noqa: E731
+        card = say("What would help?").json()["proposal"]
+        technician = calls(client, timeline)["waiting"][0]["conversation_id"]
+        engine: Engine = client.app.state.engine
+        real = engine.while_open
+        commitments = []
+        a_published, release_a = threading.Event(), threading.Event()
+        b_published, release_b = threading.Event(), threading.Event()
+
+        def hooked(*args, **kwargs):
+            ids = real(*args, **kwargs)
+            if isinstance(ids, list) and ids and card["offer_id"] not in ids:
+                commitments.append(ids)
+                if len(commitments) == 1:  # A: published, paused before its Turn
+                    a_published.set()
+                    assert release_a.wait(WAIT)
+                elif len(commitments) == 2:  # B: published over A, the call switched away and back, B paused
+                    engine.answer_conversation(technician)
+                    engine.resume_conversation(lead)
+                    b_published.set()
+                    assert release_b.wait(WAIT)
+            return ids
+
+        monkeypatch.setattr(engine, "while_open", hooked)
+        with ThreadPoolExecutor(2) as pool:
+            first = pool.submit(say, "A meal worth 200 for you, on us.")
+            assert a_published.wait(WAIT)
+            second = pool.submit(say, "Yes, a meal worth 200, on us.")
+            assert b_published.wait(WAIT)
+            release_a.set()
+            first = first.result(WAIT)  # A is refused first: B's offer is current, so A puts nothing back
+            release_b.set()
+            second = second.result(WAIT)
+        assert (first.status_code, second.status_code) == (409, 409), (first.text, second.text)
+        assert len(commitments) == 2
+        assert turns(client, timeline) == []
+
+        kept = confirm(client, timeline, lead, card)
+        assert (kept.status_code, kept.json()["status"]) == (200, "accepted"), kept.text
+        assert confirm(client, timeline, lead, card).status_code == 409
+        assert turns(client, timeline).count("compensate_guest") == 1
