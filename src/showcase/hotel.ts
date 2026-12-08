@@ -3,11 +3,13 @@
 
 import type { BandSpec } from "#/components/graph/layout";
 import type { WorldEdge, WorldNode } from "#/components/graph/WorldGraph";
+import type { PendingOffer } from "#/components/judge/position";
 import {
 	type ActionRecord,
 	type AppliedChange,
 	type CascadeEvent,
 	type ChanceOutcome,
+	type Conversation,
 	type EntityView,
 	PARTICIPANT,
 	type PropValue,
@@ -52,6 +54,7 @@ const COLORS = {
 	participantAction: "#8b5cf6",
 	conversation: "#64748b",
 	event: "#0d9488",
+	proposal: "#6366f1",
 };
 
 /** Judge mode colours each kind of entity, so a lit node can be told from its neighbours without reading it. */
@@ -173,6 +176,129 @@ export function decisionOverlay(
 			});
 	}
 	return { nodes, edges };
+}
+
+/** How far from the Character judge mode follows its links to show what a call involves. */
+const EXCHANGE_HOPS = 2;
+
+/**
+ * What a Character's calls are about beyond its own links, by its entity uid. The maintenance technician
+ * calls about the burst pipe, and is linked only to the Hotel, so the flooded rooms are named here.
+ */
+const CALL_SUBJECTS: Record<string, (world: WorldView) => string[]> = {
+	"staff-maintenance": (world) =>
+		world.entities
+			.filter((e) => e.label === "Room" && e.props.flooded === true)
+			.map((e) => e.id),
+};
+
+/**
+ * The exchange going on now, as judge mode lights it: the Character on the line (or ringing), the
+ * Conversation node with its WITH edge, the guests, rooms and reservations the Character is linked to (its
+ * outgoing links, two hops out, so a guest's room and a party lead's reserved room count; the Hotel, which
+ * everyone links to, isn't followed further), what the Character calls about (the technician: the flooded
+ * rooms), and an open Proposal with the entities it names. A Proposal
+ * isn't in the graph until it is agreed, so it is drawn with lower-case links that aren't relationship types.
+ * Nothing when no call is ringing or open.
+ */
+export function exchangeFocus(
+	call: Pick<Conversation, "id" | "character" | "status"> | null | undefined,
+	offer: PendingOffer | null,
+	world: WorldView,
+): { nodes: WorldNode[]; edges: WorldEdge[]; highlight: string[] } {
+	const empty = { nodes: [], edges: [], highlight: [] };
+	if (!call || call.status === "closed") return empty;
+	const byId = new Map(world.entities.map((e) => [e.id, e]));
+	const involved = new Set<string>();
+	if (byId.has(call.character)) {
+		involved.add(call.character);
+		let frontier = [call.character];
+		for (let hop = 0; hop < EXCHANGE_HOPS && frontier.length > 0; hop += 1) {
+			const next: string[] = [];
+			for (const r of world.relationships) {
+				if (!frontier.includes(r.source) || involved.has(r.target)) continue;
+				involved.add(r.target);
+				if (byId.get(r.target)?.label !== "Hotel") next.push(r.target);
+			}
+			frontier = next;
+		}
+		for (const id of CALL_SUBJECTS[call.character]?.(world) ?? [])
+			involved.add(id);
+	}
+	const nodes: WorldNode[] = [
+		{
+			id: call.id,
+			band: "Conversation",
+			label: `Call with ${entityName(call.character, world) ?? "a Character"}`,
+			kind: "Call",
+			fill: COLORS.conversation,
+		},
+	];
+	const edges: WorldEdge[] = byId.has(call.character)
+		? [
+				{
+					id: `${call.id}:WITH`,
+					source: call.id,
+					target: call.character,
+					label: "WITH",
+				},
+			]
+		: [];
+	if (offer && call.status === "open" && offer.conversationId === call.id) {
+		const id = `proposal:${call.id}`;
+		nodes.push({
+			id,
+			band: "Action",
+			label: `Proposal · ${describeAction(offer, world)}`,
+			kind: "Proposal",
+			fill: COLORS.proposal,
+		});
+		edges.push({
+			id: `${id}:offered-in`,
+			source: id,
+			target: call.id,
+			label: "offered in",
+		});
+		for (const [key, value] of Object.entries(offer.params)) {
+			if (typeof value !== "string" || !byId.has(value)) continue;
+			involved.add(value);
+			edges.push({
+				id: `${id}:${key}`,
+				source: id,
+				target: value,
+				label: key.replaceAll("_", " "),
+			});
+		}
+	}
+	const links = world.relationships
+		.filter((r) => involved.has(r.source) && involved.has(r.target))
+		.map((r) => r.id);
+	return {
+		nodes,
+		edges,
+		highlight: [
+			...involved,
+			...links,
+			...nodes.map((n) => n.id),
+			...edges.map((e) => e.id),
+		],
+	};
+}
+
+/** The exchange in one line over the graph: who is on the line, and any Proposal still open. */
+export function exchangeLine(
+	call: Pick<Conversation, "id" | "character" | "status"> | null | undefined,
+	offer: PendingOffer | null,
+	world: WorldView,
+): string {
+	if (!call || call.status === "closed") return "No call on the line.";
+	const name = entityName(call.character, world) ?? call.character;
+	if (call.status === "ringing") return `${name} is calling.`;
+	const open =
+		offer?.conversationId === call.id
+			? ` Open proposal: ${describeAction(offer, world)}.`
+			: "";
+	return `On a call with ${name}.${open}`;
 }
 
 /** Longest Event label drawn on the canvas; the caption beside it carries the full summary. */
@@ -379,6 +505,8 @@ export const JUDGE_LEGEND = [
 /** What judge mode says, in the showcase's words. The engine's own terms stay in the components. */
 export const JUDGE_COPY = {
 	hotelName: "The Linden Hotel",
+	/** The Scenario's name when an older API doesn't send one. */
+	scenarioFallback: "Hotel Crisis",
 	title: "The Linden Hotel · judge mode",
 	intro:
 		"The shift on the left, the graph that runs it on the right. Every decision lights up its Cascade as a path through the hotel's graph: the decision, the consequences it caused, and the people and rooms they changed.",
@@ -389,7 +517,7 @@ export const JUDGE_COPY = {
 		"No decision yet. When one is made on the left, its consequences light up here.",
 	loadingWorld: "Loading the hotel graph…",
 	legendNote:
-		"Lit (green) nodes name their kind and, with their edges, are the selected decision's causal path; everything else is dimmed.",
+		"Lit (green) nodes name their kind. With their edges they show the current call (who is on the line, what they're linked to and any open proposal) and the selected decision's causal path; everything else is dimmed.",
 	staleWorld: "Original relationships removed from the live world:",
 	callWith: "agreed in a call with",
 };

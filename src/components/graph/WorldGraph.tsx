@@ -9,6 +9,7 @@ import {
 	type GraphNode,
 	type InternalGraphPosition,
 	lightTheme,
+	type Theme,
 } from "reagraph";
 import { type BandSpec, computeLayout, type LayoutNode } from "./layout";
 
@@ -50,6 +51,32 @@ export interface WorldGraphProps {
 	onNodeClick?: (id: string) => void;
 }
 
+/**
+ * For views that dim everything off a highlighted path: the dimmed surroundings stay readable (reagraph's
+ * light theme fades them to 10-20%), and lit labels are dark rather than the light active green.
+ */
+const DIM_THEME: Theme = {
+	...lightTheme,
+	node: {
+		...lightTheme.node,
+		inactiveOpacity: 0.45,
+		label: {
+			...lightTheme.node.label,
+			color: "#1e293b",
+			activeColor: "#064e3b",
+		},
+	},
+	edge: {
+		...lightTheme.edge,
+		inactiveOpacity: 0.35,
+		label: {
+			...lightTheme.edge.label,
+			color: "#1e293b",
+			activeColor: "#064e3b",
+		},
+	},
+};
+
 export default function WorldGraph({
 	nodes,
 	edges,
@@ -62,7 +89,12 @@ export default function WorldGraph({
 	onNodeClick,
 }: WorldGraphProps) {
 	const graphRef = useRef<GraphCanvasRef>(null);
-	const nodeIds = useMemo(() => new Set(nodes.map((n) => n.id)), [nodes]);
+	// Keyed on the ids, so a rebuilt node list with the same nodes doesn't refit the camera.
+	const nodeKey = nodes
+		.map((n) => n.id)
+		.sort()
+		.join("\n");
+	const nodeIds = useMemo(() => new Set(nodeKey.split("\n")), [nodeKey]);
 	const focusKey = focus
 		? focus.filter((id) => nodeIds.has(id)).join("\n")
 		: null;
@@ -76,7 +108,7 @@ export default function WorldGraph({
 			});
 		}, 50);
 		return () => clearTimeout(timer);
-	}, [focusKey, nodeIds]);
+	}, [focusKey, nodeKey]);
 
 	const positions = useMemo(
 		() => computeLayout(nodes, bands, rowGap, columnGap),
@@ -121,7 +153,7 @@ export default function WorldGraph({
 			edges={graphEdges}
 			layoutType="custom"
 			layoutOverrides={layoutOverrides}
-			theme={lightTheme}
+			theme={dimUnlit ? DIM_THEME : lightTheme}
 			labelType="all"
 			// Self-hosted Inter (SIL OFL 1.1), public/fonts/Inter-OFL.txt; avoids reagraph's CDN default.
 			labelFontUrl="/fonts/inter-latin-400-normal.woff"

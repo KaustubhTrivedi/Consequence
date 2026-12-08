@@ -1493,6 +1493,7 @@ def describe_action(
 
 HOTEL = Scenario(
     name="hotel-crisis",
+    title="Hotel Crisis",
     build_world=build_world,
     action_types=(
         ActionType(

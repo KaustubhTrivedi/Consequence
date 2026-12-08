@@ -3,6 +3,8 @@
 Uses a tiny Scenario with one counter so engine behaviour stays independent of the hotel.
 """
 
+from dataclasses import replace
+
 import pytest
 from pydantic import BaseModel
 
@@ -78,6 +80,14 @@ def test_a_fresh_timeline_is_active_at_time_zero(store):
     assert (status.status, status.sim_time, status.turn, status.turn_cap, status.turns_remaining, status.end_reason) == (
         "active", 0, 0, 3, 3, None,
     )
+
+
+def test_a_timeline_names_its_scenario_by_title_or_else_by_name(store):
+    engine, timeline = start(store)
+    assert engine.timeline_status(timeline).scenario == "timed"
+
+    titled = Engine(store, replace(timed(), title="Timed trial"))
+    assert titled.timeline_status(titled.start_run(seed=2).timeline_id).scenario == "Timed trial"
 
 
 def test_each_turn_ends_with_a_clock_event_caused_by_the_action_that_time_rules_react_to(store):

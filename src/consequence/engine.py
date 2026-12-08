@@ -179,7 +179,10 @@ class Engine:
 
     def timeline_status(self, timeline_id: str) -> TimelineStatus:
         """Whether the Timeline is still running, the simulated time, and how many Turns are left."""
-        return self._store.run(lambda tx: timelines.timeline_status(tx, timeline_id, self._scenario.clock_step))
+        scenario = self._scenario
+        return self._store.run(
+            lambda tx: timelines.timeline_status(tx, timeline_id, scenario.clock_step, scenario.display_title)
+        )
 
     def run_view(self, run_id: str) -> RunView:
         """The Run's Timeline tree: each Timeline with its parent, fork Turn and status."""

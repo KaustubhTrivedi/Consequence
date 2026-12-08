@@ -223,7 +223,7 @@ def turn_rng(seed: int, turn_number: int) -> random.Random:
 
 def suggested_actions(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[SuggestedAction]:
     """The Scenario's one-click Actions for the Timeline's current world; none once it has ended."""
-    status = timeline_status(tx, timeline_id, scenario.clock_step)
+    status = timeline_status(tx, timeline_id, scenario.clock_step, scenario.display_title)
     if status.status == "ended":
         return []
     suggestions = scenario.suggested_actions(TimelineReader(tx, timeline_id, status.sim_time))
