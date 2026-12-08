@@ -2,7 +2,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { QueueEntry } from "#/lib/callQueue";
-import { litWithQueue, queueCaption, queueIds } from "./callQueue.ts";
+import {
+	callsAtTurn,
+	litWithQueue,
+	queueCaption,
+	queueIds,
+} from "./callQueue.ts";
 
 const entry = (
 	uid: string,
@@ -76,4 +81,17 @@ test("the caption says who has been kept waiting and for how long", () => {
 		),
 		"Kept waiting: Wedding party lead, just now",
 	);
+});
+
+test("the queue shows only when it was read at the Turn the graph shows", () => {
+	const read = { turn: 4, waiting: [LEES] };
+	assert.equal(callsAtTurn(read, 4), read);
+	// The calls landed a Turn ahead of the graph (or behind it): nothing until the two agree.
+	assert.equal(callsAtTurn(read, 3), null);
+	assert.equal(callsAtTurn({ ...read, turn: 3 }, 4), null);
+	assert.equal(callsAtTurn(read, undefined), null);
+	assert.equal(callsAtTurn(undefined, 4), null);
+	// An older server sends no Turn: taken as it is.
+	const old: { turn?: number; waiting: QueueEntry[] } = { waiting: [LEES] };
+	assert.equal(callsAtTurn(old, 4), old);
 });

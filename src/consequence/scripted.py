@@ -9,9 +9,9 @@ confirming it submits an ordinary Action that is fully validated.
 from dataclasses import dataclass
 
 from consequence import conversations
-from consequence.engine import ConversationClosed, Engine, ExchangeRefused, TranscriptLine
+from consequence.engine import ConversationClosed, ConversationView, Engine, ExchangeRefused, TranscriptLine
 from consequence.conversations import SYSTEM
-from consequence.scenario import PARTICIPANT, ScriptedProposal, WorldReader
+from consequence.scenario import PARTICIPANT, Scenario, ScriptedExchange, ScriptedProposal, WorldReader
 
 
 class NoScript(LookupError):
@@ -67,18 +67,7 @@ def play_next(engine: Engine, conversation_id: str, track_agreement: bool = Fals
     if not script:
         raise NoScript(f"{conversation.character} has no scripted call")
     spoken = [line for line in conversation.transcript if line.speaker != SYSTEM]
-    played = conversations.exchanges(conversation)
-    start = (spoken[0].script_index or 0) if spoken else 0
-    wrote = [
-        (speaker, text)
-        for step in script[start:start + played]
-        for speaker, text in ((PARTICIPANT, step.participant), (conversation.character, step.character))
-    ]
-    if [(line.speaker, line.text) for line in spoken] != wrote:
-        raise ScriptDiverged(
-            f"conversation {conversation_id} has lines the script didn't write, so scripted mode can't continue it"
-        )
-    next_index = start + played
+    next_index = _position(conversation, script)
     if next_index >= len(script):
         raise ScriptExhausted(f"the script of conversation {conversation_id} has been played in full")
     # Only skip marked opening exchanges, and check each guard in the same writer job as its append.
@@ -104,6 +93,7 @@ def play_next(engine: Engine, conversation_id: str, track_agreement: bool = Fals
                 ],
                 after=len(conversation.transcript),
                 guard=guard if step.outdated else None,
+                activation=conversation.activation,
             )
         except _SkipOpeningExchange:
             continue
@@ -118,4 +108,50 @@ def play_next(engine: Engine, conversation_id: str, track_agreement: bool = Fals
     return ScriptedStep(
         step.participant, step.character, step.proposal, actor, len(script) - index - 1,
         len(conversation.transcript) + 2,
+    )
+
+
+def _position(conversation: ConversationView, script: tuple[ScriptedExchange, ...]) -> int:
+    """The index of the script's next exchange, read from the Transcript. Raises ScriptDiverged if the Transcript
+    holds lines the script didn't write."""
+    spoken = [line for line in conversation.transcript if line.speaker != SYSTEM]
+    played = conversations.exchanges(conversation)
+    start = (spoken[0].script_index or 0) if spoken else 0
+    wrote = [
+        (speaker, text)
+        for step in script[start:start + played]
+        for speaker, text in ((PARTICIPANT, step.participant), (conversation.character, step.character))
+    ]
+    if [(line.speaker, line.text) for line in spoken] != wrote:
+        raise ScriptDiverged(
+            f"conversation {conversation.id} has lines the script didn't write, so scripted mode can't continue it"
+        )
+    return start + played
+
+
+def pending_offer(scenario: Scenario, conversation: ConversationView) -> ScriptedStep | None:
+    """The scripted agreement the call offered last and nobody carried out, to offer again rather than skip: the
+    Transcript's last line is the Character's scripted offering line, still "offered" (no confirmed submit settled it,
+    accepted or refused). That happens when the call was put on hold between the exchange and its confirmation, or a
+    confirmation was lost. None otherwise, or if the call isn't open or has left its script.
+
+    The step's `generation` is the Transcript's length now: nothing is said, so an offer made at it stays current."""
+    if conversation.status != "open" or not conversation.transcript:
+        return None
+    last = conversation.transcript[-1]
+    if last.speaker != conversation.character or last.agreement != "offered":
+        return None
+    spec = conversations.character(scenario, conversation.character)
+    try:
+        index = _position(conversation, spec.script) - 1
+    except ScriptDiverged:
+        return None
+    if index < 0 or index >= len(spec.script) or spec.script[index].proposal is None:
+        return None
+    step = spec.script[index]
+    assert step.proposal is not None
+    actor = conversation.character if step.proposal.type in spec.action_types else PARTICIPANT
+    return ScriptedStep(
+        step.participant, step.character, step.proposal, actor, len(spec.script) - index - 1,
+        len(conversation.transcript),
     )

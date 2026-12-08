@@ -12,8 +12,10 @@ from pydantic import BaseModel
 
 from consequence.engine import (
     WITHDRAWN,
+    ConversationChanged,
     ConversationClosed,
     ConversationNotHeld,
+    ConversationNotRinging,
     ConversationOpen,
     Engine,
     TimelineEnded,
@@ -335,3 +337,63 @@ def test_a_scenario_whose_callers_never_grow_impatient_records_no_waiting(store)
 
     assert [e.type for e in turn.cascade] == ["bumped", CLOCK_ADVANCED]
     assert [w.impatience for w in engine.waiting(timeline)] == [0]
+
+
+# --- review regressions ---
+
+
+def test_a_branch_replays_holds_and_resumes_to_the_fork_however_often_the_call_switched(store):
+    engine = Engine(store, replace(BELLS, turn_cap=12))
+    timeline = engine.start_run(seed=1).timeline_id
+    keeper, _ = both_ring(engine, timeline)  # Turns 1 and 2
+    engine.answer_conversation(keeper.id)
+    engine.hold_conversation(keeper.id)  # held after Turn 2
+    engine.submit(timeline, "bump", {"counter": "a"})  # Turn 3
+    engine.submit(timeline, "bump", {"counter": "a"})  # Turn 4
+    engine.resume_conversation(keeper.id)  # resumed after Turn 4
+    engine.submit(timeline, "bump", {"counter": "a"})  # Turn 5
+    engine.hold_conversation(keeper.id)  # held again after Turn 5
+    engine.submit(timeline, "bump", {"counter": "a"})  # Turn 6
+    engine.close_conversation(keeper.id, "hung up")  # hung up on hold after Turn 6
+    engine.submit(timeline, "bump", {"counter": "a"})  # Turn 7
+
+    def at_fork(turn):
+        branch = engine.fork(timeline, turn).timeline_id
+        return next(c.status for c in engine.conversations(branch) if c.id == keeper.id)
+
+    assert [at_fork(n) for n in (3, 4, 5, 6, 7)] == ["held", "held", "open", "held", "closed"]
+
+
+def test_a_caller_whose_reason_passed_before_the_queue_caught_up_is_withdrawn_not_answered(game, monkeypatch):
+    engine, timeline = game
+    keeper, porter = both_ring(engine, timeline)
+    # The Turn that clears the porter's reason commits, but the calls haven't been brought up to date after it yet.
+    monkeypatch.setattr(engine, "_update_calls", lambda timeline_id: None)
+    engine.submit(timeline, "drop", {"counter": "b"})
+    assert engine.conversation(porter.id).status == "ringing"
+
+    with pytest.raises(ConversationNotRinging, match="withdrawn"):
+        engine.answer_conversation(porter.id)
+
+    gone = engine.conversation(porter.id)
+    assert (gone.status, gone.outcome, gone.close_reason) == ("closed", "withdrawn", WITHDRAWN)
+    # Nothing was put on hold for it, and the keeper still rings.
+    assert queue(engine, timeline) == (("keeper", "ringing"), [], [])
+
+
+def test_an_exchange_begun_before_a_hold_is_not_saved_after_the_call_is_picked_up_again(game):
+    engine, timeline = game
+    keeper, porter = both_ring(engine, timeline)
+    began = engine.answer_conversation(keeper.id)
+    engine.answer_conversation(porter.id)
+    engine.resume_conversation(keeper.id)
+
+    with pytest.raises(ConversationChanged, match="on hold and picked up again"):
+        engine.append_exchange(keeper.id, [TranscriptLine("participant", "Still there?")], after=0,
+                               activation=began.activation)
+    with pytest.raises(ConversationChanged, match="on hold and picked up again"):
+        engine.submit(timeline, "bump", {"counter": "a"}, None, "participant", keeper.id, activation=began.activation)
+    assert engine.history(timeline).turns[-1].number == 2
+    now = engine.conversation(keeper.id)
+    assert now.activation == began.activation + 1
+    engine.append_exchange(keeper.id, [TranscriptLine("participant", "Back now.")], after=0, activation=now.activation)

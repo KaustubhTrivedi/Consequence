@@ -174,7 +174,9 @@ export function useConversationVoice(
 
 	function hold(press: number | string, onTranscript: (line: string) => void) {
 		const mic = capture.current;
-		if (!live || !mic.mic || mic.scribe) return false;
+		// A call being left for another can't start a capture during the handoff.
+		if (!live || !mic.mic || mic.scribe || queue.isAway(conversationId))
+			return false;
 		queue.interrupt();
 		setNote("");
 		setPartial("");
@@ -239,77 +241,82 @@ export function useConversationVoice(
 			!player.mounted ||
 			!spoken ||
 			spoken === "…" ||
-			turn.aborted
+			turn.aborted ||
+			queue.isAway(conversationId)
 		)
 			return;
 
-		void queue.enqueue(async () => {
-			clearPlayback(player);
-			const element = new Audio();
-			player.element = element;
-			player.active = turn;
-			setAudioState("preparing");
-			setHasAudio(false);
-			setAudioNote("");
-
-			const cancel = () => {
+		void queue.enqueue(
+			async () => {
 				clearPlayback(player);
-				setAudioState("idle");
+				const element = new Audio();
+				player.element = element;
+				player.active = turn;
+				setAudioState("preparing");
 				setHasAudio(false);
 				setAudioNote("");
-			};
-			turn.addEventListener("abort", cancel, { once: true });
-			const loading = new AbortController();
-			const signal = AbortSignal.any([
-				turn,
-				loading.signal,
-				AbortSignal.timeout(20_000),
-			]);
-			const playing = new AbortController();
-			let done: Promise<void> | undefined;
-			try {
-				const response = await synthesizeSpeech(conversationId, text, signal);
-				await loadSpeech(
-					response,
-					(source) => {
-						if (player.url) URL.revokeObjectURL(player.url);
-						player.url = URL.createObjectURL(source);
-						element.src = player.url;
-					},
-					() => {
-						setHasAudio(true);
-						done = play(element, AbortSignal.any([turn, playing.signal]));
-					},
-					signal,
-				);
-				await done;
-			} catch (error) {
-				if (turn.aborted) return;
-				cancel();
-				if (error instanceof ApiError && error.status === 503) {
-					closeMicrophone(capture.current);
-					setPartial("");
-					setPhase("off");
-					setNote("Speech is unavailable right now. You can still type.");
-					void queryClient.invalidateQueries({ queryKey: ["capabilities"] });
-				} else {
-					setAudioNote(
-						error instanceof ApiError && error.status === 429 && error.detail
-							? error.detail
-							: "The reply audio could not be played.",
+
+				const cancel = () => {
+					clearPlayback(player);
+					setAudioState("idle");
+					setHasAudio(false);
+					setAudioNote("");
+				};
+				turn.addEventListener("abort", cancel, { once: true });
+				const loading = new AbortController();
+				const signal = AbortSignal.any([
+					turn,
+					loading.signal,
+					AbortSignal.timeout(20_000),
+				]);
+				const playing = new AbortController();
+				let done: Promise<void> | undefined;
+				try {
+					const response = await synthesizeSpeech(conversationId, text, signal);
+					await loadSpeech(
+						response,
+						(source) => {
+							if (player.url) URL.revokeObjectURL(player.url);
+							player.url = URL.createObjectURL(source);
+							element.src = player.url;
+						},
+						() => {
+							setHasAudio(true);
+							done = play(element, AbortSignal.any([turn, playing.signal]));
+						},
+						signal,
 					);
+					await done;
+				} catch (error) {
+					if (turn.aborted) return;
+					cancel();
+					if (error instanceof ApiError && error.status === 503) {
+						closeMicrophone(capture.current);
+						setPartial("");
+						setPhase("off");
+						setNote("Speech is unavailable right now. You can still type.");
+						void queryClient.invalidateQueries({ queryKey: ["capabilities"] });
+					} else {
+						setAudioNote(
+							error instanceof ApiError && error.status === 429 && error.detail
+								? error.detail
+								: "The reply audio could not be played.",
+						);
+					}
+				} finally {
+					turn.removeEventListener("abort", cancel);
+					loading.abort();
+					playing.abort();
+					if (player.active === turn) {
+						player.active = undefined;
+						if (!player.mounted) clearPlayback(player);
+						if (!turn.aborted) setAudioState("idle");
+					}
 				}
-			} finally {
-				turn.removeEventListener("abort", cancel);
-				loading.abort();
-				playing.abort();
-				if (player.active === turn) {
-					player.active = undefined;
-					if (!player.mounted) clearPlayback(player);
-					if (!turn.aborted) setAudioState("idle");
-				}
-			}
-		}, turn);
+			},
+			turn,
+			conversationId,
+		);
 	}
 
 	async function play(element: HTMLAudioElement, signal: AbortSignal) {
@@ -352,27 +359,37 @@ export function useConversationVoice(
 	function replay() {
 		const player = playback.current;
 		const element = player.element;
-		if (!element || player.active || player.replayPending) return;
+		if (
+			!element ||
+			player.active ||
+			player.replayPending ||
+			queue.isAway(conversationId)
+		)
+			return;
 		const turn = queue.signal;
 		player.replayPending = true;
 		void queue
-			.enqueue(async () => {
-				if (player.element !== element) return;
-				player.active = turn;
-				setAudioNote("");
-				const cancel = () => {
-					element.pause();
-					setAudioState("idle");
-				};
-				turn.addEventListener("abort", cancel, { once: true });
-				try {
-					await play(element, turn);
-				} finally {
-					turn.removeEventListener("abort", cancel);
-					player.active = undefined;
-					if (!player.mounted) clearPlayback(player);
-				}
-			}, turn)
+			.enqueue(
+				async () => {
+					if (player.element !== element) return;
+					player.active = turn;
+					setAudioNote("");
+					const cancel = () => {
+						element.pause();
+						setAudioState("idle");
+					};
+					turn.addEventListener("abort", cancel, { once: true });
+					try {
+						await play(element, turn);
+					} finally {
+						turn.removeEventListener("abort", cancel);
+						player.active = undefined;
+						if (!player.mounted) clearPlayback(player);
+					}
+				},
+				turn,
+				conversationId,
+			)
 			.finally(() => {
 				player.replayPending = false;
 			});

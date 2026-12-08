@@ -251,6 +251,7 @@ class Engine:
         spoken: conversations.SpokenOutcome | None = None,
         *,
         on_recorded: Callable[[], None] | None = None,
+        activation: int | None = None,
     ) -> Accepted | Rejected:
         """Run one Turn: actor check, schema check, preconditions, effect, then Rules breadth-first until
         the Cascade is done.
@@ -291,11 +292,14 @@ class Engine:
         Scenario's order, with no Turn. An ended Timeline rings nothing.
 
         `on_recorded` runs after an accepted or rejected Action commits, before follow-up call updates.
+
+        `activation` (with `conversation_id`) is the call's activation the agreement was made in: if the call has been
+        put on hold and picked up again since, the submit raises ConversationChanged and records nothing.
         """
         def attempt(tx: Transaction) -> Accepted:
             return turn.run_turn(
                 tx, self._scenario, self._cascade_limit, timeline_id, action_type, params, input_text, actor,
-                conversation_id, agreed_at, spoken,
+                conversation_id, agreed_at, spoken, activation,
             )
 
         def record(tx: Transaction, refused: turn.Refused) -> Rejected:
@@ -404,8 +408,16 @@ class Engine:
 
     def answer_conversation(self, conversation_id: str) -> ConversationView:
         """Pick up a ringing call, any one in the queue: it opens, answered, and a call open at the time goes on hold
-        in the same write. Raises ConversationNotRinging otherwise, and TimelineEnded if its Timeline has ended."""
-        return self._store.run(lambda tx: conversations.answer(tx, conversation_id))
+        in the same write. Raises ConversationNotRinging otherwise, and TimelineEnded if its Timeline has ended.
+
+        The caller's trigger is asked again in the same write: if its reason has passed (a Turn committed before the
+        calls caught up with it), the call is withdrawn and recorded instead, and ConversationNotRinging says so."""
+        answered = self._store.run(lambda tx: conversations.answer(tx, self._scenario, conversation_id))
+        if answered.status != "open":
+            raise ConversationNotRinging(
+                f"conversation {conversation_id} was withdrawn: {answered.close_reason or answered.outcome}"
+            )
+        return answered
 
     def hold_conversation(self, conversation_id: str) -> ConversationView:
         """Put the open call on hold: it takes no lines, and nothing agreed in it can be confirmed, until it is
@@ -431,6 +443,7 @@ class Engine:
         after: int | None = None,
         close: str | None = None,
         guard: Callable[[WorldReader], str | None] | None = None,
+        activation: int | None = None,
     ) -> ConversationView:
         """Add an exchange's lines to an open Conversation's Transcript, in one small transaction.
 
@@ -439,6 +452,8 @@ class Engine:
         With `guard`, the lines are saved only if it finds nothing wrong with the Timeline's world as it stands
         in this same writer job (no Turn can land between the check and the save). It returns why the lines no
         longer fit, and then nothing is saved and ExchangeRefused carries the reason.
+        With `activation`, the lines are saved only if the call hasn't been put on hold and picked up again since the
+        exchange began (ConversationChanged otherwise).
         """
 
         def append(tx: Transaction) -> ConversationView:
@@ -448,7 +463,7 @@ class Engine:
                     now = timelines.turn_count(tx, call.timeline_id) * self._scenario.clock_step
                     if why := guard(world.TimelineReader(tx, call.timeline_id, now)):
                         raise ExchangeRefused(why)
-            return conversations.append(tx, conversation_id, lines, after, close, self._scenario)
+            return conversations.append(tx, conversation_id, lines, after, close, self._scenario, activation)
 
         result = self._store.run(append)
         if close is not None:
@@ -458,6 +473,7 @@ class Engine:
     def append_then(
         self, conversation_id: str, lines: list[TranscriptLine], after: int, then: Callable[[], T],
         allowed: tuple[str, dict[str, Any], str] | None = None,
+        activation: int | None = None,
     ) -> T:
         """Add lines to an open Conversation's Transcript as `append_exchange` does, then run `then` in the same writer
         job, so nothing commits in between (a publication and its attachment land with the lines they are about).
@@ -474,7 +490,7 @@ class Engine:
                     tx, self._scenario, timeline_id, actor, action_type, params, conversation_id
                 ):
                     raise ExchangeRefused("; ".join(reasons))
-            conversations.append(tx, conversation_id, lines, after)
+            conversations.append(tx, conversation_id, lines, after, activation=activation)
             return then()
 
         return self._store.run(write)
@@ -484,11 +500,16 @@ class Engine:
         `then` must not use the engine or the store. Raises UnknownConversation."""
         return self._store.run(lambda tx: (conversations.read(tx, conversation_id), then()))
 
-    def while_open(self, conversation_id: str, then: Callable[[], T], generation: int | None = None) -> T | None:
+    def while_open(
+        self, conversation_id: str, then: Callable[[], T], generation: int | None = None,
+        when: Callable[[ConversationView], bool] | None = None,
+    ) -> T | None:
         """Run `then` on the graph writer if the Conversation is open there, else return None.
 
         With `generation` (a Transcript length), `then` runs only if the Transcript hasn't grown past it, so
         the caller's exchange is still the newest one saved. Otherwise it returns None.
+
+        With `when`, `then` runs only if it also holds for the call as read in this job.
 
         It runs in order with every write: whatever committed before (a close by any route, an ending Turn) is
         seen, and nothing commits while it runs. `then` must not use the engine or the store (the writer is
@@ -498,6 +519,8 @@ class Engine:
         def check(tx: Transaction) -> T | None:
             call = conversations.read(tx, conversation_id)
             if call.status != "open" or (generation is not None and len(call.transcript) > generation):
+                return None
+            if when is not None and not when(call):
                 return None
             return then()
 

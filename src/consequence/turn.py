@@ -51,6 +51,7 @@ def run_turn(
     conversation_id: str | None = None,
     agreed_at: int | None = None,
     spoken: conversations.SpokenOutcome | None = None,
+    activation: int | None = None,
 ) -> Accepted:
     """One Turn inside its transaction. Raises Refused for an actor, schema, agreement limit or precondition failure.
 
@@ -63,7 +64,9 @@ def run_turn(
     timeline = _active_timeline(tx, timeline_id)
     turn_cap = timeline["cap"]
     # Where the Action was agreed comes first: a submit that fails it is a request error and records nothing.
-    call = conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at)
+    call = conversations.check_provenance(
+        tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at, activation
+    )
     if spoken is not None:
         if call is None:
             raise ValueError("an exchange is saved with a Turn only in the call it was agreed in")

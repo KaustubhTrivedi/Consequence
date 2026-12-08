@@ -17,16 +17,11 @@ import {
 	writeMuted,
 } from "#/lib/callQueue";
 
-// One ping for the page, unlocked by the first click or key press anywhere (browsers block sound before one).
+// One ping for the page, unlocked by a click or key press anywhere (browsers block sound before one). Every gesture
+// asks again, cheaply, so a context the browser suspended later (a backgrounded tab) resumes on the next one.
 const ping = typeof window === "undefined" ? null : new CallPing();
 if (ping) {
-	const unlock = () => {
-		void ping.unlock().then(() => {
-			if (!ping.unlocked) return;
-			window.removeEventListener("pointerdown", unlock, true);
-			window.removeEventListener("keydown", unlock, true);
-		});
-	};
+	const unlock = () => void ping.unlock();
 	window.addEventListener("pointerdown", unlock, true);
 	window.addEventListener("keydown", unlock, true);
 }
@@ -130,7 +125,8 @@ export function CallQueueIndicator({
 	rings: number;
 	muted: boolean;
 	onToggleMute: () => void;
-	onSwitch: (entry: QueueEntry) => void;
+	/** Resolves false if the switch failed. */
+	onSwitch: (entry: QueueEntry) => unknown;
 	onDecline: (entry: QueueEntry) => void;
 	onHangUp: (entry: QueueEntry) => void;
 	/** The call a switch, decline or hang-up is under way for. */
@@ -219,9 +215,11 @@ export function CallQueueIndicator({
 						minutesPerTurn={minutesPerTurn}
 						onLine={onLine}
 						onLineWith={onLineWith}
-						onSwitch={(entry) => {
-							setOpen(false);
-							onSwitch(entry);
+						onSwitch={async (entry) => {
+							// The list stays open until the switch lands: on failure focus returns to the indicator,
+							// and the error shows in the list.
+							if ((await onSwitch(entry)) === false) toggle.current?.focus();
+							else setOpen(false);
 						}}
 						onDecline={onDecline}
 						onHangUp={onHangUp}
@@ -249,7 +247,8 @@ export function QueueList({
 	minutesPerTurn: number;
 	onLine: boolean;
 	onLineWith: string | null;
-	onSwitch: (entry: QueueEntry) => void;
+	/** Resolves false if the switch failed. */
+	onSwitch: (entry: QueueEntry) => unknown;
 	onDecline: (entry: QueueEntry) => void;
 	onHangUp: (entry: QueueEntry) => void;
 	busyId: string | null;

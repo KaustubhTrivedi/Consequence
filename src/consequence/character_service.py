@@ -249,6 +249,8 @@ def save(engine: Engine, draft: Draft) -> Reply:
         [TranscriptLine(PARTICIPANT, draft.line), TranscriptLine(draft.character, draft.text)],
         after=draft.after,
         close=draft.close_reason,
+        # Saved only in the activation it was drafted in: not after the call was held and picked up again.
+        activation=draft.conversation.activation,
     )
     generation = draft.after + 2
     if draft.close_reason is None:

@@ -222,3 +222,19 @@ test("the mute switch is kept in storage, and blocked storage never breaks it", 
 	assert.doesNotThrow(() => writeMuted(blocked, true));
 	assert.equal(readMuted(undefined), false);
 });
+
+test("a context the browser suspended after unlocking resumes on the next gesture", async () => {
+	const { context, started } = fakeContext();
+	const ping = new CallPing(() => context);
+	await ping.unlock();
+	assert.equal(ping.play(), true);
+	// The tab was backgrounded: the browser suspended the audio context.
+	context.state = "suspended";
+	assert.equal(ping.unlocked, false);
+	assert.equal(ping.play(), false);
+	// The next click or key press resumes it, and the ping sounds again.
+	await ping.unlock();
+	assert.equal(ping.unlocked, true);
+	assert.equal(ping.play(), true);
+	assert.equal(started.length, 4);
+});

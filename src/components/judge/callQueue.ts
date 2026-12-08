@@ -31,6 +31,19 @@ export function litWithQueue(
 	return [...new Set([...reached, ...callers.filter((id) => !later.has(id))])];
 }
 
+/**
+ * The calls read at the Turn the graph shows, or null while the two reads disagree (one landed before the other):
+ * so the waiting callers and their impatience never run ahead of, or lag, the ripple on screen. Calls from an older
+ * server, with no Turn, are taken as they are.
+ */
+export function callsAtTurn<T extends { turn?: number }>(
+	calls: T | undefined,
+	turn: number | undefined,
+): T | null {
+	if (!calls || turn === undefined) return null;
+	return calls.turn === undefined || calls.turn === turn ? calls : null;
+}
+
 /** "Kept waiting: Lee family 20 min, Maintenance technician on hold 10 min", or null when nobody waits. */
 export function queueCaption(
 	entries: QueueEntry[],

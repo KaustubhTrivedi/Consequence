@@ -27,7 +27,7 @@ import {
 	MINUTES_PER_TURN,
 	toGraph,
 } from "#/showcase/hotel";
-import { litWithQueue, queueCaption, queueIds } from "./callQueue";
+import { callsAtTurn, litWithQueue, queueCaption, queueIds } from "./callQueue";
 import { matchJudgeSnapshot, snapshotRetryTarget } from "./judgeSnapshot";
 import { useCascadePlayback } from "./useCascadePlayback";
 
@@ -165,7 +165,12 @@ export function JudgeGraph({
 		queryFn: () => fetchCalls(timelineId),
 	});
 	// An ended shift's queue is empty on the server.
-	const waiting = useMemo(() => queueEntries(calls.data), [calls.data]);
+	// Paired with the snapshot on screen, so the caption and lit callers never get ahead of the ripple.
+	const shownTurn = shown?.world.turn;
+	const waiting = useMemo(
+		() => queueEntries(callsAtTurn(calls.data, shownTurn) ?? undefined),
+		[calls.data, shownTurn],
+	);
 	const waitingCaption = queueCaption(waiting, MINUTES_PER_TURN);
 	const graph = useMemo(() => {
 		if (!shown) return null;

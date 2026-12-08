@@ -274,10 +274,13 @@ def test_every_ready_character_rings_and_the_first_in_scenario_order_is_current(
     assert (porter.character, porter.status, porter.after_turn) == ("porter", "ringing", 2)
     # The keeper's call is stored, still ringing behind the porter's: it waits in the queue.
     assert [(w.uid, w.conversation_id) for w in engine.waiting(timeline)] == [("keeper", keeper.id)]
-    # Declining the porter leaves the keeper's call current, with no Turn and no new call.
+    # Declining the porter leaves the keeper's call current, with no Turn and no new call. Its reason is the one its
+    # trigger gives now: it was refreshed when the Turn passed while it rang.
     engine.decline_conversation(porter.id)
 
-    assert engine.current_conversation(timeline) == keeper
+    still = engine.current_conversation(timeline)
+    assert (still.id, still.status, still.opening_reason) == (keeper.id, "ringing", "Counter a reads 2 at T+2")
+    assert keeper.opening_reason == "Counter a reads 2 at T+1"
     assert engine.waiting(timeline) == []
 
 

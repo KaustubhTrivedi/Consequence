@@ -40,8 +40,10 @@ const VOLUME = 0.08;
 export class CallPing {
 	private context?: PingContext;
 	private unlocking?: Promise<void>;
-	/** True once a user gesture has let the page make sound. */
-	unlocked = false;
+	/** True while the page may make sound: a gesture started the audio context and the browser hasn't suspended it. */
+	get unlocked(): boolean {
+		return this.context?.state === "running";
+	}
 
 	private readonly create: () => PingContext | undefined;
 
@@ -51,7 +53,7 @@ export class CallPing {
 
 	/**
 	 * Call from inside a user gesture (a click or key press): the browser lets the audio context start only then.
-	 * Safe to call on every gesture; it does nothing once unlocked.
+	 * Safe to call on every gesture: it does nothing while the context runs, and resumes one the browser suspended.
 	 */
 	unlock(): Promise<void> {
 		if (this.unlocked) return Promise.resolve();
@@ -65,9 +67,6 @@ export class CallPing {
 		if (!context) return Promise.resolve();
 		this.unlocking = context
 			.resume()
-			.then(() => {
-				this.unlocked = context.state === "running";
-			})
 			.catch(() => {
 				// Still blocked: the next gesture tries again.
 			})
@@ -80,7 +79,7 @@ export class CallPing {
 	/** Sound the ping now. Returns whether it sounded: never before a gesture has unlocked audio. */
 	play(): boolean {
 		const context = this.context;
-		if (!this.unlocked || !context || context.state !== "running") return false;
+		if (!context || !this.unlocked) return false;
 		const start = context.currentTime;
 		TONES.forEach((frequency, i) => {
 			const at = start + i * TONE_SECONDS;

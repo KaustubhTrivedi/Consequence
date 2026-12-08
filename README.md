@@ -185,7 +185,7 @@ Everything lives in one Relate store (see [ADR-0001](docs/adr/0001-causality-liv
 | `Run` | `id`, `scenario`, `seed` |
 | `Timeline` | `id`, `name`, `status` (`active`/`ended`), `end_reason`, `turn_cap`, `seq`, `fork_turn`, `parent` (Branches) |
 | `Turn` | `id`, `number`, `sim_time` |
-| `Conversation` | `id`, `character`, `opened_by`, `opening_reason`, `status` (`ringing`/`open`/`held`/`closed`), `outcome` (`answered`/`declined`/`missed`/`withdrawn`), `close_reason`, `recap`, `priority` (queue order), `held_after_turn`, `transcript_json` (an annotation) |
+| `Conversation` | `id`, `character`, `opened_by`, `opening_reason`, `status` (`ringing`/`open`/`held`/`closed`), `outcome` (`answered`/`declined`/`missed`/`withdrawn`), `close_reason`, `recap`, `priority` (queue order), `held_after_turn`, `switches_json` (each hold and resume, stamped), `retriggers_json` (a ringing call's later trigger keys and reasons, stamped), `activation` (times picked up), `transcript_json` (an annotation) |
 | `Action` | `id`, `type`, `actor` (`participant` or a Character's uid), `params_json`, `status` (`accepted`/`rejected`), `input_text` (the natural-language annotation, if any); rejected ones add `reason`, `reasons_json`, `seq` |
 | `Event` | `id`, `type`, `summary`, `seq`, `sim_time`, `chance_json` (Chance Outcomes: label, probability, roll, happened) |
 | `ScoreLine` | `id`, `seq`, `objective`, `points`, `max`, `explanation` |

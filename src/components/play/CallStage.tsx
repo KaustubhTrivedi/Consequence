@@ -57,6 +57,9 @@ export interface StageProps {
 	onFocusCall: (id: string) => void;
 	/** The call to move focus into once its card shows. */
 	focusId: string | null;
+	/** The call the trainee is switching away from: its card takes no input, its microphone closes, and nothing of
+	 * it plays while the switch is under way. */
+	leavingId?: string | null;
 	ended: boolean;
 }
 
@@ -193,6 +196,7 @@ function CallCard({
 	onDismiss,
 	onFocusCall,
 	replyQueue,
+	leavingId,
 }: StageProps & {
 	conversation: Conversation;
 	name: string;
@@ -206,7 +210,14 @@ function CallCard({
 	// The transcript line of a scripted agreement the world refused: shown, but not as something that happened.
 	const [notCarriedOut, setNotCarriedOut] = useState<number | null>(null);
 	// The microphone closes with the call; the last reply stays playable.
-	const voice = useConversationVoice(conversation.id, !closed, replyQueue);
+	// Being switched away from: as good as closed for input until the switch settles (the card then leaves for the
+	// queue, or stays if the switch failed).
+	const leaving = leavingId === conversation.id;
+	const voice = useConversationVoice(
+		conversation.id,
+		!closed && !leaving,
+		replyQueue,
+	);
 	const queryClient = useQueryClient();
 	const section = useRef<HTMLElement>(null);
 
@@ -331,7 +342,8 @@ function CallCard({
 					);
 				voice.playReply(step.reply, true, turn);
 			} else {
-				setNotCarriedOut(before + 1);
+				// A repeated step's offering line is already the Transcript's last line.
+				setNotCarriedOut(step.repeated ? before - 1 : before + 1);
 				setNotice(
 					result?.status === "rejected"
 						? `Not possible: ${result.reasons.join("; ")}.`
@@ -393,7 +405,17 @@ function CallCard({
 	};
 
 	const busy =
-		say.isPending || next.isPending || hangUp.isPending || redial.isPending;
+		leaving ||
+		say.isPending ||
+		next.isPending ||
+		hangUp.isPending ||
+		redial.isPending;
+	// A scripted agreement offered but never carried out (the call went on hold before it was confirmed): Next
+	// offers it again before the script goes on.
+	const lastLine = conversation.transcript.at(-1);
+	const unsettled =
+		lastLine?.speaker === conversation.character &&
+		lastLine.agreement === "offered";
 
 	return (
 		<section
@@ -417,7 +439,7 @@ function CallCard({
 				) : (
 					<button
 						type="button"
-						disabled={hangUp.isPending || redial.isPending}
+						disabled={leaving || hangUp.isPending || redial.isPending}
 						onClick={() => {
 							voice.cancelRecording();
 							hangUp.mutate();
@@ -479,10 +501,12 @@ function CallCard({
 				)}
 				<li ref={end} />
 			</ol>
-			<ConversationReplyAudio
-				voice={voice}
-				thinking={!closed && say.isPending}
-			/>
+			{!leaving && (
+				<ConversationReplyAudio
+					voice={voice}
+					thinking={!closed && say.isPending}
+				/>
+			)}
 			{closed && (
 				<div className="border-t p-4">
 					{conversation.recap ? (
@@ -542,6 +566,12 @@ function CallCard({
 							: "No live model is available, so this call is played from a script."}
 					</p>
 					{voice.note && <output className="block">{voice.note}</output>}
+					{unsettled && !next.isPending && !scriptDone && (
+						<p className="text-gray-600">
+							What {name} last agreed hasn't been settled yet (the call may have
+							gone on hold first). Press Next to settle it.
+						</p>
+					)}
 					{scriptDone && (
 						<p className="text-gray-600">
 							That's everything {name} had to say. Hang up when you're ready.

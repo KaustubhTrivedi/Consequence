@@ -149,6 +149,13 @@ function TimelinePlay({
 	const replyQueue = useReplyQueue(timelineId);
 	const alerts = useCallAlerts(calls.data?.current, entries, nameOf);
 	const openCall = cards.find((card) => card.status === "open") ?? null;
+	// The call being switched away from, until the switch settles: its card takes no input and nothing of it plays.
+	const [leavingId, setLeavingId] = useState<string | null>(null);
+	// Whichever call is open is the active one: its replies may play (again, once it is resumed).
+	const openId = openCall?.id;
+	useEffect(() => {
+		if (openId && openId !== leavingId) replyQueue.activate(openId);
+	}, [openId, leavingId, replyQueue]);
 
 	const call = useMutation({
 		mutationFn: (character: string) => openConversation(timelineId, character),
@@ -176,15 +183,29 @@ function TimelinePlay({
 				: answerConversation(id);
 		},
 		onMutate: ({ action }) => {
-			if (action === "switch") replyQueue.interrupt();
+			if (action !== "switch") return null;
+			// The outgoing call goes quiet and still at once: its voice stops, and its replies, replays and microphone
+			// are refused until it is active again, even if its card lingers until the refresh lands.
+			if (openCall) {
+				replyQueue.leave(openCall.id);
+				setLeavingId(openCall.id);
+			} else replyQueue.interrupt();
+			return openCall?.id ?? null;
 		},
 		onSuccess: (result, { action }) => {
 			if (action === "switch") setFocusId(result.id);
 			// A held call hung up from the queue shows its recap like any call that ended.
 			if (action === "hang up") close(result);
 		},
+		onError: (_error, _variables, outgoing) => {
+			// The switch didn't happen: the call that was open still is.
+			if (outgoing) replyQueue.activate(outgoing);
+		},
 		// A 409 means the queue moved on (the caller withdrew, the shift ended): the refresh shows it.
-		onSettled: () => refresh(),
+		onSettled: async () => {
+			await refresh();
+			setLeavingId(null);
+		},
 	});
 	const queueError =
 		queueAction.error instanceof ApiError && queueAction.error.status === 409
@@ -197,8 +218,12 @@ function TimelinePlay({
 		minutesPerTurn: MINUTES_PER_TURN,
 		onLine: openCall !== null,
 		onLineWith: openCall ? nameOf(openCall.character) : null,
+		// Resolves true once switched, false if the switch failed (the indicator keeps focus then).
 		onSwitch: (entry: QueueEntry) =>
-			queueAction.mutate({ entry, action: "switch" }),
+			queueAction
+				.mutateAsync({ entry, action: "switch" })
+				.then(() => true)
+				.catch(() => false),
 		onDecline: (entry: QueueEntry) =>
 			queueAction.mutate({ entry, action: "decline" }),
 		onHangUp: (entry: QueueEntry) =>
@@ -254,6 +279,7 @@ function TimelinePlay({
 						ringing={calls.data?.current}
 						cards={cards}
 						replyQueue={replyQueue}
+						leavingId={leavingId}
 						nameOf={nameOf}
 						onChanged={refresh}
 						onDecision={(actionId, sentence) => {

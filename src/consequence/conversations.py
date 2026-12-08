@@ -159,7 +159,7 @@ def open_conversation(tx: Transaction, scenario: Scenario, timeline_id: str, uid
     return _create(
         tx, timeline_id, uid,
         {
-            "opened_by": PARTICIPANT, "status": "open", "outcome": "answered",
+            "opened_by": PARTICIPANT, "status": "open", "outcome": "answered", "activation": 1,
             "answered_after_turn": turn_count(tx, timeline_id), "priority": _priority(scenario, uid),
         },
     )
@@ -178,7 +178,7 @@ def update_calls(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[
     """
     if timeline_status(tx, timeline_id) == "ended":
         return []
-    _withdraw_passed(tx, scenario, timeline_id)
+    _reconcile_ringing(tx, scenario, timeline_id)
     return [
         _create(tx, timeline_id, spec.entity, {
             "opened_by": SCENARIO, "status": "ringing", "opening_reason": trigger.reason, "trigger_key": trigger.key,
@@ -188,26 +188,58 @@ def update_calls(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[
     ]
 
 
-def _withdraw_passed(tx: Transaction, scenario: Scenario, timeline_id: str) -> None:
-    """Close each ringing call whose Character's trigger returns nothing now: its reason has passed (the flood it
-    rang about is fixed, say). A trigger that still fires, with any key, keeps the call ringing; one that raises is
-    left alone, as at ringing."""
+def _reconcile_ringing(tx: Transaction, scenario: Scenario, timeline_id: str) -> None:
+    """Bring each ringing call in line with its Character's trigger as it fires now: withdraw it if the trigger returns
+    nothing (its reason has passed: the flood it rang about is fixed, say), else record a new reason or key if the
+    trigger's has changed (the housekeeper rang about preparing the suite; now the party waits at the desk)."""
     calls = [c for c in live_calls(tx, timeline_id) if c.status == "ringing" and c.opened_by == SCENARIO]
-    if not calls:
-        return
-    world = TimelineReader(tx, timeline_id, turn_count(tx, timeline_id) * scenario.clock_step)
     for call in calls:
-        spec = next((c for c in scenario.characters if c.entity == call.character), None)
-        try:
-            still = spec is not None and spec.opening_trigger is not None and spec.opening_trigger(world)
-        except Exception:
-            log.exception("opening trigger failed while checking %s", call.id)
-            continue
-        if not still:
-            _close(tx, scenario, call, {
-                "status": "closed", "outcome": "withdrawn", "close_reason": WITHDRAWN,
-                "closed_after_turn": _now(tx, call),
-            })
+        _reconcile(tx, scenario, call)
+
+
+_STILL = object()
+
+
+def _firing(tx: Transaction, scenario: Scenario, call: ConversationView) -> CallTrigger | None | object:
+    """The Character's trigger as it fires now: a CallTrigger, None if it returns nothing, or _STILL if it raised
+    (the call is left as it is, as at ringing)."""
+    spec = next((c for c in scenario.characters if c.entity == call.character), None)
+    if spec is None or spec.opening_trigger is None:
+        return None
+    world = TimelineReader(tx, call.timeline_id, turn_count(tx, call.timeline_id) * scenario.clock_step)
+    try:
+        candidate = spec.opening_trigger(world)
+    except Exception:
+        log.exception("opening trigger failed while checking %s", call.id)
+        return _STILL
+    if not candidate:
+        return None
+    return CallTrigger(_DEFAULT_TRIGGER, candidate) if isinstance(candidate, str) else candidate
+
+
+def _reconcile(tx: Transaction, scenario: Scenario, call: ConversationView) -> bool:
+    """Reconcile one ringing call with its trigger (see `_reconcile_ringing`). Returns False if it was withdrawn."""
+    firing = _firing(tx, scenario, call)
+    if firing is _STILL:
+        return True
+    if firing is None:
+        _close(tx, scenario, call, {
+            "status": "closed", "outcome": "withdrawn", "close_reason": WITHDRAWN, "closed_after_turn": _now(tx, call),
+        })
+        return False
+    assert isinstance(firing, CallTrigger)
+    [row] = tx.execute(
+        "MATCH (c:Conversation {id: $c}) RETURN c.retriggers_json AS j, c.trigger_key AS key, c.opening_reason AS why",
+        {"c": call.id},
+    )
+    retriggers = json.loads(row["j"] or "[]")
+    latest = (retriggers[-1]["key"], retriggers[-1]["reason"]) if retriggers else (row["key"], row["why"])
+    if (firing.key, firing.reason) != latest:
+        # Stamped like every change to a call, so a Branch forked before it still hears the old reason. The new key is
+        # spent by this call: when it ends, the Character doesn't ring again with it.
+        retriggers.append({"key": firing.key, "reason": firing.reason, "after_turn": _now(tx, call)})
+        _set(tx, call.id, {"retriggers_json": json.dumps(retriggers)})
+    return True
 
 
 def waiting(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[WaitingCharacter]:
@@ -272,6 +304,7 @@ def calls(tx: Transaction, scenario: Scenario, timeline_id: str) -> Calls:
         waiting=waiting(tx, scenario, timeline_id),
         reachable=_availability(tx, scenario, timeline_id),
         held=held(tx, scenario, timeline_id),
+        turn=turn_count(tx, timeline_id),
     )
 
 
@@ -307,12 +340,20 @@ def _ready(
     return ready
 
 
-def answer(tx: Transaction, conversation_id: str) -> ConversationView:
+def answer(tx: Transaction, scenario: Scenario, conversation_id: str) -> ConversationView:
     """The Participant picks up a ringing call, any one in the queue. A call open at the time goes on hold in the same
-    write. Raises TimelineEnded if its Timeline has ended."""
+    write. Raises TimelineEnded if its Timeline has ended.
+
+    The call's trigger is asked again first, in this same write: a Turn may have committed since the call rang, before
+    the calls were brought up to date after it. A caller whose reason has passed is withdrawn instead of answered,
+    and the call returned closed (the caller is told why by its outcome)."""
     call = _require_ringing(tx, conversation_id)
+    if call.opened_by == SCENARIO and not _reconcile(tx, scenario, call):
+        return read(tx, conversation_id)
     _hold_open(tx, call.timeline_id)
-    _set(tx, conversation_id, {"status": "open", "outcome": "answered", "answered_after_turn": _now(tx, call)})
+    _set(tx, conversation_id, {
+        "status": "open", "outcome": "answered", "answered_after_turn": _now(tx, call), "activation": 1,
+    })
     return read(tx, conversation_id)
 
 
@@ -320,26 +361,42 @@ def hold(tx: Transaction, conversation_id: str) -> ConversationView:
     """Put the open call on hold. Raises ConversationClosed unless it is open, TimelineEnded if its Timeline has ended."""
     call = _require_open(tx, conversation_id)
     _require_going(tx, call)
-    _set(tx, conversation_id, {"status": "held", "held_after_turn": _now(tx, call)})
+    _switch(tx, conversation_id, "held", _now(tx, call))
     return read(tx, conversation_id)
 
 
 def resume(tx: Transaction, conversation_id: str) -> ConversationView:
     """Take a call off hold. A call open at the time goes on hold in its place, in the same write. Raises
-    ConversationNotHeld unless it is on hold, TimelineEnded if its Timeline has ended."""
+    ConversationNotHeld unless it is on hold, TimelineEnded if its Timeline has ended. Each resume starts a new
+    activation: an exchange begun before the hold can no longer be saved or commit."""
     call = read(tx, conversation_id)
     if call.status != "held":
         raise ConversationNotHeld(f"conversation {conversation_id} is {call.status}, not on hold")
     _require_going(tx, call)
     _hold_open(tx, call.timeline_id)
-    _set(tx, conversation_id, {"status": "open", "resumed_after_turn": _now(tx, call)})
+    _switch(tx, conversation_id, "open", _now(tx, call))
     return read(tx, conversation_id)
 
 
 def _hold_open(tx: Transaction, timeline_id: str) -> None:
     going = open_call(tx, timeline_id)
     if going is not None:
-        _set(tx, going.id, {"status": "held", "held_after_turn": turn_count(tx, timeline_id)})
+        _switch(tx, going.id, "held", turn_count(tx, timeline_id))
+
+
+def _switch(tx: Transaction, conversation_id: str, status: str, now: int) -> None:
+    """Hold or resume an answered call, logging the switch with its stamp, so a Branch can tell whether the call was
+    open or held at its fork however often it switched since. A resume starts a new activation."""
+    [row] = tx.execute(
+        "MATCH (c:Conversation {id: $c}) RETURN c.switches_json AS j, c.activation AS a", {"c": conversation_id}
+    )
+    switches = [*json.loads(row["j"] or "[]"), {"status": status, "after_turn": now}]
+    props: dict[str, Any] = {"status": status, "switches_json": json.dumps(switches)}
+    if status == "held":
+        props["held_after_turn"] = now
+    else:
+        props["activation"] = (row["a"] or 1) + 1
+    _set(tx, conversation_id, props)
 
 
 def _require_going(tx: Transaction, call: ConversationView) -> None:
@@ -477,6 +534,7 @@ def append(
     after: int | None = None,
     close_reason: str | None = None,
     scenario: Scenario | None = None,
+    activation: int | None = None,
 ) -> ConversationView:
     """Add lines to an open Conversation's Transcript. Only the Participant, its Character and the engine speak.
 
@@ -488,6 +546,7 @@ def append(
     conversation = _require_open(tx, conversation_id)
     if after is not None and len(conversation.transcript) != after:
         raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
+    _require_activation(conversation, activation)
     for line in lines:
         if line.speaker not in (PARTICIPANT, conversation.character, SYSTEM):
             raise ValueError(f"{line.speaker!r} is not in conversation {conversation_id}")
@@ -556,6 +615,7 @@ def check_provenance(
     action_type: str,
     conversation_id: str | None,
     agreed_at: int | None = None,
+    activation: int | None = None,
 ) -> ConversationView | None:
     """Refuse, before anything is recorded, a submit that can't have been agreed where it claims. Returns the
     Conversation it was agreed in, or None for a submit outside any call.
@@ -586,7 +646,17 @@ def check_provenance(
         raise ConversationChanged(
             f"a newer line has been said in conversation {conversation_id} since this was agreed"
         )
+    _require_activation(conversation, activation)
     return conversation
+
+
+def _require_activation(conversation: ConversationView, activation: int | None) -> None:
+    """Refuse an exchange begun in an earlier activation of the call: it was put on hold and picked up again since,
+    so the Participant has moved on from what was in flight (its reply was never heard)."""
+    if activation is not None and conversation.activation != activation:
+        raise ConversationChanged(
+            f"conversation {conversation.id} was put on hold and picked up again while this exchange was in progress"
+        )
 
 
 def link_agreed(tx: Transaction, action_id: str, conversation_id: str | None) -> None:
@@ -740,6 +810,8 @@ def _used_triggers(row: dict[str, Any], upto: int | None, status: str) -> set[st
     props = row["props"]
     rang = props["opened_by"] == SCENARIO and not (upto is not None and status == "ringing")
     keys = {props.get("trigger_key", _DEFAULT_TRIGGER)} if rang else set()
+    if rang:
+        keys |= {r["key"] for r in _retriggers(props, upto)}
     covered = props.get("covered_trigger")
     closed = props.get("closed_after_turn", row["after"])
     if covered and (upto is None or closed <= upto):
@@ -764,23 +836,41 @@ def _view(row: dict[str, Any], upto: int | None = None) -> ConversationView:
         # fork shares, so it stands; still going at the fork, it has none yet.
         if status == "closed" and stamp(props.get("closed_after_turn")) > upto:
             status, close_reason, recap = "open", None, None
-        if status == "held" and stamp(props.get("held_after_turn")) > upto:
-            status = "open"
+        if status in ("open", "held") and outcome == "answered":
+            status = _switched(props, upto)
         if status == "open" and (outcome != "answered" or stamp(props.get("answered_after_turn")) > upto):
             status, outcome = "ringing", None
+    retriggered = _retriggers(props, upto)
     return ConversationView(
         id=props["id"],
         timeline_id=row["timeline"],
         character=props["character"],
         opened_by=props["opened_by"],
-        opening_reason=props.get("opening_reason"),
+        # The reason the Character gives now: the latest its trigger fired with while the call rang, as of `upto`.
+        opening_reason=retriggered[-1]["reason"] if retriggered else props.get("opening_reason"),
         status=status,
         outcome=outcome,
         close_reason=close_reason,
         recap=recap,
         after_turn=opened,
         transcript=[_line(x, upto is None or stamp(x.get("agreement_after_turn")) <= upto) for x in lines],
+        activation=(props.get("activation") or 1) if outcome == "answered" else 0,
     )
+
+
+def _retriggers(props: dict[str, Any], upto: int | None) -> list[dict[str, Any]]:
+    """A ringing call's later trigger keys and reasons, oldest first, as of `upto` (all of them when None)."""
+    found = json.loads(props.get("retriggers_json") or "[]")
+    return [r for r in found if upto is None or r["after_turn"] <= upto]
+
+
+def _switched(props: dict[str, Any], upto: int) -> str:
+    """Whether an answered call was open or held as of `upto`: its last hold or resume stamped by then."""
+    switches = json.loads(props.get("switches_json") or "[]")
+    if not switches and props.get("held_after_turn") is not None:
+        switches = [{"status": "held", "after_turn": props["held_after_turn"]}]
+    seen = [s for s in switches if s["after_turn"] <= upto]
+    return seen[-1]["status"] if seen else "open"
 
 
 def _line(stored: dict[str, Any], settled: bool) -> TranscriptLine:

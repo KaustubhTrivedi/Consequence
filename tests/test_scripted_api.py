@@ -218,7 +218,12 @@ def test_next_is_refused_unless_the_call_is_open_and_has_script_left(tmp_path):
         client.post(f"/conversations/{conversation}/answer")
         assert client.post("/conversations/nope/scripted/next").status_code == 404
         for _ in range(2):
-            assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 200
+            step = client.post(f"/conversations/{conversation}/scripted/next")
+            assert step.status_code == 200
+        # The last exchange's agreement was never confirmed: it is offered again rather than skipped.
+        again = client.post(f"/conversations/{conversation}/scripted/next").json()
+        assert (again["repeated"], again["proposal"]["type"]) == (True, step.json()["proposal"]["type"])
+        assert confirm(client, timeline, conversation, again["proposal"]).json()["status"] == "accepted"
         exhausted = client.post(f"/conversations/{conversation}/scripted/next")
         assert (exhausted.status_code, exhausted.json()["code"]) == (409, "exhausted")
         assert "played in full" in exhausted.json()["detail"]

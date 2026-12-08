@@ -620,6 +620,11 @@ export interface ScriptedResult extends SayResult {
 	 * play or show the reply as agreed. Optional: an older server doesn't send it.
 	 */
 	agreement_not_offered?: boolean;
+	/**
+	 * The call's last scripted exchange again, not a new one: its agreement was never carried out (the call went on
+	 * hold before it was confirmed), so it is offered again. Its lines are already the Transcript's last two.
+	 */
+	repeated?: boolean;
 }
 
 /** Longest line the Participant may say in one exchange. */
@@ -783,6 +788,8 @@ export interface Calls {
 	/** Optional: an older server sends none. */
 	held?: WaitingCharacter[];
 	reachable: CharacterAvailability[];
+	/** The Turn count the calls were read at (optional: an older server sends none). */
+	turn?: number;
 }
 
 export function fetchCalls(timelineId: string): Promise<Calls> {

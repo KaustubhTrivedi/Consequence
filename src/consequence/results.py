@@ -424,6 +424,9 @@ class ConversationView:
     # The number of Turns the Timeline had taken when the Conversation opened.
     after_turn: int
     transcript: list[TranscriptLine]
+    # How many times the call has been picked up: answered or placed, then each resume from hold. An exchange in
+    # flight is saved, or commits, only while the call is still in the activation it began in (server-side only).
+    activation: Annotated[int, Field(exclude=True)] = 0
 
 
 @dataclass(frozen=True)
@@ -475,6 +478,8 @@ class Calls:
     waiting: list[WaitingCharacter]
     reachable: list[CharacterAvailability]
     held: list[WaitingCharacter] = field(default_factory=list)
+    # The Turn count the calls were read at, so a client can pair them with a world read at the same Turn.
+    turn: int = 0
 
 
 def highlight(
