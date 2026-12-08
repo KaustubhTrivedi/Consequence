@@ -172,3 +172,149 @@ def test_a_spoken_yes_in_flight_across_a_switch_away_and_back_is_refused_and_a_f
         assert fresh.status_code == 200, fresh.text
         assert fresh.json()["commitment"]["result"]["status"] == "accepted"
         assert turns(client, timeline) == ["compensate_guest"]
+
+
+# --- second review round ---
+
+LEES_MEAL = "compensate_guest"
+
+
+def on_lees_call_before_the_meal(client):
+    """The Lees answered from the queue, their first (no-agreement) exchange played: their next step offers the meal."""
+    timeline, technician, lees, lead = on_technician_call_with_the_lead_ringing(client)
+    assert client.post(f"/conversations/{lees}/answer").status_code == 200
+    assert client.post(f"/conversations/{lees}/scripted/next").json()["proposal"] is None
+    return timeline, lees
+
+
+def test_a_re_offer_and_the_delayed_original_publication_never_charge_the_meal_twice(tmp_path, monkeypatch):
+    """The reviewer's interleaving: the meal step is paused after its exchange is saved, the meal is offered again and
+    confirmed, then the original publication lands. It must not issue a second, redeemable offer."""
+    with make_client(tmp_path) as client:
+        timeline, lees = on_lees_call_before_the_meal(client)
+        pause = Pause(client.app.state.engine, "while_open", monkeypatch)
+        with ThreadPoolExecutor(1) as pool:
+            original = pool.submit(client.post, f"/conversations/{lees}/scripted/next")
+            assert pause.reached.wait(WAIT)
+            again = client.post(f"/conversations/{lees}/scripted/next").json()
+            assert (again["repeated"], again["proposal"]["type"]) == (True, LEES_MEAL)
+            assert confirm(client, timeline, lees, again["proposal"]).json()["status"] == "accepted"
+            pause.release.set()
+            late = original.result(WAIT)
+        assert late.status_code == 200, late.text
+        # Carried out already: the late publication offers nothing, and doesn't call it "not agreed" either.
+        assert (late.json()["proposal"], late.json()["agreement_not_offered"]) == (None, False)
+        assert turns(client, timeline).count(LEES_MEAL) == 1
+
+
+def test_a_re_offer_and_the_original_publication_share_one_offer(tmp_path, monkeypatch):
+    with make_client(tmp_path) as client:
+        timeline, lees = on_lees_call_before_the_meal(client)
+        pause = Pause(client.app.state.engine, "while_open", monkeypatch)
+        with ThreadPoolExecutor(1) as pool:
+            original = pool.submit(client.post, f"/conversations/{lees}/scripted/next")
+            assert pause.reached.wait(WAIT)
+            again = client.post(f"/conversations/{lees}/scripted/next").json()
+            pause.release.set()
+            late = original.result(WAIT).json()
+        # Both requests offer the same agreement under the same id: one offer per scripted exchange.
+        assert late["proposal"]["offer_id"] == again["proposal"]["offer_id"]
+        assert confirm(client, timeline, lees, late["proposal"]).json()["status"] == "accepted"
+        assert confirm(client, timeline, lees, again["proposal"]).status_code == 409
+        assert turns(client, timeline).count(LEES_MEAL) == 1
+
+
+def test_the_turn_refuses_a_second_offer_id_for_an_agreement_already_carried_out(tmp_path):
+    """Whatever ids were published, the Turn itself checks the scripted line is still unsettled."""
+    from consequence.offers import Offer
+
+    with make_client(tmp_path) as client:
+        timeline, lees = on_lees_call_before_the_meal(client)
+        step = client.post(f"/conversations/{lees}/scripted/next").json()
+        assert confirm(client, timeline, lees, step["proposal"]).json()["status"] == "accepted"
+        # A second id for the same exchange, as a racing publication might have made before the fix.
+        generation = len(client.get(f"/conversations/{lees}").json()["transcript"])
+        proposal = step["proposal"]
+        [stray] = client.app.state.offers.publish(
+            lees, timeline, [Offer(proposal["type"], proposal["params"], proposal["actor"])], generation
+        )
+        twice = confirm(client, timeline, lees, {**proposal, "offer_id": stray})
+        assert twice.status_code == 409 and "already been settled" in twice.json()["detail"], twice.text
+        assert turns(client, timeline).count(LEES_MEAL) == 1
+
+
+def test_two_overlapping_next_requests_never_skip_an_unsettled_agreement(tmp_path, monkeypatch):
+    """The reviewer's interleaving: one Next reads that nothing is pending and pauses; another plays the meal step; the
+    first must not then play the relocation over the unconfirmed meal."""
+    from consequence import api
+
+    with make_client(tmp_path) as client:
+        timeline, lees = on_lees_call_before_the_meal(client)
+        pause = Pause(api, "play_next", monkeypatch)
+        with ThreadPoolExecutor(1) as pool:
+            first = pool.submit(client.post, f"/conversations/{lees}/scripted/next")
+            assert pause.reached.wait(WAIT)
+            meal_step = client.post(f"/conversations/{lees}/scripted/next").json()
+            assert meal_step["proposal"]["type"] == LEES_MEAL
+            pause.release.set()
+            stale = first.result(WAIT)
+        assert (stale.status_code, stale.json()["code"]) == (409, "stale")
+        # The meal was not skipped: its card still confirms, and the relocation comes after it.
+        assert confirm(client, timeline, lees, meal_step["proposal"]).json()["status"] == "accepted"
+        relocation = client.post(f"/conversations/{lees}/scripted/next").json()
+        assert relocation["proposal"]["type"] == "relocate_guest"
+
+
+def test_a_stale_direct_commitment_leaves_the_card_the_call_still_offers(tmp_path):
+    """The reviewer's interleaving: a meal card is offered; the trainee commits aloud to it directly, but switches away
+    and back while the judge weighs it. The stale commitment is refused and the card still confirms."""
+    from test_implicit_commitments_api import verdict
+
+    provider = Judged(replies=[meal(), meal()], verdicts=[verdict("not_committed"), verdict("committed")])
+    with TestClient(create_app(tmp_path / "live.rl", provider=provider, speech=Speech())) as client:
+        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        lead = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
+        say = lambda text: client.post(f"/conversations/{lead}/say", json={"text": text, "commit": "implicit"})  # noqa: E731
+        offered = say("What would help?").json()
+        card = offered["proposal"]
+        assert (offered["commitment"]["verdict"], card["type"]) == ("not_committed", "compensate_guest")
+        technician = calls(client, timeline)["waiting"][0]["conversation_id"]
+        engine: Engine = client.app.state.engine
+
+        def away_and_back():
+            engine.answer_conversation(technician)
+            engine.resume_conversation(lead)
+
+        provider.during_judge = away_and_back
+        stale = say("A meal worth 200 for you, on us.")
+        assert stale.status_code == 409, stale.text
+        assert turns(client, timeline) == []
+
+        kept = confirm(client, timeline, lead, card)
+        assert (kept.status_code, kept.json()["status"]) == (200, "accepted"), kept.text
+
+
+def test_declining_a_ring_whose_reason_changed_before_the_queue_caught_up_does_not_ring_again(tmp_path, monkeypatch):
+    """The reviewer's interleaving: the Turn that starts check-in commits, the queue hasn't been reconciled yet, and the
+    trainee declines the housekeeper's handoff ring. Decline reconciles it first, so she doesn't ring again at once."""
+    with make_client(tmp_path) as client:
+        timeline, housekeeper = _shift_at_housekeeping(client)
+        engine: Engine = client.app.state.engine
+        real, skipped = engine._update_calls, []
+
+        def skip_once(timeline_id):
+            if not skipped:
+                skipped.append(timeline_id)
+                return
+            real(timeline_id)
+
+        monkeypatch.setattr(engine, "_update_calls", skip_once)
+        assert client.post(f"/timelines/{timeline}/actions", json=IDLE_ACTIONS[-1]).json()["status"] == "accepted"
+        assert "due in ten minutes" in client.get(f"/conversations/{housekeeper}").json()["opening_reason"]
+
+        declined = client.post(f"/conversations/{housekeeper}/decline")
+        assert declined.status_code == 200
+        assert "waiting at the desk" in declined.json()["opening_reason"]
+        body = calls(client, timeline)
+        assert all(c["uid"] != "staff-housekeeper" for c in body["waiting"])
+        assert body["current"] is None or body["current"]["character"] != "staff-housekeeper"

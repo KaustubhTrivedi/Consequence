@@ -68,6 +68,10 @@ class ConversationChanged(RuntimeError):
     """The Transcript changed after it was read, so an exchange built on the old one is refused."""
 
 
+class AgreementSettled(RuntimeError):
+    """The scripted agreement a confirmation names was settled already (carried out or refused): never twice."""
+
+
 class ConversationMismatch(ValueError):
     """An Action submitted through a Conversation it doesn't belong to: another Timeline's, or another Character's."""
 

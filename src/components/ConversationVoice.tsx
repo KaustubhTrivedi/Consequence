@@ -123,7 +123,15 @@ export function useConversationVoice(
 
 	async function enableMicrophone() {
 		const mic = capture.current;
-		if (!available || mic.setup || mic.mic) return;
+		// A closed call, or one being switched away from, never opens the microphone again.
+		if (
+			!available ||
+			!live ||
+			queue.isAway(conversationId) ||
+			mic.setup ||
+			mic.mic
+		)
+			return;
 		const setup = new AbortController();
 		mic.setup = setup;
 		setNote("");

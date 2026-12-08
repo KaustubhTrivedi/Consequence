@@ -59,3 +59,13 @@ export function queueCaption(
 	});
 	return `Kept waiting: ${parts.join(", ")}`;
 }
+
+/** Whether the queue was read at an earlier Turn than the graph shows: then it should be read again. */
+export function callsBehind(
+	callsTurn: number | undefined,
+	shownTurn: number | undefined,
+): boolean {
+	return (
+		callsTurn !== undefined && shownTurn !== undefined && callsTurn < shownTurn
+	);
+}

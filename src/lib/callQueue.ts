@@ -135,3 +135,21 @@ export function writeMuted(
 		// Storage blocked or full: the switch still works for this visit.
 	}
 }
+
+/** Something focus can move to. */
+export interface Focusable {
+	readonly isConnected: boolean;
+	focus(): void;
+}
+
+/**
+ * Move focus to the first target still on the page: after a failed switch, the indicator's own button, else a stable
+ * fallback (the play column) when the refresh removed the indicator (its last caller withdrew). Returns the target.
+ */
+export function focusFirstConnected(
+	...targets: (Focusable | null | undefined)[]
+): Focusable | null {
+	const target = targets.find((t) => t?.isConnected) ?? null;
+	target?.focus();
+	return target;
+}

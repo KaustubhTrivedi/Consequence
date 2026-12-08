@@ -236,7 +236,7 @@ def test_next_says_stale_when_another_line_got_in_first(tmp_path, monkeypatch):
     from consequence import api
     from consequence.engine import ConversationChanged
 
-    def raced(engine, conversation_id, track_agreement=False):
+    def raced(engine, conversation_id, track_agreement=False, snapshot=None):
         raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
 
     monkeypatch.setattr(api, "play_next", raced)

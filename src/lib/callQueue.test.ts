@@ -6,6 +6,7 @@ import { CallPing, type PingContext } from "./callPing.ts";
 import {
 	arrivalAnnouncement,
 	CallArrivals,
+	focusFirstConnected,
 	MUTE_KEY,
 	queueEntries,
 	queueSummary,
@@ -237,4 +238,18 @@ test("a context the browser suspended after unlocking resumes on the next gestur
 	assert.equal(ping.unlocked, true);
 	assert.equal(ping.play(), true);
 	assert.equal(started.length, 4);
+});
+
+test("after a failed switch focus returns to the indicator, or to the play column once the indicator is gone", () => {
+	const focused: string[] = [];
+	const target = (name: string, isConnected: boolean) => ({
+		isConnected,
+		focus: () => focused.push(name),
+	});
+	focusFirstConnected(target("indicator", true), target("play column", true));
+	// The last caller withdrew (the switch got a 409): the refresh removed the indicator.
+	focusFirstConnected(target("indicator", false), target("play column", true));
+	focusFirstConnected(null, target("play column", true));
+	assert.deepEqual(focused, ["indicator", "play column", "play column"]);
+	assert.equal(focusFirstConnected(target("gone", false), undefined), null);
 });

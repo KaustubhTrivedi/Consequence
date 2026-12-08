@@ -48,6 +48,7 @@ from consequence import wording
 from consequence.graph_store import Transaction
 from consequence.history import read_history
 from consequence.results import (
+    AgreementSettled,
     Calls,
     CharacterAvailability,
     CharacterRef,
@@ -407,9 +408,13 @@ def _require_going(tx: Transaction, call: ConversationView) -> None:
 def decline(tx: Transaction, scenario: Scenario, conversation_id: str) -> ConversationView:
     """The Participant refuses a ringing call. It stays in the graph as a declined call.
 
-    Raises TimelineEnded if its Timeline has ended.
+    Raises TimelineEnded if its Timeline has ended. As for answering, the call's trigger is asked again first, in this
+    same write: a key or reason its trigger took on since it rang is spent by this call (so declining it doesn't ring
+    the Character again at once with it), and a caller whose reason has passed is withdrawn rather than declined.
     """
     ringing = _require_ringing(tx, conversation_id)
+    if ringing.opened_by == SCENARIO and not _reconcile(tx, scenario, ringing):
+        return read(tx, conversation_id)
     _close(
         tx, scenario, ringing,
         {"status": "closed", "outcome": "declined", "close_reason": DECLINED, "closed_after_turn": _now(tx, ringing)},
@@ -600,6 +605,18 @@ def settle_offer(
     tx.execute(
         "MATCH (c:Conversation {id: $c}) SET c.transcript_json = $j", {"c": conversation_id, "j": json.dumps(stored)}
     )
+
+
+def require_unsettled(tx: Transaction, conversation_id: str, agreed_at: int | None) -> None:
+    """Inside a confirmed card's Turn: refuse (AgreementSettled) if the scripted line that offered the agreement was
+    settled already, carried out or refused. Whatever offer ids were published for it, a scripted agreement is
+    redeemed at most once. A line that isn't a scripted offering line (a live reply, a read-back) is not checked."""
+    if agreed_at is None or agreed_at < 1:
+        return
+    [row] = tx.execute("MATCH (c:Conversation {id: $c}) RETURN c.transcript_json AS j", {"c": conversation_id})
+    stored = json.loads(row["j"])
+    if len(stored) >= agreed_at and stored[agreed_at - 1].get("agreement") in ("agreed", "not_agreed"):
+        raise AgreementSettled(f"the agreement offered in conversation {conversation_id} has already been settled")
 
 
 def exchanges(conversation: ConversationView) -> int:
@@ -854,8 +871,18 @@ def _view(row: dict[str, Any], upto: int | None = None) -> ConversationView:
         recap=recap,
         after_turn=opened,
         transcript=[_line(x, upto is None or stamp(x.get("agreement_after_turn")) <= upto) for x in lines],
-        activation=(props.get("activation") or 1) if outcome == "answered" else 0,
+        activation=_activation(props, outcome, upto),
     )
+
+
+def _activation(props: dict[str, Any], outcome: str | None, upto: int | None) -> int:
+    """How many times the call had been picked up, as of `upto`: answered once, then each resume by then."""
+    if outcome != "answered":
+        return 0
+    if upto is None:
+        return props.get("activation") or 1
+    switches = json.loads(props.get("switches_json") or "[]")
+    return 1 + sum(1 for s in switches if s["status"] == "open" and s["after_turn"] <= upto)
 
 
 def _retriggers(props: dict[str, Any], upto: int | None) -> list[dict[str, Any]]:

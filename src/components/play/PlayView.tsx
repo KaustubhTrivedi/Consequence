@@ -336,6 +336,7 @@ function TimelinePlay({
 			</div>
 			<CallAnnouncer text={alerts.announcement} />
 			<CallQueueIndicator
+				focusFallback={playColumn}
 				{...queueProps}
 				rings={alerts.rings}
 				muted={alerts.muted}

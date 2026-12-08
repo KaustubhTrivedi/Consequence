@@ -30,6 +30,7 @@ import {
 	scriptedStop,
 	submitAction,
 } from "#/lib/api";
+import { scriptFinished, takesInput, unsettledAgreement } from "./callProgress";
 
 function errorText(error: unknown): string {
 	if (error instanceof ApiError && error.detail) return error.detail;
@@ -213,11 +214,8 @@ function CallCard({
 	// Being switched away from: as good as closed for input until the switch settles (the card then leaves for the
 	// queue, or stays if the switch failed).
 	const leaving = leavingId === conversation.id;
-	const voice = useConversationVoice(
-		conversation.id,
-		!closed && !leaving,
-		replyQueue,
-	);
+	const input = takesInput({ closed, leaving });
+	const voice = useConversationVoice(conversation.id, input, replyQueue);
 	const queryClient = useQueryClient();
 	const section = useRef<HTMLElement>(null);
 
@@ -360,7 +358,14 @@ function CallCard({
 			if (kind) await onChanged();
 		},
 	});
-	const scriptDone = remaining === 0 || stopped?.kind === "exhausted";
+	// Finished only once nothing is left to play and the last agreement is settled: a failed confirmation of the
+	// last step keeps Next available to settle it.
+	const scriptDone = scriptFinished({
+		remaining,
+		stopped: stopped?.kind ?? null,
+		transcript: conversation.transcript,
+		character: conversation.character,
+	});
 
 	const hangUp = useMutation({
 		mutationFn: () => closeConversation(conversation.id),
@@ -391,7 +396,7 @@ function CallCard({
 
 	const send = (input: string) => {
 		const line = input.trim();
-		if (!line || say.isPending || hangUp.isPending || closed) return;
+		if (!line || say.isPending || hangUp.isPending || !input) return;
 		voice.cancelRecording();
 		say.mutate(line);
 	};
@@ -412,10 +417,10 @@ function CallCard({
 		redial.isPending;
 	// A scripted agreement offered but never carried out (the call went on hold before it was confirmed): Next
 	// offers it again before the script goes on.
-	const lastLine = conversation.transcript.at(-1);
-	const unsettled =
-		lastLine?.speaker === conversation.character &&
-		lastLine.agreement === "offered";
+	const unsettled = unsettledAgreement(
+		conversation.transcript,
+		conversation.character,
+	);
 
 	return (
 		<section
@@ -629,38 +634,44 @@ function CallCard({
 							Couldn't hang up: {errorText(hangUp.error)}
 						</p>
 					)}
-					<ConversationVoiceControls
-						voice={voice}
-						busy={say.isPending || hangUp.isPending}
-						onTranscript={send}
-					/>
-					<div className="flex flex-col gap-2">
-						<label htmlFor={`say-${conversation.id}`} className="text-gray-600">
-							Or type
-						</label>
-						<textarea
-							id={`say-${conversation.id}`}
-							value={text}
-							onChange={(e) => setText(e.target.value)}
-							onKeyDown={(e) => {
-								if (e.key === "Enter" && !e.shiftKey) {
-									e.preventDefault();
-									send(text);
-								}
-							}}
-							rows={2}
-							maxLength={MAX_LINE_CHARS}
-							placeholder={`Say something to ${name}`}
-							className="rounded border px-2 py-1"
+					{/* During a switch away the outgoing card takes nothing: no microphone, no typing, no sending. */}
+					<fieldset disabled={!input} className="contents">
+						<ConversationVoiceControls
+							voice={voice}
+							busy={say.isPending || hangUp.isPending || !input}
+							onTranscript={send}
 						/>
-						<button
-							type="submit"
-							disabled={say.isPending || !text.trim()}
-							className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
-						>
-							{say.isPending ? "Sending…" : "Send"}
-						</button>
-					</div>
+						<div className="flex flex-col gap-2">
+							<label
+								htmlFor={`say-${conversation.id}`}
+								className="text-gray-600"
+							>
+								Or type
+							</label>
+							<textarea
+								id={`say-${conversation.id}`}
+								value={text}
+								onChange={(e) => setText(e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key === "Enter" && !e.shiftKey) {
+										e.preventDefault();
+										send(text);
+									}
+								}}
+								rows={2}
+								maxLength={MAX_LINE_CHARS}
+								placeholder={`Say something to ${name}`}
+								className="rounded border px-2 py-1"
+							/>
+							<button
+								type="submit"
+								disabled={say.isPending || !text.trim()}
+								className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
+							>
+								{say.isPending ? "Sending…" : "Send"}
+							</button>
+						</div>
+					</fieldset>
 				</form>
 			)}
 		</section>

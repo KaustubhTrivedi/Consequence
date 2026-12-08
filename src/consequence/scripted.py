@@ -9,7 +9,14 @@ confirming it submits an ordinary Action that is fully validated.
 from dataclasses import dataclass
 
 from consequence import conversations
-from consequence.engine import ConversationClosed, ConversationView, Engine, ExchangeRefused, TranscriptLine
+from consequence.engine import (
+    ConversationChanged,
+    ConversationClosed,
+    ConversationView,
+    Engine,
+    ExchangeRefused,
+    TranscriptLine,
+)
 from consequence.conversations import SYSTEM
 from consequence.scenario import PARTICIPANT, Scenario, ScriptedExchange, ScriptedProposal, WorldReader
 
@@ -48,7 +55,9 @@ class ScriptedStep:
     generation: int
 
 
-def play_next(engine: Engine, conversation_id: str, track_agreement: bool = False) -> ScriptedStep:
+def play_next(
+    engine: Engine, conversation_id: str, track_agreement: bool = False, snapshot: ConversationView | None = None,
+) -> ScriptedStep:
     """Play the Conversation's next scripted exchange into its Transcript.
 
     With `track_agreement`, a reply that reaches an agreement is saved as "offered", and the engine saves on it
@@ -56,16 +65,22 @@ def play_next(engine: Engine, conversation_id: str, track_agreement: bool = Fals
     accepted when it wasn't. The demo store's build plays without it and submits directly.
 
     Once a call starts its script, an outdated exchange stops playback. A fresh call may skip marked exchanges.
+    `snapshot` is the call as the caller already read it, to decide from: the exchange is saved only if the Transcript
+    is still exactly that long. With `track_agreement`, it refuses (ConversationChanged) while the snapshot's last
+    agreement is unsettled (`pending_offer`): that agreement is offered again, never skipped.
+
     Raises UnknownConversation, ConversationClosed, NoScript, ScriptExhausted, ScriptDiverged, ScriptOutdated, or
     ConversationChanged if another line got in first.
     """
-    conversation = engine.conversation(conversation_id)
+    conversation = snapshot if snapshot is not None else engine.conversation(conversation_id)
     if conversation.status != "open":
         raise ConversationClosed(f"conversation {conversation_id} is {conversation.status}")
     spec = conversations.character(engine.scenario, conversation.character)
     script = spec.script
     if not script:
         raise NoScript(f"{conversation.character} has no scripted call")
+    if track_agreement and pending_offer(engine.scenario, conversation) is not None:
+        raise ConversationChanged(f"an agreement offered in conversation {conversation_id} is still unsettled")
     spoken = [line for line in conversation.transcript if line.speaker != SYSTEM]
     next_index = _position(conversation, script)
     if next_index >= len(script):

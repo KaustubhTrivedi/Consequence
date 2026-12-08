@@ -3,12 +3,13 @@
 // announced once, politely, and pinged once audio is unlocked, unless the ping is muted.
 
 import { PhoneIncoming, Volume2, VolumeX } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { type RefObject, useEffect, useId, useRef, useState } from "react";
 import type { Conversation } from "#/lib/api";
 import { CallPing } from "#/lib/callPing";
 import {
 	arrivalAnnouncement,
 	CallArrivals,
+	focusFirstConnected,
 	type QueueEntry,
 	queueSummary,
 	readMuted,
@@ -104,6 +105,7 @@ export function CallAnnouncer({ text }: { text: string }) {
 }
 
 export function CallQueueIndicator({
+	focusFallback,
 	entries,
 	minutesPerTurn,
 	onLine,
@@ -117,6 +119,8 @@ export function CallQueueIndicator({
 	busyId,
 	error,
 }: {
+	/** Where focus goes after a failed switch if the indicator has gone (its last caller withdrew). */
+	focusFallback?: RefObject<HTMLElement | null>;
 	entries: QueueEntry[];
 	minutesPerTurn: number;
 	/** Whether the trainee is on a call, and with whom: switching puts that call on hold. */
@@ -218,7 +222,8 @@ export function CallQueueIndicator({
 						onSwitch={async (entry) => {
 							// The list stays open until the switch lands: on failure focus returns to the indicator,
 							// and the error shows in the list.
-							if ((await onSwitch(entry)) === false) toggle.current?.focus();
+							if ((await onSwitch(entry)) === false)
+								focusFirstConnected(toggle.current, focusFallback?.current);
 							else setOpen(false);
 						}}
 						onDecline={onDecline}

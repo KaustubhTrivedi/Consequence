@@ -397,3 +397,23 @@ def test_an_exchange_begun_before_a_hold_is_not_saved_after_the_call_is_picked_u
     now = engine.conversation(keeper.id)
     assert now.activation == began.activation + 1
     engine.append_exchange(keeper.id, [TranscriptLine("participant", "Back now.")], after=0, activation=now.activation)
+
+
+def test_a_branchs_inherited_call_keeps_its_activation_as_of_the_fork(store):
+    engine = Engine(store, replace(BELLS, turn_cap=12))
+    timeline = engine.start_run(seed=1).timeline_id
+    keeper, _ = both_ring(engine, timeline)
+    engine.answer_conversation(keeper.id)
+    engine.hold_conversation(keeper.id)
+    engine.submit(timeline, "bump", {"counter": "a"})  # Turn 3
+    branch = engine.fork(timeline, 3).timeline_id
+
+    def inherited():
+        return next(c for c in engine.conversations(branch) if c.id == keeper.id)
+
+    before = inherited()
+    engine.resume_conversation(keeper.id)  # the parent picks it up again later
+    after = inherited()
+    assert (before.status, before.activation) == ("held", 1)
+    assert (after.status, after.activation) == ("held", 1)
+    assert engine.conversation(keeper.id).activation == 2

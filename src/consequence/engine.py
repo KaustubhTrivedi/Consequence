@@ -28,6 +28,7 @@ from consequence.conversations import CHARACTER_ENDED, DECLINED, EXCHANGE_CAP, H
 from consequence.graph_store import GraphStore, Transaction
 from consequence.history import explain_event, read_history
 from consequence.results import (
+    AgreementSettled,
     Calls,
     Accepted,
     ActionRecord,
@@ -88,6 +89,7 @@ class ExchangeRefused(Exception):
 
 
 __all__ = [
+    "AgreementSettled",
     "Calls",
     "CharacterAvailability",
     "CHARACTER_ENDED",

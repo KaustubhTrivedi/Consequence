@@ -67,6 +67,9 @@ def run_turn(
     call = conversations.check_provenance(
         tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at, activation
     )
+    if conversation_id is not None and spoken is None:
+        # A confirmed card: the scripted line that offered it must still be unsettled, in this Turn's transaction.
+        conversations.require_unsettled(tx, conversation_id, agreed_at)
     if spoken is not None:
         if call is None:
             raise ValueError("an exchange is saved with a Turn only in the call it was agreed in")

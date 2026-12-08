@@ -27,7 +27,13 @@ import {
 	MINUTES_PER_TURN,
 	toGraph,
 } from "#/showcase/hotel";
-import { callsAtTurn, litWithQueue, queueCaption, queueIds } from "./callQueue";
+import {
+	callsAtTurn,
+	callsBehind,
+	litWithQueue,
+	queueCaption,
+	queueIds,
+} from "./callQueue";
 import { matchJudgeSnapshot, snapshotRetryTarget } from "./judgeSnapshot";
 import { useCascadePlayback } from "./useCascadePlayback";
 
@@ -167,6 +173,14 @@ export function JudgeGraph({
 	// An ended shift's queue is empty on the server.
 	// Paired with the snapshot on screen, so the caption and lit callers never get ahead of the ripple.
 	const shownTurn = shown?.world.turn;
+	// A queue read before the Turn on screen is read again, so it doesn't stay hidden until the next refresh.
+	const { refetch: refetchCalls } = calls;
+	const callsTurn = calls.data?.turn;
+	const callsFetching = calls.fetchStatus !== "idle";
+	useEffect(() => {
+		if (!callsFetching && callsBehind(callsTurn, shownTurn))
+			void refetchCalls({ cancelRefetch: false });
+	}, [callsFetching, callsTurn, shownTurn, refetchCalls]);
 	const waiting = useMemo(
 		() => queueEntries(callsAtTurn(calls.data, shownTurn) ?? undefined),
 		[calls.data, shownTurn],

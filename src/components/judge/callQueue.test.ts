@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { QueueEntry } from "#/lib/callQueue";
 import {
 	callsAtTurn,
+	callsBehind,
 	litWithQueue,
 	queueCaption,
 	queueIds,
@@ -94,4 +95,12 @@ test("the queue shows only when it was read at the Turn the graph shows", () => 
 	// An older server sends no Turn: taken as it is.
 	const old: { turn?: number; waiting: QueueEntry[] } = { waiting: [LEES] };
 	assert.equal(callsAtTurn(old, 4), old);
+});
+
+test("a queue read before the Turn the graph shows is read again; one ahead waits for the graph", () => {
+	assert.equal(callsBehind(3, 4), true);
+	assert.equal(callsBehind(4, 4), false);
+	assert.equal(callsBehind(5, 4), false);
+	assert.equal(callsBehind(undefined, 4), false);
+	assert.equal(callsBehind(3, undefined), false);
 });
