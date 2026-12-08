@@ -11,6 +11,7 @@ import {
 	useConversationVoice,
 	useReplyQueue,
 } from "#/components/ConversationVoice";
+import { type PendingOffer, pendingOffer } from "#/components/judge/position";
 import {
 	ApiError,
 	answerConversation,
@@ -48,6 +49,8 @@ export interface StageProps {
 	onChanged: () => Promise<unknown>;
 	/** A Turn was committed: `sentence` is its line for the decisions list. */
 	onDecision: (actionId: string, sentence: string) => void;
+	/** The Proposal the last exchange left open in a call, or null (judge mode lights it on the graph). */
+	onOffer?: (offer: PendingOffer | null) => void;
 	/** This call is over (hung up, or the response said it ended): show it closed, whatever a refresh says. */
 	onClosed: (closed: Conversation) => void;
 	onDismiss: (id: string) => void;
@@ -191,6 +194,7 @@ function CallCard({
 	focusId,
 	onChanged,
 	onDecision,
+	onOffer,
 	onClosed,
 	onDismiss,
 	onFocusCall,
@@ -255,6 +259,7 @@ function CallCard({
 			const commitment = result.commitment;
 			if (commitment?.result?.status === "accepted" && commitment.sentence)
 				onDecision(commitment.result.action_id, commitment.sentence);
+			onOffer?.(pendingOffer(conversation.id, result));
 			await onChanged();
 		},
 		onError: async (error, line) => {
@@ -320,6 +325,8 @@ function CallCard({
 		},
 		onSuccess: async ({ step, before, result, failure }, _variables, turn) => {
 			setRemaining(step.remaining);
+			// A scripted agreement is confirmed at once, so nothing stays open.
+			onOffer?.(null);
 			const accepted = result?.status === "accepted";
 			if (accepted && step.proposal)
 				onDecision(result.action_id, `Agreed: ${step.proposal.paraphrase}`);
@@ -357,6 +364,7 @@ function CallCard({
 		mutationFn: () => closeConversation(conversation.id),
 		onSuccess: async (call) => {
 			onClosed(call);
+			onOffer?.(null);
 			await onChanged();
 		},
 		onError: () => onChanged(),

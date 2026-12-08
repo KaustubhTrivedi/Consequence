@@ -1,17 +1,26 @@
 // The right half of judge mode: the live world graph of one Timeline, with the selected decision shown as
 // a causal path (the Action, the Events it caused, the entities they changed) and a caption that ties it to
-// what happened on the left.
+// what happened on the left. A header says which Scenario and step the shift is on, and the current call
+// (who is on the line, what they're linked to, any open Proposal) stays lit while the rest dims.
 
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
-import { fetchConversation, fetchHistory, fetchWorld } from "#/lib/api";
+import {
+	fetchCalls,
+	fetchConversation,
+	fetchHistory,
+	fetchTimeline,
+	fetchWorld,
+} from "#/lib/api";
 import {
 	actorName,
 	causalDepth,
 	causalOverlay,
 	describeAction,
 	describeChange,
+	exchangeFocus,
+	exchangeLine,
 	firstMaterialEffect,
 	goneLinks,
 	JUDGE_BANDS,
@@ -21,6 +30,7 @@ import {
 	toGraph,
 } from "#/showcase/hotel";
 import { matchJudgeSnapshot, snapshotRetryTarget } from "./judgeSnapshot";
+import { mergeGraphs, type PendingOffer, positionHeader } from "./position";
 import { useCascadePlayback } from "./useCascadePlayback";
 
 // These share the play screen's query keys, so the play view's own refresh after each Turn re-reads them too.
@@ -31,11 +41,23 @@ const controlClass =
 export function JudgeGraph({
 	timelineId,
 	sentences,
+	offer,
 }: {
 	timelineId: string;
 	/** The decisions' own sentences by Action id, as the trainee heard them. */
 	sentences: Record<string, string>;
+	/** The Proposal the current call has open, as the play view last reported it. */
+	offer: PendingOffer | null;
 }) {
+	const status = useQuery({
+		queryKey: [...playKey(timelineId), "status"],
+		queryFn: () => fetchTimeline(timelineId),
+	});
+	const calls = useQuery({
+		queryKey: [...playKey(timelineId), "calls"],
+		queryFn: () => fetchCalls(timelineId),
+	});
+	const currentCall = calls.data?.current;
 	const world = useQuery({
 		queryKey: [...playKey(timelineId), "world"],
 		queryFn: () => fetchWorld(timelineId),
@@ -141,28 +163,43 @@ export function JudgeGraph({
 			shown && turn && overlay ? judgeStages(turn, overlay, shown.world) : [],
 		[shown, turn, overlay],
 	);
+	// The current exchange stays lit under the ripple, and moves with each new call and offer.
+	const position = useMemo(
+		() => (shown ? exchangeFocus(currentCall, offer, shown.world) : null),
+		[shown, currentCall, offer],
+	);
 	const playback = useCascadePlayback(turn?.action.id ?? null, stages.length);
 	const stage = stages[playback.active];
 	const highlighted = useMemo(
 		() => [
-			...new Set(
-				stages.slice(0, playback.active + 1).flatMap((step) => step.highlight),
-			),
+			...new Set([
+				...(position?.highlight ?? []),
+				...stages
+					.slice(0, playback.active + 1)
+					.flatMap((step) => step.highlight),
+			]),
 		],
-		[stages, playback.active],
+		[position, stages, playback.active],
 	);
 	const graph = useMemo(() => {
 		if (!shown) return null;
-		const base = toGraph(shown.world, { byKind: true });
-		const path = new Set(stages.flatMap((step) => step.highlight));
+		const merged = mergeGraphs(
+			toGraph(shown.world, { byKind: true }),
+			overlay ?? { nodes: [], edges: [] },
+			position ?? { nodes: [], edges: [] },
+		);
+		const path = new Set([
+			...stages.flatMap((step) => step.highlight),
+			...(position?.highlight ?? []),
+		]);
 		// Nodes on the path also name their kind, so colour is never the only cue.
-		const nodes = [...base.nodes, ...(overlay?.nodes ?? [])].map((n) =>
+		const nodes = merged.nodes.map((n) =>
 			path.has(n.id) && n.kind && !n.label.startsWith(n.kind)
 				? { ...n, label: `${n.kind} · ${n.label}` }
 				: n,
 		);
-		return { nodes, edges: [...base.edges, ...(overlay?.edges ?? [])] };
-	}, [shown, overlay, stages]);
+		return { nodes, edges: merged.edges };
+	}, [shown, overlay, position, stages]);
 	const focusIds = useMemo(() => {
 		const nodes = new Set(graph?.nodes.map((n) => n.id));
 		return highlighted.filter((id) => nodes.has(id));
@@ -191,8 +228,17 @@ export function JudgeGraph({
 	const gone =
 		turn && shown && playback.atEnd ? goneLinks(turn, shown.world) : [];
 
+	const header = positionHeader(status.data);
 	return (
 		<div className="flex h-full min-h-0 flex-col">
+			<header className="border-b bg-gray-50 px-4 py-2">
+				<h2 className="font-semibold">{header ?? JUDGE_COPY.loadingWorld}</h2>
+				{shown && (
+					<p className="text-sm text-gray-700">
+						{exchangeLine(currentCall, offer, shown.world)}
+					</p>
+				)}
+			</header>
 			<section
 				aria-label="Selected decision"
 				className="flex flex-col gap-2 border-b bg-white px-4 py-3"

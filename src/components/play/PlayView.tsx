@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { PendingOffer } from "#/components/judge/position";
 import {
 	fetchCalls,
 	fetchHistory,
@@ -45,6 +46,8 @@ interface PlayViewProps {
 	playingAgain?: boolean;
 	/** Told of each decision's own sentence as it commits (judge mode captions the graph with it). */
 	onDecision?: (actionId: string, sentence: string) => void;
+	/** Told of the Proposal each exchange leaves open in a call, or null (judge mode lights it on the graph). */
+	onOffer?: (offer: PendingOffer | null) => void;
 }
 
 function TimelinePlay({
@@ -52,6 +55,7 @@ function TimelinePlay({
 	onPlayAgain,
 	playingAgain,
 	onDecision,
+	onOffer,
 }: PlayViewProps) {
 	const queryClient = useQueryClient();
 	const status = useQuery({
@@ -187,6 +191,7 @@ function TimelinePlay({
 							setLastDecision(actionId);
 							onDecision?.(actionId, sentence);
 						}}
+						onOffer={onOffer}
 						onClosed={close}
 						onDismiss={dismiss}
 						onFocusCall={setFocusId}

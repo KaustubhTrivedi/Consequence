@@ -10,6 +10,7 @@ import { Preflight } from "#/components/play/Preflight";
 import { startRun } from "#/lib/api";
 import { JUDGE_COPY } from "#/showcase/hotel";
 import { JudgeGraph } from "./JudgeGraph";
+import type { PendingOffer } from "./position";
 
 export function JudgeScreen({ timeline }: { timeline?: string }) {
 	const navigate = useNavigate({ from: "/judge" });
@@ -67,6 +68,8 @@ function Split({
 	const [sentences, setSentences] = useState<Record<string, string>>(() =>
 		readSavedSentences(timeline),
 	);
+	// The Proposal the current call has open, lit on the graph with the call until it's agreed or dropped.
+	const [offer, setOffer] = useState<PendingOffer | null>(null);
 	return (
 		<div className="flex flex-col lg:h-screen">
 			<header className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b bg-gray-900 px-4 py-2 text-sm text-white">
@@ -101,6 +104,7 @@ function Split({
 						onDecision={(id, sentence) =>
 							setSentences((prev) => ({ ...prev, [id]: sentence }))
 						}
+						onOffer={setOffer}
 					/>
 					{error && (
 						<p className="px-6 pb-6 text-red-700">
@@ -113,6 +117,7 @@ function Split({
 						key={timeline}
 						timelineId={timeline}
 						sentences={sentences}
+						offer={offer}
 					/>
 				</section>
 			</div>

@@ -34,6 +34,8 @@ export interface TimelineStatus {
 	turns_remaining: number;
 	end_reason: string | null;
 	run_id: string;
+	/** The Scenario this Timeline plays, by its title. */
+	scenario: string;
 }
 
 /** The actor of every Action the Participant performs. A Character acts under its entity uid. */
