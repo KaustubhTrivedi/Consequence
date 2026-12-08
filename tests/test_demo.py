@@ -103,6 +103,12 @@ def test_the_demo_tells_a_comparable_story_with_a_rejection_and_a_chance_outcome
     ]
     assert main_history.turns[0].action.params == {"urgency": "standard"}
     assert branch_history.turns[0].action.params == {"urgency": "emergency"}
+    assert branch_history.turns[-1].action.params == {
+        "staff": HOUSEKEEPER, "task": "prepare_room", "target": "room-501",
+    }
+    assert any("Reservation 203 upgraded" in event.summary for event in branch_history.turns[-1].cascade)
+    assert any("Reservation 204 bumped" in event.summary for event in branch_history.turns[-1].cascade)
+    assert not any(event.type == "vip_checkin_waiting" for event in branch_history.turns[-1].cascade)
     assert [r.reasons for t in main_history.turns for r in t.rejected_before] == [
         ["a discount is a refund and the No refunds policy is active"],
     ]

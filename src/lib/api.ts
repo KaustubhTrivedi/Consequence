@@ -231,6 +231,7 @@ export interface CascadeEvent {
 	type: string;
 	summary: string;
 	cause: string;
+	origin?: { id: string; summary: string };
 	changes: AppliedChange[];
 	/** Empty for a deterministic Event. */
 	chance: ChanceOutcome[];

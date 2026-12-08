@@ -16,7 +16,7 @@ The demo store holds one finished Run with two Timelines, each played through vo
 |---|---|---|
 | The technician's call (Turn 0) | Standard contractor (500, 120 min) with the technician assisting | Emergency contractor (1500, 20 min) with the technician assisting |
 | Flood repaired before the party? | no | yes, in Turn 2 |
-| Then | The Lees move to Room 303, the lead accepts Suite 501, and the housekeeper spends her last regular hours helping the Lees | The trainee refunds part of the Lees’ room charge, offers the wedding party dinner and has Room 202 prepared |
+| Then | The Lees move to Room 303, the lead accepts Suite 501, and the housekeeper spends her last regular hours helping the Lees | The trainee refunds part of the Lees’ room charge, offers the wedding party dinner and has Suite 501 prepared for overflow |
 | Wedding party reservations | 203 and 204 bumped at arrival. Reservation 202 waits for Suite 501, then checks in after the housekeeper works overtime | 202 honoured, 203 upgraded to Suite 501, 204 bumped |
 | VIP guests' satisfaction | 20, 20, 75 | 100, 20, 100 |
 | Budget left | 4200 | 3250 |
@@ -169,7 +169,8 @@ Everything lives in one Relate store (see [ADR-0001](docs/adr/0001-causality-liv
 (Turn)-[:IN_TIMELINE]->(Timeline)    (Turn)-[:NEXT]->(Turn)    (Turn)-[:STARTED_BY]->(Action)
 (Action)-[:ATTEMPTED_IN {after_turn}]->(Timeline)     Rejected Actions only
 (Event)-[:IN_TURN]->(Turn)
-(Event)-[:CAUSED_BY]->(Action | Event)                the causal link
+(Event)-[:CAUSED_BY]->(Action | Event)                the immediate cause
+(Event)-[:ORIGINATED_IN]->(Event)                     a causal link to a prior Turn
 (Event)-[:AFFECTED {property, before, after, kind, n}]->(Entity)
 (Timeline)-[:SCORED]->(ScoreLine)-[:EVIDENCED_BY {n}]->(Event)
 (Action)-[:PERFORMED_BY]->(Entity)                    Character Actions only (the Participant has no node)
@@ -322,7 +323,7 @@ guest=guest-vip-lead | timeline=run-1-t2 | satisfaction=100
 
 ### 6. Why did reputation drop?
 
-Follow the reputation loss from the wedding lead’s wait back to the Turn 7 clock tick and the manager’s decision to lift the overtime cap.
+The lead loses satisfaction because the suite promised on Turn 5 is unprepared. Housekeeping spent its last regular hours helping the Lees on Turn 6, so the party was still at the desk when time advanced on Turn 7. The chain below shows when the loss came due. Query 15 follows the delay back to the promise.
 
 ```cypher
 MATCH (e:Event {type: 'reputation_changed'})-[:IN_TURN]->(:Turn {id: 'run-1-t1-turn-7'})
@@ -504,11 +505,11 @@ agreed=relocate_guest | hops=2 | event=repair_progressed | summary=The repair ha
 
 ### 15. Follow the promised suite across Turns
 
-Both Events affect Reservation 202. The first records the room promise and the second records how long it kept the wedding lead waiting.
+The delay points to the promise through `ORIGINATED_IN`. Both Events affect Reservation 202.
 
 ```cypher
-MATCH (promise:Event {type: 'room_change_accepted'})-[:AFFECTED]->(res:Reservation)
-MATCH (delay:Event {type: 'vip_checkin_delayed'})-[:AFFECTED]->(res)
+MATCH (delay:Event {type: 'vip_checkin_delayed'})-[:ORIGINATED_IN]->(promise:Event {type: 'room_change_accepted'})
+MATCH (promise)-[:AFFECTED]->(res:Reservation)<-[:AFFECTED]-(delay)
 RETURN DISTINCT res.name AS reservation, promise.summary AS promise, delay.summary AS delay
 ```
 

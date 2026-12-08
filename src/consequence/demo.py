@@ -53,8 +53,13 @@ BRANCH_LEAD_SCRIPT = (
         "That's a relief. We were worried we'd be sent elsewhere.",
     ),
     ScriptedExchange(
-        "Dinner for your party tonight is on the house, worth 100.",
-        "That's generous. We'll be there.",
+        "Two of your rooms are still occupied by guests who were caught in the flood. I have one suite free.",
+        "Then one of us still has nowhere to sleep. The photographer is meeting us here. If we have to split up, "
+        "I need somewhere everyone can come back to.",
+    ),
+    ScriptedExchange(
+        "Keep your dinner booking here. I'll put 100 toward dinner for the whole party.",
+        "Please keep the table for all three of us, wherever we end up tonight.",
         ScriptedProposal(
             "compensate_guest",
             {"guest": "guest-vip-lead", "kind": "meal", "amount": 100},
@@ -65,12 +70,16 @@ BRANCH_LEAD_SCRIPT = (
 
 BRANCH_HOUSEKEEPER_SCRIPT = (
     ScriptedExchange(
-        "Can you prepare Room 202 for the wedding party?",
-        "Yes. That uses my last four regular hours. I'll get it ready for check-in.",
+        "Are Rooms 203 and 204 free now that the pipe is fixed?",
+        "The rooms are dry, but the guests are still in them. I can make up Suite 501 without moving anyone.",
+    ),
+    ScriptedExchange(
+        "Please prepare Suite 501 for check-in.",
+        "I'll put my last regular hours into the suite. Let the desk know there's only one spare room.",
         ScriptedProposal(
             "assign_staff",
-            {"staff": HOUSEKEEPER, "task": "prepare_room", "target": "room-202"},
-            "The housekeeper prepares Room 202.",
+            {"staff": HOUSEKEEPER, "task": "prepare_room", "target": "room-501"},
+            "The housekeeper prepares Suite 501.",
         ),
     ),
 )

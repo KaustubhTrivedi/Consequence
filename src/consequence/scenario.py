@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
-    from consequence.results import History
+    from consequence.results import EventReference, History
 
 
 @dataclass(frozen=True)
@@ -74,6 +74,8 @@ class EventSpec:
     summary: str
     changes: list[Change] = field(default_factory=list)
     data: dict[str, Any] = field(default_factory=dict)
+    # An earlier Event the current Cascade depends on, alongside its immediate cause.
+    origin: "EventReference | None" = None
 
 
 # The Event the engine emits at the end of every accepted Turn's Cascade. Rules react to it
@@ -103,6 +105,10 @@ class WorldReader(Protocol):
 
     def related(self, uid: str, rel_type: str, *, incoming: bool = False) -> list[str]:
         """Uids at the other end of `rel_type` relationships, in uid order."""
+        ...
+
+    def latest_event(self, event_type: str, affected: str) -> "EventReference | None":
+        """Find the latest matching Event in this Timeline's history, including inherited Turns."""
         ...
 
     def chance(self, probability: float, label: str) -> bool:
@@ -218,6 +224,16 @@ class ScriptedExchange:
     # Why the exchange's lines no longer fit the world as it stands (they state facts that have changed), or None
     # when they still do. Scripted mode won't play an outdated exchange. None: the lines always fit.
     outdated: Callable[[WorldReader], str | None] | None = None
+    # A fresh call may skip this exchange when its guard fails.
+    skip_if_outdated_at_start: bool = False
+
+
+@dataclass(frozen=True)
+class CallTrigger:
+    """A reason for a Character to ring, with a key that can be used once per Timeline."""
+
+    key: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -236,8 +252,8 @@ class Character:
     # What the Character knows, written by the Scenario from the world as it stands and the Timeline's history
     # (inherited Turns included). None: it knows nothing beyond its persona.
     briefing: Callable[[WorldReader, "History"], str] | None = None
-    # Why the Character rings the Participant now, or None. None: it never rings first.
-    opening_trigger: Callable[[WorldReader], str | None] | None = None
+    # Why the Character rings now, or None. A plain reason uses the Character's default trigger key.
+    opening_trigger: Callable[[WorldReader], str | CallTrigger | None] | None = None
     # The plain-text recap shown after a Conversation closes. None: the engine's default.
     # Receives the world as it stands when the call closes and the call's agreed Actions, in order.
     recap: Callable[[WorldReader, list[AgreedAction]], str] | None = None

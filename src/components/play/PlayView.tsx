@@ -155,7 +155,7 @@ function TimelinePlay({
 		<div className="@container flex min-w-0 flex-col gap-5 p-4 sm:p-6">
 			<header className="flex flex-col gap-3">
 				{status.data ? (
-					<Clock status={status.data} />
+					<Clock status={status.data} world={world.data} />
 				) : (
 					<p className="text-gray-500">Loading…</p>
 				)}

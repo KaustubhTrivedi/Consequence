@@ -9,7 +9,7 @@ The Participant places a call, which connects at once, or the Scenario rings: af
 at Turn 0 (Run start and Branch creation) and after a call ends by any route, each Character's opening
 trigger is asked in Scenario order, which is the priority. The first ready one rings; the others wait.
 A ringing call is answered (open) or declined (closed). At most one call is open or ringing per Timeline,
-and a trigger rings at most once per Character per Timeline, counting the calls a Branch inherits.
+and each trigger key rings at most once per Character per Timeline, counting inherited calls.
 
 A call with a Character covers that Character's trigger (owner decision, 2026-12-03): while the Participant
 is on the line with X, X is not waiting, and if X's trigger is still ready when the call ends, X doesn't ring
@@ -55,7 +55,7 @@ from consequence.results import (
     UnknownTimeline,
     WaitingCharacter,
 )
-from consequence.scenario import PARTICIPANT, AgreedAction, Character, Scenario
+from consequence.scenario import PARTICIPANT, AgreedAction, CallTrigger, Character, Scenario
 from consequence.timelines import after_turn_windows, turn_count
 from consequence.world import TimelineReader, read_world
 
@@ -68,6 +68,7 @@ EXCHANGE_CAP = "exchange cap"
 TIMELINE_ENDED = "Timeline ended"
 # Who opened a call the Scenario rang, through a Character's opening trigger.
 SCENARIO = "scenario"
+_DEFAULT_TRIGGER = "default"
 # The statuses of a call that is still going: at most one per Timeline.
 _IN_PROGRESS = ["ringing", "open"]
 # The speaker of a Transcript line the engine adds, such as why an agreed Action was refused.
@@ -153,7 +154,7 @@ def update_calls(tx: Transaction, scenario: Scenario, timeline_id: str) -> Conve
     call ends by any route (hang-up, Character end, exchange cap, decline).
 
     Unless the Timeline has ended or a call is open or ringing, the first Character in Scenario order whose
-    opening trigger fires, and that has not rung in this Timeline's lineage, rings. The Scenario's order is the
+    opening trigger has an unused key in this Timeline's lineage rings. The Scenario's order is the
     priority; the other ready Characters wait (see `waiting`). Returns the call that rang, or None. (The Turn
     that ends a Timeline closes its call itself: see close_on_end.)
     """
@@ -162,8 +163,10 @@ def update_calls(tx: Transaction, scenario: Scenario, timeline_id: str) -> Conve
     ready = _ready(tx, scenario, timeline_id)
     if not ready:
         return None
-    spec, reason = ready[0]
-    return _create(tx, timeline_id, spec.entity, {"opened_by": SCENARIO, "status": "ringing", "opening_reason": reason})
+    spec, trigger = ready[0]
+    return _create(tx, timeline_id, spec.entity, {
+        "opened_by": SCENARIO, "status": "ringing", "opening_reason": trigger.reason, "trigger_key": trigger.key,
+    })
 
 
 def waiting(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[WaitingCharacter]:
@@ -171,7 +174,7 @@ def waiting(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[Waiti
     ring next, one by one, as calls end. Empty once the Timeline has ended. Raises UnknownTimeline."""
     if timeline_status(tx, timeline_id) == "ended":
         return []
-    return [WaitingCharacter(spec.entity, spec.name, reason) for spec, reason in _ready(tx, scenario, timeline_id)]
+    return [WaitingCharacter(spec.entity, spec.name, trigger.reason) for spec, trigger in _ready(tx, scenario, timeline_id)]
 
 
 def reachable(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[CharacterRef]:
@@ -204,23 +207,20 @@ def timeline_status(tx: Transaction, timeline_id: str) -> str:
 
 def _ready(
     tx: Transaction, scenario: Scenario, timeline_id: str, include_on_the_line: bool = False
-) -> list[tuple[Character, str]]:
-    """The Characters whose trigger fires now and who have not rung in this Timeline's lineage, with the
-    trigger's reason, in Scenario order. A Character the Participant is on the line with isn't waiting: the
-    call covers the trigger."""
-    rung = {c.character for c, covered in _lineage(tx, timeline_id) if c.opened_by == SCENARIO or covered}
+) -> list[tuple[Character, CallTrigger]]:
+    """The ready, unused triggers in Scenario order. A caller already on the line does not wait."""
+    used = {(call.character, key) for call, keys in _lineage(tx, timeline_id) for key in keys}
     on_the_line = None if include_on_the_line else in_progress(tx, timeline_id)
-    if on_the_line is not None:
-        rung.add(on_the_line.character)
-    # Like suggestions, triggers read the world as it stands, with no Turn's RNG.
     world = TimelineReader(tx, timeline_id, turn_count(tx, timeline_id) * scenario.clock_step)
     ready = []
     for spec in scenario.characters:
-        if spec.opening_trigger is None or spec.entity in rung:
+        if spec.opening_trigger is None or (on_the_line and spec.entity == on_the_line.character):
             continue
-        reason = spec.opening_trigger(world)
-        if reason:
-            ready.append((spec, reason))
+        candidate = spec.opening_trigger(world)
+        if candidate:
+            trigger = CallTrigger(_DEFAULT_TRIGGER, candidate) if isinstance(candidate, str) else candidate
+            if (spec.entity, trigger.key) not in used:
+                ready.append((spec, trigger))
     return ready
 
 
@@ -311,9 +311,9 @@ def in_lineage(tx: Transaction, timeline_id: str) -> list[ConversationView]:
     return [view for view, _ in _lineage(tx, timeline_id)]
 
 
-def _lineage(tx: Transaction, timeline_id: str) -> list[tuple[ConversationView, bool]]:
-    """`in_lineage`, each call with whether it closed covering its Character's trigger, as it stood at the fork."""
-    found: list[tuple[ConversationView, bool]] = []
+def _lineage(tx: Transaction, timeline_id: str) -> list[tuple[ConversationView, set[str]]]:
+    """Each call with the trigger keys it spent as of the fork."""
+    found: list[tuple[ConversationView, set[str]]] = []
     for t, first, last in after_turn_windows(tx, timeline_id):
         rows = tx.execute(
             "MATCH (c:Conversation)-[h:HELD_IN]->(t:Timeline {id: $t}) "
@@ -324,7 +324,7 @@ def _lineage(tx: Transaction, timeline_id: str) -> list[tuple[ConversationView, 
         # Ids number a Timeline's calls in the order they opened.
         # An ancestor's call is seen as of the last Turn count the window inherits; the Timeline's own as it stands.
         upto = None if t == timeline_id else last
-        found += sorted(((_view(r, upto), _covered(r, upto)) for r in rows), key=lambda c: int(c[0].id.rsplit("-", 1)[1]))
+        found += sorted(((_view(r, upto), _used_triggers(r, upto)) for r in rows), key=lambda c: int(c[0].id.rsplit("-", 1)[1]))
     return found
 
 
@@ -367,6 +367,8 @@ def _stored(line: TranscriptLine, now: int) -> dict[str, Any]:
     stored: dict[str, Any] = {"speaker": line.speaker, "text": line.text, "after_turn": now}
     if line.agreement is not None:
         stored["agreement"] = line.agreement
+    if line.script_index is not None:
+        stored["script_index"] = line.script_index
     return stored
 
 
@@ -479,28 +481,23 @@ def close(tx: Transaction, scenario: Scenario, conversation_id: str, reason: str
     conversation = _require_open(tx, conversation_id)
     props: dict[str, Any] = {"status": "closed", "close_reason": reason, "closed_after_turn": _now(tx, conversation)}
     # The call covers its Character's trigger if it is ready as the call ends: they don't ring back with it.
-    if _covers_trigger(tx, scenario, conversation):
-        props["covered_trigger"] = True
+    if key := _covers_trigger(tx, scenario, conversation):
+        props["covered_trigger"] = key
     _close(tx, scenario, conversation, props)
     return read(tx, conversation_id)
 
 
-def _covers_trigger(tx: Transaction, scenario: Scenario, conversation: ConversationView) -> bool:
-    """Whether the Character's opening trigger is ready now and had not rung in the Timeline's lineage.
-
-    A call the Scenario rang already used the trigger. A trigger that raises covers nothing: the Scenario's
-    bug must never stop a call closing (the failure is logged, and the next check retries it).
-    """
-    if conversation.opened_by == SCENARIO:
-        return False
+def _covers_trigger(tx: Transaction, scenario: Scenario, conversation: ConversationView) -> str | None:
+    """An answered call covers an unused trigger if it is ready when the call closes."""
     try:
-        return any(
-            spec.entity == conversation.character
-            for spec, _ in _ready(tx, scenario, conversation.timeline_id, include_on_the_line=True)
-        )
+        return next((
+            trigger.key
+            for spec, trigger in _ready(tx, scenario, conversation.timeline_id, include_on_the_line=True)
+            if spec.entity == conversation.character
+        ), None)
     except Exception:
         log.exception("opening trigger failed while closing %s", conversation.id)
-        return False
+        return None
 
 
 def _close(tx: Transaction, scenario: Scenario, conversation: ConversationView, props: dict[str, Any]) -> None:
@@ -591,14 +588,14 @@ def _now(tx: Transaction, conversation: ConversationView) -> int:
     return turn_count(tx, conversation.timeline_id)
 
 
-def _covered(row: dict[str, Any], upto: int | None = None) -> bool:
-    """Whether the call closed covering its Character's trigger, as it stood after `upto` Turns: the mark is
-    part of the close, so a fork before the close doesn't see it."""
+def _used_triggers(row: dict[str, Any], upto: int | None) -> set[str]:
     props = row["props"]
-    if not props.get("covered_trigger"):
-        return False
-    stamp = props.get("closed_after_turn")
-    return upto is None or (row["after"] if stamp is None else stamp) <= upto
+    keys = {props.get("trigger_key", _DEFAULT_TRIGGER)} if props["opened_by"] == SCENARIO else set()
+    covered = props.get("covered_trigger")
+    closed = props.get("closed_after_turn", row["after"])
+    if covered and (upto is None or closed <= upto):
+        keys.add(_DEFAULT_TRIGGER if covered is True else covered)
+    return keys
 
 
 def _view(row: dict[str, Any], upto: int | None = None) -> ConversationView:
@@ -640,4 +637,4 @@ def _line(stored: dict[str, Any], settled: bool) -> TranscriptLine:
     agreement, refusal = stored.get("agreement"), stored.get("refusal")
     if agreement is not None and agreement != "offered" and not settled:
         agreement, refusal = "offered", None
-    return TranscriptLine(stored["speaker"], stored["text"], agreement, refusal)
+    return TranscriptLine(stored["speaker"], stored["text"], agreement, refusal, stored.get("script_index"))

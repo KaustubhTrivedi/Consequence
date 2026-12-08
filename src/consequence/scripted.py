@@ -1,8 +1,8 @@
 """Scripted mode: plays a Character's committed script into a Conversation's Transcript, with no LLM or voice.
 
 Each call plays the next exchange (the Participant's line and the Character's reply) and returns the
-agreement the script reaches there, if any. Where the script stands is read from the Transcript, so it
-needs no state of its own. Like a live reply, an agreement is only a Proposal: the caller offers it, and
+agreement the script reaches there, if any. A fresh call can skip marked exchanges whose guards fail.
+The Transcript records where that call started so it can continue after a restart. Like a live reply, an agreement is only a Proposal: the caller offers it, and
 confirming it submits an ordinary Action that is fully validated.
 """
 
@@ -51,9 +51,9 @@ def play_next(engine: Engine, conversation_id: str, track_agreement: bool = Fals
     whether a confirmed submit of that offer was carried out (aa8.18), so the affirmative line is never shown as
     accepted when it wasn't. The demo store's build plays without it and submits directly.
 
-    Raises UnknownConversation, ConversationClosed (not open), NoScript, ScriptExhausted, ScriptDiverged,
-    ScriptOutdated if the exchange's lines no longer fit the world (nothing is played), and ConversationChanged if
-    another line got in first.
+    Once a call starts its script, an outdated exchange stops playback. A fresh call may skip marked exchanges.
+    Raises UnknownConversation, ConversationClosed, NoScript, ScriptExhausted, ScriptDiverged, ScriptOutdated, or
+    ConversationChanged if another line got in first.
     """
     conversation = engine.conversation(conversation_id)
     if conversation.status != "open":
@@ -62,43 +62,47 @@ def play_next(engine: Engine, conversation_id: str, track_agreement: bool = Fals
     script = spec.script
     if not script:
         raise NoScript(f"{conversation.character} has no scripted call")
+    spoken = [line for line in conversation.transcript if line.speaker != SYSTEM]
     played = conversations.exchanges(conversation)
-    # The position is read from the Transcript, so it must be exactly the script's own lines (the engine's
-    # system notes aside). A live exchange would shift it and replay or skip lines.
-    spoken = [(x.speaker, x.text) for x in conversation.transcript if x.speaker != SYSTEM]
+    start = (spoken[0].script_index or 0) if spoken else 0
     wrote = [
         (speaker, text)
-        for step in script[:played]
+        for step in script[start:start + played]
         for speaker, text in ((PARTICIPANT, step.participant), (conversation.character, step.character))
     ]
-    if spoken != wrote:
+    if [(line.speaker, line.text) for line in spoken] != wrote:
         raise ScriptDiverged(
             f"conversation {conversation_id} has lines the script didn't write, so scripted mode can't continue it"
         )
-    if played >= len(script):
+    next_index = start + played
+    if next_index >= len(script):
         raise ScriptExhausted(f"the script of conversation {conversation_id} has been played in full")
-    step = script[played]
-    # The guard is checked by the same writer job that saves the exchange, so no Turn can land in between.
-    try:
-        engine.append_exchange(
-            conversation_id,
-            [
-                TranscriptLine(PARTICIPANT, step.participant),
-                TranscriptLine(
-                    conversation.character, step.character,
-                    "offered" if track_agreement and step.proposal is not None else None,
-                ),
-            ],
-            after=len(conversation.transcript),
-            guard=step.outdated,
-        )
-    except ExchangeRefused as why:
-        raise ScriptOutdated(f"the scripted call can't go on: {why}") from why
+    # Only skip marked opening exchanges, and check each guard in the same writer job as its append.
+    for index in range(next_index, len(script)):
+        step = script[index]
+        try:
+            engine.append_exchange(
+                conversation_id,
+                [
+                    TranscriptLine(PARTICIPANT, step.participant, script_index=index if not spoken and index else None),
+                    TranscriptLine(
+                        conversation.character, step.character,
+                        "offered" if track_agreement and step.proposal is not None else None,
+                    ),
+                ],
+                after=len(conversation.transcript),
+                guard=step.outdated,
+            )
+        except ExchangeRefused as why:
+            if spoken or not step.skip_if_outdated_at_start or index == len(script) - 1:
+                raise ScriptOutdated(f"the scripted call can't go on: {why}") from why
+        else:
+            break
     actor = None
     if step.proposal is not None:
         # Registration checked that a type the Character may not perform is an in-scope concession.
         actor = conversation.character if step.proposal.type in spec.action_types else PARTICIPANT
     return ScriptedStep(
-        step.participant, step.character, step.proposal, actor, len(script) - played - 1,
+        step.participant, step.character, step.proposal, actor, len(script) - index - 1,
         len(conversation.transcript) + 2,
     )

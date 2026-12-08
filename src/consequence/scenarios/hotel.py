@@ -9,6 +9,7 @@ from consequence.scenario import (
     CLOCK_ADVANCED,
     PARTICIPANT,
     ActionType,
+    CallTrigger,
     AgreedAction,
     Character,
     EntitySpec,
@@ -774,11 +775,13 @@ def vip_reservations_resolve(world: WorldReader, event: EventSpec) -> list[Event
             deadline > VIP_ARRIVAL_MINUTES and reservation.get("suite_promised") and not rooms[room].get("prepared")
         )
         if unprepared and rooms[room]["in_service"] and world.sim_time < deadline:
+            promise = world.latest_event("room_change_accepted", res)
             if not reservation.get("checkin_waiting"):
                 events.append(EventSpec(
                     "vip_checkin_waiting",
                     f"{who} is at the desk, but the promised {rooms[room]['name']} is still waiting for housekeeping",
                     [SetProperty(res, "checkin_waiting", True)],
+                    origin=promise,
                 ))
             else:
                 events.append(EventSpec(
@@ -786,6 +789,7 @@ def vip_reservations_resolve(world: WorldReader, event: EventSpec) -> list[Event
                     f"{who} has waited {world.sim_time - VIP_ARRIVAL_MINUTES} minutes for the promised {rooms[room]['name']}",
                     [SetProperty(res, "waiting_minutes", world.sim_time - VIP_ARRIVAL_MINUTES)],
                     {"guest": guest},
+                    origin=promise,
                 ))
             continue
         if rooms[room]["in_service"] and not occupants and room not in taken and not unprepared:
@@ -824,6 +828,8 @@ def vip_reservations_resolve(world: WorldReader, event: EventSpec) -> list[Event
         changes: list = [SetProperty(res, "status", outcome)]
         if reservation.get("checkin_waiting"):
             changes.append(SetProperty(res, "checkin_waiting", False))
+            if outcome == "bumped" and world.sim_time >= deadline:
+                changes.append(SetProperty(res, "checkin_missed", True))
         if placed:
             taken.add(placed)
             changes += [SetProperty(guest, "arrived", True), Link("STAYS_IN", guest, placed)]
@@ -843,10 +849,17 @@ def vip_waiting_costs_satisfaction(world: WorldReader, event: EventSpec) -> list
 
 
 def vip_end_condition(world: WorldReader) -> str | None:
+    """Finish on arrival or when the last held reservation clears or misses check-in."""
     if not world.entity("hotel")["vip_arrived"] or _waiting_checkins(world):  # type: ignore[index]
         return None
     if world.sim_time == VIP_ARRIVAL_MINUTES:
         return f"The VIP wedding party arrived at T+{VIP_ARRIVAL_MINUTES} min"
+    missed = [
+        reservation["name"] for reservation in world.entities("Reservation").values()
+        if reservation.get("checkin_missed")
+    ]
+    if missed:
+        return f"Check-in closed at T+{world.sim_time} min: {', '.join(missed)} bumped"
     return f"Wedding party check-in finished at T+{world.sim_time} min"
 
 
@@ -1304,12 +1317,11 @@ def housekeeper_recap(world: WorldReader, agreed: list[AgreedAction]) -> str:
 
 
 def housekeeper_briefing(world: WorldReader, history: "History") -> str:
-    """What the housekeeper knows: her hours against the overtime cap, the rooms and which can be prepared, and
-    the guests she might look after. Never the budget, contractors, reservations or how guests feel."""
+    """Brief the housekeeper on hours, room preparation, guest requests and any suite check-in hold."""
     rooms = world.entities("Room")
     lines = [f"You are the housekeeper [id {HOUSEKEEPER}].", _hours_line(world, HOUSEKEEPER)]
     if reason := housekeeper_rings(world):
-        lines.append(f"{reason}. Bring this up and ask the manager whether you should prepare the room now.")
+        lines.append(f"{reason.reason}. Bring this up and ask the manager whether you should prepare the room now.")
     if world.entity(HOUSEKEEPER)["fatigue"]:  # type: ignore[index]
         lines.append("You are tired from the overtime.")
     lines.append("Rooms (prepare_room only for a room in service):")
@@ -1331,7 +1343,7 @@ def housekeeper_briefing(world: WorldReader, history: "History") -> str:
     return "\n".join(lines)
 
 
-def housekeeper_rings(world: WorldReader) -> str | None:
+def housekeeper_rings(world: WorldReader) -> CallTrigger | None:
     """Raise the promised-suite handoff just before arrival or while check-in is on hold."""
     waiting = _waiting_checkins(world)
     if waiting:
@@ -1339,7 +1351,9 @@ def housekeeper_rings(world: WorldReader) -> str | None:
         assert hotel is not None
         minutes = hotel["checkin_deadline"] - world.sim_time
         names = ", ".join(_name(world, room) for room in waiting)
-        return f"The wedding party is waiting at the desk for {names}. Check-in closes in {minutes} minutes"
+        return CallTrigger(
+            "checkin_hold", f"The wedding party is waiting at the desk for {names}. Check-in closes in {minutes} minutes"
+        )
     if not VIP_ARRIVAL_MINUTES - CLOCK_STEP_MINUTES <= world.sim_time < VIP_ARRIVAL_MINUTES:
         return None
     rooms = world.entities("Room")
@@ -1351,7 +1365,9 @@ def housekeeper_rings(world: WorldReader) -> str | None:
         if not rooms[room].get("prepared")
     ]
     if unprepared:
-        return f"The wedding party is due in ten minutes and housekeeping still needs to prepare {', '.join(unprepared)}"
+        return CallTrigger(
+            "suite_handoff", f"The wedding party is due in ten minutes and {', '.join(unprepared)} still needs preparing"
+        )
     return None
 
 

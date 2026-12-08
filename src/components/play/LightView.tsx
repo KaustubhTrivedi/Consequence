@@ -5,16 +5,22 @@ import type {
 	CharacterAvailability,
 	TimelineStatus,
 	WaitingCharacter,
+	WorldView,
 } from "#/lib/api";
 import {
+	hotelClock,
 	type KeyFacts,
-	PARTY_ARRIVES_AT,
 	PLAY_COPY,
 	type RoomState,
 } from "#/showcase/hotel";
 
-export function Clock({ status }: { status: TimelineStatus }) {
-	const left = Math.max(0, PARTY_ARRIVES_AT - status.sim_time);
+export function Clock({
+	status,
+	world,
+}: {
+	status: TimelineStatus;
+	world?: WorldView;
+}) {
 	return (
 		<section
 			aria-label="Clock"
@@ -26,15 +32,7 @@ export function Clock({ status }: { status: TimelineStatus }) {
 				</span>{" "}
 				<span className="text-gray-600">{PLAY_COPY.clockUnit}</span>
 			</p>
-			<p className="text-gray-700">
-				{left > 0 ? PLAY_COPY.partyIn(left) : PLAY_COPY.partyArrived}
-			</p>
-			{status.status === "active" && (
-				<p className="text-gray-500">
-					{status.turns_remaining}{" "}
-					{status.turns_remaining === 1 ? "decision" : "decisions"} left
-				</p>
-			)}
+			<p className="text-gray-700">{hotelClock(status, world)}</p>
 		</section>
 	);
 }

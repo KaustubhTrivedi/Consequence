@@ -120,6 +120,12 @@ class ChanceOutcome:
 
 
 @dataclass(frozen=True)
+class EventReference:
+    id: str
+    summary: str
+
+
+@dataclass(frozen=True)
 class CascadeEvent:
     id: str
     type: str
@@ -128,6 +134,7 @@ class CascadeEvent:
     changes: list[AppliedChange]
     # The chance outcomes that decided this Event, in draw order; empty for a deterministic Event.
     chance: list[ChanceOutcome] = field(default_factory=list)
+    origin: Annotated[EventReference | None, Field(exclude_if=lambda v: v is None)] = None
 
 
 @dataclass(frozen=True)
@@ -384,6 +391,7 @@ class TranscriptLine:
     text: str
     agreement: Annotated[Literal["offered", "agreed", "not_agreed"] | None, Field(exclude_if=lambda v: v is None)] = None
     refusal: Annotated[str | None, Field(exclude_if=lambda v: v is None)] = None
+    script_index: Annotated[int | None, Field(exclude=True)] = None
 
 
 @dataclass(frozen=True)

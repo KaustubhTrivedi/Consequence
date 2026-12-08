@@ -257,9 +257,25 @@ def test_the_promised_suite_is_lost_if_it_misses_the_checkin_deadline(game):
         if turn == 6:
             assert "waiting at the desk for Suite 501" in engine.character_briefing(timeline, "staff-housekeeper")
             assert "awaiting housekeeping" in engine.character_briefing(timeline, LEAD)
+    assert result.end_reason == "Check-in closed at T+80 min: Reservation 202 bumped"
     outcome = next(e for e in result.cascade if e.type == "vip_reservation_resolved")
     assert "Reservation 202 bumped" in outcome.summary
     assert "still unprepared at the check-in deadline" in outcome.summary
     assert all(
         link.source != LEAD or link.type != "STAYS_IN" for link in engine.world_view(timeline).relationships
     )
+
+
+def test_a_delayed_checkin_on_a_branch_links_to_the_inherited_promise(game):
+    engine, timeline = game
+    committed = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-202", "room": "room-501"})
+    assert committed.status == "accepted"
+    promise = committed.cascade[0]
+    branch = engine.fork(timeline, committed.turn).timeline_id
+    for _ in range(6):
+        result = engine.submit(branch, "compensate_guest", {"guest": "guest-lee", "kind": "meal", "amount": 10})
+        assert result.status == "accepted"
+    assert result.turn == 7
+    delayed = next(e for e in result.cascade if e.type == "vip_checkin_delayed")
+    assert delayed.origin.id == promise.id
+    assert engine.history(branch).turns[-1].cascade == result.cascade
