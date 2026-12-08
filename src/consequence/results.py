@@ -193,6 +193,8 @@ class TimelineStatus:
     turns_remaining: int
     end_reason: str | None
     run_id: str
+    # The Scenario the Timeline plays, by its title.
+    scenario: str
 
 
 @dataclass(frozen=True)

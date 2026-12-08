@@ -292,3 +292,10 @@ class Scenario:
     # text never carries a raw uid: the engine swaps each uid in it for this. None, or a blank answer or a failure:
     # the entity's `name` property, and an entity without one keeps its uid.
     spoken_name: Callable[[WorldReader, str], str | None] | None = None
+    # The Scenario's name as people read it ("Hotel Crisis"), for headers such as judge mode's. Blank: `name`.
+    title: str = ""
+
+    @property
+    def display_title(self) -> str:
+        """The title, or the name when the Scenario gives no title."""
+        return self.title or self.name

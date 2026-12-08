@@ -117,6 +117,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "active", "sim_time": 0, "turn": 0,
             "turn_cap": 6, "turns_remaining": 6, "end_reason": None, "run_id": "run-1",
+            "scenario": "Hotel Crisis",
         }
         url = f"/timelines/{timeline_id}/actions"
         bodies = [
@@ -131,6 +132,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "ended", "sim_time": 60, "turn": 6,
             "turn_cap": 6, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min", "run_id": "run-1",
+            "scenario": "Hotel Crisis",
         }
         ended = client.post(url, json={"type": "override_policy", "params": {"policy": "policy-no-refunds"}})
         assert ended.status_code == 409
