@@ -413,3 +413,54 @@ def test_a_branch_forked_at_the_turn_a_refusal_followed_sees_the_line_only_as_of
 
         inherited = [c for c in client.app.state.engine.conversations(branch) if c.id == conversation]
         assert [x.agreement for x in inherited[0].transcript] == [None, None, None, "offered"]
+
+
+def test_scripted_shift_follows_the_promised_suite_from_booking_to_late_checkin(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline = client.post("/runs", json={"seed": 11}).json()["timeline_id"]
+        turns = []
+        stages = []
+        for _ in range(4):
+            call = client.get(f"/timelines/{timeline}/calls").json()["current"]
+            assert call["status"] == "ringing"
+            stages.append((call["character"], call["after_turn"]))
+            if call["character"] == "staff-housekeeper":
+                assert "Suite 501" in call["opening_reason"]
+            url = f"/conversations/{call['id']}"
+            assert client.post(f"{url}/answer").status_code == 200
+            while True:
+                response = client.post(f"{url}/scripted/next")
+                assert response.status_code == 200, response.text
+                step = response.json()
+                if offer := step["proposal"]:
+                    result = confirm(client, timeline, call["id"], offer).json()
+                    assert result["status"] == "accepted", result
+                    turns.append(result)
+                if step["remaining"] == 0:
+                    break
+            if not turns[-1]["ended"]:
+                assert client.post(f"{url}/close").status_code == 200
+
+        assert stages == [("staff-maintenance", 0), ("guest-lee", 2), (LEAD, 4), ("staff-housekeeper", 5)]
+        assert len(turns) == 8
+        assert [turn["ended"] for turn in turns] == [False] * 7 + [True]
+        promise = next(e for e in turns[4]["cascade"] if e["type"] == "room_change_accepted")
+        assert {e["type"] for e in turns[5]["cascade"]} >= {"vip_party_arrived", "vip_checkin_waiting"}
+        delayed = next(e for e in turns[6]["cascade"] if e["type"] == "vip_checkin_delayed")
+        clock = next(e for e in turns[6]["cascade"] if e["type"] == "clock_advanced")
+        loss = next(e for e in turns[6]["cascade"] if e["cause"] == delayed["id"])
+        assert clock["cause"] == turns[6]["action_id"]
+        assert delayed["cause"] == clock["id"]
+        assert loss["changes"][0]["after"] - loss["changes"][0]["before"] == -15
+        assert "res-202" in turns[6]["highlight"]
+        assert {e["type"] for e in turns[7]["cascade"]} >= {"overtime_incurred", "staff_fatigued", "vip_reservation_resolved"}
+        assert turns[7]["end_reason"] == "Wedding party check-in finished at T+80 min"
+
+        engine = client.app.state.engine
+        rows = engine._store.run(lambda tx: tx.execute(
+            "MATCH (promise:Event {id: $promise})-[:AFFECTED]->(res:Reservation)"
+            "<-[:AFFECTED]-(delayed:Event {id: $delayed}) "
+            "RETURN DISTINCT res.uid AS reservation, res.waiting_minutes AS minutes, res.status AS status",
+            {"promise": promise["id"], "delayed": delayed["id"]},
+        ))
+        assert [dict(row) for row in rows] == [{"reservation": "res-202", "minutes": 10, "status": "honoured"}]

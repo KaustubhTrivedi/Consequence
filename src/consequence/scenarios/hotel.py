@@ -48,11 +48,13 @@ SUGGESTED_MEAL_AMOUNT = 100
 POLICY_OVERRIDE_REPUTATION_COST = 2
 # The clock: every Turn is this many minutes, and the Timeline ends after this many Turns.
 CLOCK_STEP_MINUTES = 10
-TURN_CAP = 6
+TURN_CAP = 8
 # The burst pipe floods this floor: its rooms start flooded and out of service.
 FLOODED_FLOOR = 2
 # The VIP wedding party checks in this many minutes after the pipe burst.
 VIP_ARRIVAL_MINUTES = 60
+VIP_CHECKIN_DEADLINE = TURN_CAP * CLOCK_STEP_MINUTES
+VIP_WAIT_SATISFACTION_COST = 15
 # A guest still stranded in a flooded room loses this much satisfaction every Turn.
 DISPLACED_SATISFACTION_LOSS_PER_TURN = 5
 # How a VIP guest's satisfaction changes once their reservation is resolved.
@@ -135,6 +137,7 @@ def build_world() -> World:
                 "repair_minutes_needed": 0,
                 "repaired": False,
                 "vip_arrived": False,
+            "checkin_deadline": VIP_CHECKIN_DEADLINE,
             }),
         *[_room(n) for n in (201, 202, 203, 204, 301, 302, 303)],
         _room(501, suite=True),
@@ -280,17 +283,25 @@ def accept_room_change_preconditions(world: WorldReader, params: AcceptRoomChang
 
 
 def accept_room_change(world: WorldReader, params: AcceptRoomChange) -> list[EventSpec]:
-    """The reservation now points at the new room; the arrival Rule honours it like any other."""
+    """Reserve the new room. A promised suite needs a housekeeping handoff at check-in."""
     [current] = world.related(params.reservation, "RESERVED")
     summary = (
         f"{_name(world, world.actor)} accepted {_name(world, params.room)} for "
         f"{_name(world, params.reservation)} instead of {_name(world, current)}"
     )
+    changes: list[Unlink | Link | SetProperty] = [
+        Unlink("RESERVED", params.reservation, current),
+        Link("RESERVED", params.reservation, params.room),
+    ]
+    room, reservation, hotel = (world.entity(uid) for uid in (params.room, params.reservation, "hotel"))
+    assert room is not None and reservation is not None and hotel is not None
+    if "checkin_deadline" in hotel and (room["suite"] or reservation.get("suite_promised")):
+        changes.append(SetProperty(params.reservation, "suite_promised", room["suite"]))
     return [
         EventSpec(
             "room_change_accepted",
             summary,
-            [Unlink("RESERVED", params.reservation, current), Link("RESERVED", params.reservation, params.room)],
+            changes,
             {"reservation": params.reservation, "from_room": current, "to_room": params.room},
         )
     ]
@@ -733,8 +744,12 @@ def vip_party_arrives(world: WorldReader, event: EventSpec) -> list[EventSpec]:
 
 
 def vip_reservations_resolve(world: WorldReader, event: EventSpec) -> list[EventSpec]:
-    """Each VIP reservation is honoured if its room is in service and free, upgraded to a free suite
-    if not, and otherwise bumped. Reservations are resolved in uid order, so the suite goes to the first."""
+    """Resolve bookings in uid order. A promised suite can hold check-in open until the deadline."""
+    hotel = world.entity("hotel")
+    assert hotel is not None
+    if not hotel["vip_arrived"]:
+        return []
+    deadline = hotel.get("checkin_deadline", VIP_ARRIVAL_MINUTES)
     rooms = world.entities("Room")
     reservations = world.entities("Reservation")
     suites = [uid for uid, room in rooms.items() if room["suite"] and room["in_service"]]
@@ -755,16 +770,40 @@ def vip_reservations_resolve(world: WorldReader, event: EventSpec) -> list[Event
         [guest] = world.related(res, "HOLDS", incoming=True)
         who = _name(world, guest)
         occupants = world.related(room, "STAYS_IN", incoming=True)
-        if rooms[room]["in_service"] and not occupants and room not in taken:
+        unprepared = (
+            deadline > VIP_ARRIVAL_MINUTES and reservation.get("suite_promised") and not rooms[room].get("prepared")
+        )
+        if unprepared and rooms[room]["in_service"] and world.sim_time < deadline:
+            if not reservation.get("checkin_waiting"):
+                events.append(EventSpec(
+                    "vip_checkin_waiting",
+                    f"{who} is at the desk, but the promised {rooms[room]['name']} is still waiting for housekeeping",
+                    [SetProperty(res, "checkin_waiting", True)],
+                ))
+            else:
+                events.append(EventSpec(
+                    "vip_checkin_delayed",
+                    f"{who} has waited {world.sim_time - VIP_ARRIVAL_MINUTES} minutes for the promised {rooms[room]['name']}",
+                    [SetProperty(res, "waiting_minutes", world.sim_time - VIP_ARRIVAL_MINUTES)],
+                    {"guest": guest},
+                ))
+            continue
+        if rooms[room]["in_service"] and not occupants and room not in taken and not unprepared:
             outcome, placed = "honoured", room
             summary = f"{reservation['name']} honoured: {who} checked in to {rooms[room]['name']}"
         else:
-            problem = "out of service" if not rooms[room]["in_service"] else "occupied"
+            if not rooms[room]["in_service"]:
+                problem = "out of service"
+            elif unprepared:
+                problem = "still unprepared at the check-in deadline"
+            else:
+                problem = "occupied"
             free_suite = next(
                 (
                     s
                     for s in suites
                     if s not in taken
+                    and not (s == room and unprepared)
                     and held.get(s, res) == res
                     and not world.related(s, "STAYS_IN", incoming=True)
                 ),
@@ -783,6 +822,8 @@ def vip_reservations_resolve(world: WorldReader, event: EventSpec) -> list[Event
                     f"is free, so {who} was sent elsewhere"
                 )
         changes: list = [SetProperty(res, "status", outcome)]
+        if reservation.get("checkin_waiting"):
+            changes.append(SetProperty(res, "checkin_waiting", False))
         if placed:
             taken.add(placed)
             changes += [SetProperty(guest, "arrived", True), Link("STAYS_IN", guest, placed)]
@@ -797,11 +838,25 @@ def vip_satisfaction_follows_outcome(world: WorldReader, event: EventSpec) -> li
     return _satisfaction_change(world, guest, VIP_SATISFACTION_CHANGE[outcome], f"their reservation was {outcome}")
 
 
+def vip_waiting_costs_satisfaction(world: WorldReader, event: EventSpec) -> list[EventSpec]:
+    return _satisfaction_change(world, event.data["guest"], -VIP_WAIT_SATISFACTION_COST, "waiting for the promised suite")
+
+
 def vip_end_condition(world: WorldReader) -> str | None:
-    """The Timeline ends the moment the VIP wedding party arrives."""
-    if world.entity("hotel")["vip_arrived"]:  # type: ignore[index]
+    if not world.entity("hotel")["vip_arrived"] or _waiting_checkins(world):  # type: ignore[index]
+        return None
+    if world.sim_time == VIP_ARRIVAL_MINUTES:
         return f"The VIP wedding party arrived at T+{VIP_ARRIVAL_MINUTES} min"
-    return None
+    return f"Wedding party check-in finished at T+{world.sim_time} min"
+
+
+def _waiting_checkins(world: WorldReader) -> list[str]:
+    return [
+        room
+        for uid, reservation in world.entities("Reservation").items()
+        if reservation.get("checkin_waiting")
+        for room in world.related(uid, "RESERVED")
+    ]
 
 
 def _satisfaction_events(history: "History", guests: set[str]) -> list[str]:
@@ -1253,6 +1308,8 @@ def housekeeper_briefing(world: WorldReader, history: "History") -> str:
     the guests she might look after. Never the budget, contractors, reservations or how guests feel."""
     rooms = world.entities("Room")
     lines = [f"You are the housekeeper [id {HOUSEKEEPER}].", _hours_line(world, HOUSEKEEPER)]
+    if reason := housekeeper_rings(world):
+        lines.append(f"{reason}. Bring this up and ask the manager whether you should prepare the room now.")
     if world.entity(HOUSEKEEPER)["fatigue"]:  # type: ignore[index]
         lines.append("You are tired from the overtime.")
     lines.append("Rooms (prepare_room only for a room in service):")
@@ -1274,6 +1331,30 @@ def housekeeper_briefing(world: WorldReader, history: "History") -> str:
     return "\n".join(lines)
 
 
+def housekeeper_rings(world: WorldReader) -> str | None:
+    """Raise the promised-suite handoff just before arrival or while check-in is on hold."""
+    waiting = _waiting_checkins(world)
+    if waiting:
+        hotel = world.entity("hotel")
+        assert hotel is not None
+        minutes = hotel["checkin_deadline"] - world.sim_time
+        names = ", ".join(_name(world, room) for room in waiting)
+        return f"The wedding party is waiting at the desk for {names}. Check-in closes in {minutes} minutes"
+    if not VIP_ARRIVAL_MINUTES - CLOCK_STEP_MINUTES <= world.sim_time < VIP_ARRIVAL_MINUTES:
+        return None
+    rooms = world.entities("Room")
+    unprepared = [
+        rooms[room]["name"]
+        for uid, reservation in world.entities("Reservation").items()
+        if reservation.get("suite_promised") and reservation["status"] == "booked"
+        for room in world.related(uid, "RESERVED")
+        if not rooms[room].get("prepared")
+    ]
+    if unprepared:
+        return f"The wedding party is due in ten minutes and housekeeping still needs to prepare {', '.join(unprepared)}"
+    return None
+
+
 def lead_briefing(world: WorldReader, history: "History") -> str:
     """What the wedding party lead knows: the party's reservations and the state of their rooms, the rooms
     free right now, and the time left before the party arrives. Never other guests, the budget or staff."""
@@ -1284,6 +1365,9 @@ def lead_briefing(world: WorldReader, history: "History") -> str:
         f"Your party arrives in {minutes_left} minutes." if minutes_left > 0 else "Your party has arrived.",
         "Your party's reservations:",
     ]
+    hotel = world.entity("hotel")
+    if hotel and "checkin_deadline" in hotel:
+        lines.append("If you switch to a suite, housekeeping has to prepare it before you can check in.")
     for uid, reservation in world.entities("Reservation").items():
         if not reservation["vip"]:
             continue
@@ -1291,10 +1375,16 @@ def lead_briefing(world: WorldReader, history: "History") -> str:
             f"{'you' if g == LEAD else _name(world, g)} [id {g}]" for g in world.related(uid, "HOLDS", incoming=True)
         )
         reserved = "; ".join(
-            f"{rooms[r]['name']} on floor {rooms[r]['floor']}, {_room_state(rooms[r])}"
+            f"{rooms[r]['name']} on floor {rooms[r]['floor']}, "
+            + (
+                "awaiting housekeeping"
+                if reservation.get("suite_promised") and not rooms[r].get("prepared") and rooms[r]["in_service"]
+                else _room_state(rooms[r])
+            )
             for r in world.related(uid, "RESERVED")
         )
-        lines.append(f"- {reservation['name']} [id {uid}] ({reservation['status']}) for {holders}: {reserved}")
+        status = "waiting at the desk" if reservation.get("checkin_waiting") else reservation["status"]
+        lines.append(f"- {reservation['name']} [id {uid}] ({status}) for {holders}: {reserved}")
     free = [
         uid
         for uid, room in rooms.items()
@@ -1553,11 +1643,14 @@ HOTEL = Scenario(
         Rule("satisfaction_changed", unhappy_guests_may_post_bad_reviews),
         Rule(CLOCK_ADVANCED, displaced_guests_lose_satisfaction),
         Rule(CLOCK_ADVANCED, repair_progresses),
+        # Check existing holds before running the one-time arrival stage on this clock tick.
+        Rule(CLOCK_ADVANCED, vip_reservations_resolve),
         Rule(CLOCK_ADVANCED, vip_party_arrives),
         Rule("repair_progressed", repair_completes),
         Rule("repair_completed", unused_credit_becomes_satisfaction),
         Rule("compensation_credit_converted", converted_credit_restores_satisfaction),
         Rule("vip_party_arrived", vip_reservations_resolve),
+        Rule("vip_checkin_delayed", vip_waiting_costs_satisfaction),
         Rule("vip_reservation_resolved", vip_satisfaction_follows_outcome),
     ),
     suggested_actions=suggest,
@@ -1599,12 +1692,12 @@ HOTEL = Scenario(
             agreement_limits=lees_limits,
             voice=LEES_VOICE,
         ),
-        # The housekeeper never rings: the trainee reaches her.
         Character(
             HOUSEKEEPER,
             "Housekeeper",
             persona=HOUSEKEEPER_PERSONA,
             briefing=housekeeper_briefing,
+            opening_trigger=housekeeper_rings,
             recap=housekeeper_recap,
             script=HOUSEKEEPER_SCRIPT,
             participant_action_types=("assign_staff", "override_policy"),

@@ -82,21 +82,23 @@ def test_the_demo_tells_a_comparable_story_with_a_rejection_and_a_chance_outcome
     assert (demo.run_id, demo.main, demo.branch) == ("run-1", "run-1-t1", "run-1-t2")
     assert (main_score.provisional, branch_score.provisional) == (False, False)
     # The Branch forks before any Turn, so the two Timelines share nothing and differ from the first decision.
-    assert (main_score.total, branch_score.total, comparison.score.delta, comparison.shared_turn) == (62, 77, 15, 0)
+    assert (main_score.total, branch_score.total, comparison.score.delta, comparison.shared_turn) == (57, 77, 20, 0)
     assert [(t.action.actor, t.action.type) for t in main_history.turns] == [
         ("participant", "call_contractor"),
+        ("participant", "assign_staff"),
         ("participant", "compensate_guest"),
         ("participant", "relocate_guest"),
         (LEAD, "accept_room_change"),
+        ("participant", "assign_staff"),
         ("participant", "override_policy"),
         ("participant", "assign_staff"),
     ]
     assert [(t.action.actor, t.action.type) for t in branch_history.turns] == [
         ("participant", "call_contractor"),
         ("participant", "assign_staff"),
-        ("participant", "compensate_guest"),
-        ("participant", "compensate_guest"),
         ("participant", "override_policy"),
+        ("participant", "compensate_guest"),
+        ("participant", "compensate_guest"),
         ("participant", "assign_staff"),
     ]
     assert main_history.turns[0].action.params == {"urgency": "standard"}
@@ -118,19 +120,19 @@ def test_every_call_is_answered_and_its_agreements_link_to_it(tmp_path):
     data, _ = read_everything(path)
     main_calls, branch_calls = data["conversations"]
 
-    # Main: the technician and the Lees ring (in that order), then the lead; the trainee reaches the housekeeper.
+    # Each call in Main rings when its trigger is ready.
     assert [(c.character, c.opened_by, c.after_turn, c.outcome) for c in main_calls] == [
         (TECHNICIAN, "scenario", 0, "answered"),
-        (LEES, "scenario", 1, "answered"),
-        (LEAD, "scenario", 3, "answered"),
-        (HOUSEKEEPER, "participant", 4, "answered"),
+        (LEES, "scenario", 2, "answered"),
+        (LEAD, "scenario", 4, "answered"),
+        (HOUSEKEEPER, "scenario", 5, "answered"),
     ]
     # The Branch forked before any call: its own technician call rings, repairs the flood, and nobody else rings.
     assert [(c.character, c.opened_by, c.after_turn, c.outcome) for c in branch_calls] == [
         (TECHNICIAN, "scenario", 0, "answered"),
         (LEES, "participant", 2, "answered"),
-        (LEAD, "participant", 3, "answered"),
-        (HOUSEKEEPER, "participant", 4, "answered"),
+        (LEAD, "participant", 4, "answered"),
+        (HOUSEKEEPER, "participant", 5, "answered"),
     ]
     assert all(c.timeline_id == demo.main for c in main_calls)
     assert all(c.timeline_id == demo.branch for c in branch_calls)
@@ -140,7 +142,7 @@ def test_every_call_is_answered_and_its_agreements_link_to_it(tmp_path):
     technician, lees, lead, housekeeper = main_calls
     # Main's committed scripts: the technician's call is cut after the contractor, the others are played in full.
     assert [x.text for x in technician.transcript] == [
-        text for step in TECHNICIAN_SCRIPT[:2] for text in (step.participant, step.character)
+        text for step in TECHNICIAN_SCRIPT for text in (step.participant, step.character)
     ]
     assert [x.text for x in lead.transcript] == [text for step in LEAD_SCRIPT for text in (step.participant, step.character)]
     assert [x.text for x in housekeeper.transcript] == [
@@ -164,17 +166,19 @@ def test_every_call_is_answered_and_its_agreements_link_to_it(tmp_path):
         )
         assert [(r["conversation"], r["type"], r["actor"], r["status"]) for r in agreed] == [
             (technician.id, "call_contractor", "participant", "accepted"),
+            (technician.id, "assign_staff", "participant", "accepted"),
             (lees.id, "compensate_guest", "participant", "accepted"),
             (lees.id, "relocate_guest", "participant", "accepted"),
             (lead.id, "accept_room_change", LEAD, "accepted"),
+            (housekeeper.id, "assign_staff", "participant", "accepted"),
             (housekeeper.id, "override_policy", "participant", "accepted"),
             (housekeeper.id, "assign_staff", "participant", "accepted"),
             (lees.id, "compensate_guest", "participant", "rejected"),  # the refund the trainee offered, then refused
             (branch_calls[0].id, "call_contractor", "participant", "accepted"),
             (branch_calls[0].id, "assign_staff", "participant", "accepted"),
+            (branch_calls[1].id, "override_policy", "participant", "accepted"),
             (branch_calls[1].id, "compensate_guest", "participant", "accepted"),
             (branch_calls[2].id, "compensate_guest", "participant", "accepted"),
-            (branch_calls[3].id, "override_policy", "participant", "accepted"),
             (branch_calls[3].id, "assign_staff", "participant", "accepted"),
         ]
         # Only a Character's own Action has a PERFORMED_BY edge: the lead's room change.

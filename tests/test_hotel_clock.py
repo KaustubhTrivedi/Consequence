@@ -37,12 +37,12 @@ def types(result):
 def test_each_turn_is_ten_minutes_and_the_timeline_ends_when_the_vip_party_arrives_at_t_plus_60(game):
     engine, timeline = game
     status = engine.timeline_status(timeline)
-    assert (status.sim_time, status.turn_cap, status.turns_remaining, status.status) == (0, 6, 6, "active")
+    assert (status.sim_time, status.turn_cap, status.turns_remaining, status.status) == (0, 8, 8, "active")
 
     idle(engine, timeline, 5)
 
     status = engine.timeline_status(timeline)
-    assert (status.sim_time, status.turns_remaining, status.status) == (50, 1, "active")
+    assert (status.sim_time, status.turns_remaining, status.status) == (50, 3, "active")
 
     last = idle(engine, timeline, 1, start=5)
 

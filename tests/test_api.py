@@ -116,7 +116,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "active", "sim_time": 0, "turn": 0,
-            "turn_cap": 6, "turns_remaining": 6, "end_reason": None, "run_id": "run-1",
+            "turn_cap": 8, "turns_remaining": 8, "end_reason": None, "run_id": "run-1",
         }
         url = f"/timelines/{timeline_id}/actions"
         bodies = [
@@ -130,7 +130,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         assert bodies[-1]["end_reason"] == "The VIP wedding party arrived at T+60 min"
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "ended", "sim_time": 60, "turn": 6,
-            "turn_cap": 6, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min", "run_id": "run-1",
+            "turn_cap": 8, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min", "run_id": "run-1",
         }
         ended = client.post(url, json={"type": "override_policy", "params": {"policy": "policy-no-refunds"}})
         assert ended.status_code == 409
