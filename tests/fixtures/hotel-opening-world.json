@@ -1,0 +1,381 @@
+{
+ "opening_call": {
+  "character": "staff-maintenance",
+  "id": "run-1-t1-conv-1",
+  "status": "ringing"
+ },
+ "world": {
+  "entities": [
+   {
+    "id": "guest-ana",
+    "label": "Guest",
+    "props": {
+     "arrived": true,
+     "name": "Ana",
+     "relocation_credit": 0,
+     "satisfaction": 70,
+     "vip": false
+    }
+   },
+   {
+    "id": "guest-duarte",
+    "label": "Guest",
+    "props": {
+     "arrived": true,
+     "name": "Ms. Duarte",
+     "relocation_credit": 0,
+     "satisfaction": 70,
+     "vip": false
+    }
+   },
+   {
+    "id": "guest-lee",
+    "label": "Guest",
+    "props": {
+     "arrived": true,
+     "name": "Lee family",
+     "relocation_credit": 0,
+     "satisfaction": 70,
+     "vip": false
+    }
+   },
+   {
+    "id": "guest-okafor",
+    "label": "Guest",
+    "props": {
+     "arrived": true,
+     "name": "Mr. Okafor",
+     "relocation_credit": 0,
+     "satisfaction": 70,
+     "vip": false
+    }
+   },
+   {
+    "id": "guest-vip-2",
+    "label": "Guest",
+    "props": {
+     "arrived": false,
+     "name": "Wedding guest",
+     "relocation_credit": 0,
+     "satisfaction": 70,
+     "vip": true
+    }
+   },
+   {
+    "id": "guest-vip-3",
+    "label": "Guest",
+    "props": {
+     "arrived": false,
+     "name": "Wedding guest",
+     "relocation_credit": 0,
+     "satisfaction": 70,
+     "vip": true
+    }
+   },
+   {
+    "id": "guest-vip-lead",
+    "label": "Guest",
+    "props": {
+     "arrived": false,
+     "name": "Wedding party lead",
+     "relocation_credit": 0,
+     "satisfaction": 70,
+     "vip": true
+    }
+   },
+   {
+    "id": "hotel",
+    "label": "Hotel",
+    "props": {
+     "budget": 5000,
+     "contractor_called": false,
+     "name": "The Linden Hotel",
+     "repair_minutes_needed": 0,
+     "repaired": false,
+     "reputation": 70,
+     "vip_arrived": false
+    }
+   },
+   {
+    "id": "policy-no-refunds",
+    "label": "Policy",
+    "props": {
+     "active": true,
+     "name": "No refunds"
+    }
+   },
+   {
+    "id": "policy-overtime",
+    "label": "Policy",
+    "props": {
+     "active": true,
+     "max_hours": 10,
+     "name": "Overtime cap"
+    }
+   },
+   {
+    "id": "res-202",
+    "label": "Reservation",
+    "props": {
+     "name": "Reservation 202",
+     "status": "booked",
+     "vip": true
+    }
+   },
+   {
+    "id": "res-203",
+    "label": "Reservation",
+    "props": {
+     "name": "Reservation 203",
+     "status": "booked",
+     "vip": true
+    }
+   },
+   {
+    "id": "res-204",
+    "label": "Reservation",
+    "props": {
+     "name": "Reservation 204",
+     "status": "booked",
+     "vip": true
+    }
+   },
+   {
+    "id": "room-201",
+    "label": "Room",
+    "props": {
+     "flooded": true,
+     "floor": 2,
+     "in_service": false,
+     "name": "Room 201",
+     "number": 201,
+     "suite": false
+    }
+   },
+   {
+    "id": "room-202",
+    "label": "Room",
+    "props": {
+     "flooded": true,
+     "floor": 2,
+     "in_service": false,
+     "name": "Room 202",
+     "number": 202,
+     "suite": false
+    }
+   },
+   {
+    "id": "room-203",
+    "label": "Room",
+    "props": {
+     "flooded": true,
+     "floor": 2,
+     "in_service": false,
+     "name": "Room 203",
+     "number": 203,
+     "suite": false
+    }
+   },
+   {
+    "id": "room-204",
+    "label": "Room",
+    "props": {
+     "flooded": true,
+     "floor": 2,
+     "in_service": false,
+     "name": "Room 204",
+     "number": 204,
+     "suite": false
+    }
+   },
+   {
+    "id": "room-301",
+    "label": "Room",
+    "props": {
+     "flooded": false,
+     "floor": 3,
+     "in_service": true,
+     "name": "Room 301",
+     "number": 301,
+     "suite": false
+    }
+   },
+   {
+    "id": "room-302",
+    "label": "Room",
+    "props": {
+     "flooded": false,
+     "floor": 3,
+     "in_service": true,
+     "name": "Room 302",
+     "number": 302,
+     "suite": false
+    }
+   },
+   {
+    "id": "room-303",
+    "label": "Room",
+    "props": {
+     "flooded": false,
+     "floor": 3,
+     "in_service": true,
+     "name": "Room 303",
+     "number": 303,
+     "suite": false
+    }
+   },
+   {
+    "id": "room-501",
+    "label": "Room",
+    "props": {
+     "flooded": false,
+     "floor": 5,
+     "in_service": true,
+     "name": "Suite 501",
+     "number": 501,
+     "suite": true
+    }
+   },
+   {
+    "id": "staff-desk",
+    "label": "Staff",
+    "props": {
+     "fatigue": 0,
+     "hours_worked": 6,
+     "name": "Front desk clerk",
+     "role": "front_desk"
+    }
+   },
+   {
+    "id": "staff-housekeeper",
+    "label": "Staff",
+    "props": {
+     "fatigue": 0,
+     "hours_worked": 6,
+     "name": "Housekeeper",
+     "role": "housekeeping"
+    }
+   },
+   {
+    "id": "staff-maintenance",
+    "label": "Staff",
+    "props": {
+     "fatigue": 0,
+     "hours_worked": 6,
+     "name": "Maintenance technician",
+     "role": "maintenance"
+    }
+   },
+   {
+    "id": "staff-manager",
+    "label": "Staff",
+    "props": {
+     "fatigue": 0,
+     "hours_worked": 6,
+     "name": "Duty manager",
+     "role": "manager"
+    }
+   }
+  ],
+  "relationships": [
+   {
+    "id": "5:rl-id:r1",
+    "source": "guest-lee",
+    "target": "room-203",
+    "type": "STAYS_IN"
+   },
+   {
+    "id": "5:rl-id:r10",
+    "source": "res-204",
+    "target": "room-204",
+    "type": "RESERVED"
+   },
+   {
+    "id": "5:rl-id:r11",
+    "source": "staff-manager",
+    "target": "hotel",
+    "type": "WORKS_AT"
+   },
+   {
+    "id": "5:rl-id:r12",
+    "source": "staff-desk",
+    "target": "hotel",
+    "type": "WORKS_AT"
+   },
+   {
+    "id": "5:rl-id:r13",
+    "source": "staff-housekeeper",
+    "target": "hotel",
+    "type": "WORKS_AT"
+   },
+   {
+    "id": "5:rl-id:r14",
+    "source": "staff-maintenance",
+    "target": "hotel",
+    "type": "WORKS_AT"
+   },
+   {
+    "id": "5:rl-id:r15",
+    "source": "hotel",
+    "target": "policy-no-refunds",
+    "type": "HAS_POLICY"
+   },
+   {
+    "id": "5:rl-id:r16",
+    "source": "hotel",
+    "target": "policy-overtime",
+    "type": "HAS_POLICY"
+   },
+   {
+    "id": "5:rl-id:r2",
+    "source": "guest-ana",
+    "target": "room-204",
+    "type": "STAYS_IN"
+   },
+   {
+    "id": "5:rl-id:r3",
+    "source": "guest-okafor",
+    "target": "room-301",
+    "type": "STAYS_IN"
+   },
+   {
+    "id": "5:rl-id:r4",
+    "source": "guest-duarte",
+    "target": "room-302",
+    "type": "STAYS_IN"
+   },
+   {
+    "id": "5:rl-id:r5",
+    "source": "guest-vip-lead",
+    "target": "res-202",
+    "type": "HOLDS"
+   },
+   {
+    "id": "5:rl-id:r6",
+    "source": "guest-vip-2",
+    "target": "res-203",
+    "type": "HOLDS"
+   },
+   {
+    "id": "5:rl-id:r7",
+    "source": "guest-vip-3",
+    "target": "res-204",
+    "type": "HOLDS"
+   },
+   {
+    "id": "5:rl-id:r8",
+    "source": "res-202",
+    "target": "room-202",
+    "type": "RESERVED"
+   },
+   {
+    "id": "5:rl-id:r9",
+    "source": "res-203",
+    "target": "room-203",
+    "type": "RESERVED"
+   }
+  ],
+  "timeline_id": "run-1-t1",
+  "turn": 0
+ }
+}

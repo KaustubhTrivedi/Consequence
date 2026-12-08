@@ -7,7 +7,6 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
 import {
-	fetchCalls,
 	fetchConversation,
 	fetchHistory,
 	fetchTimeline,
@@ -30,7 +29,13 @@ import {
 	toGraph,
 } from "#/showcase/hotel";
 import { matchJudgeSnapshot, snapshotRetryTarget } from "./judgeSnapshot";
-import { mergeGraphs, type PendingOffer, positionHeader } from "./position";
+import {
+	type LiveCall,
+	litIds,
+	mergeGraphs,
+	type PendingOffer,
+	positionHeader,
+} from "./position";
 import { useCascadePlayback } from "./useCascadePlayback";
 
 // These share the play screen's query keys, so the play view's own refresh after each Turn re-reads them too.
@@ -42,22 +47,35 @@ export function JudgeGraph({
 	timelineId,
 	sentences,
 	offer,
+	onLine,
 }: {
 	timelineId: string;
 	/** The decisions' own sentences by Action id, as the trainee heard them. */
 	sentences: Record<string, string>;
 	/** The Proposal the current call has open, as the play view last reported it. */
 	offer: PendingOffer | null;
+	/** The call going on now, as the play pane shows it. */
+	onLine: LiveCall | null;
 }) {
 	const status = useQuery({
 		queryKey: [...playKey(timelineId), "status"],
 		queryFn: () => fetchTimeline(timelineId),
 	});
-	const calls = useQuery({
-		queryKey: [...playKey(timelineId), "calls"],
-		queryFn: () => fetchCalls(timelineId),
-	});
-	const currentCall = calls.data?.current;
+	// Keyed on the call and the Proposal themselves, so a new transcript line or a repeated offer doesn't
+	// rebuild the graph.
+	const callId = onLine?.id;
+	const callCharacter = onLine?.character;
+	const callStatus = onLine?.status;
+	const currentCall = useMemo(
+		() =>
+			callId && callCharacter && callStatus
+				? { id: callId, character: callCharacter, status: callStatus }
+				: null,
+		[callId, callCharacter, callStatus],
+	);
+	const offerKey = offer ? JSON.stringify(offer) : "";
+	// biome-ignore lint/correctness/useExhaustiveDependencies: the offer is compared by content.
+	const openOffer = useMemo(() => offer, [offerKey]);
 	const world = useQuery({
 		queryKey: [...playKey(timelineId), "world"],
 		queryFn: () => fetchWorld(timelineId),
@@ -165,20 +183,14 @@ export function JudgeGraph({
 	);
 	// The current exchange stays lit under the ripple, and moves with each new call and offer.
 	const position = useMemo(
-		() => (shown ? exchangeFocus(currentCall, offer, shown.world) : null),
-		[shown, currentCall, offer],
+		() => (shown ? exchangeFocus(currentCall, openOffer, shown.world) : null),
+		[shown, currentCall, openOffer],
 	);
 	const playback = useCascadePlayback(turn?.action.id ?? null, stages.length);
 	const stage = stages[playback.active];
+	// The ripple's stages win over the call: what a later stage lights stays dark until it plays.
 	const highlighted = useMemo(
-		() => [
-			...new Set([
-				...(position?.highlight ?? []),
-				...stages
-					.slice(0, playback.active + 1)
-					.flatMap((step) => step.highlight),
-			]),
-		],
+		() => litIds(position?.highlight ?? [], stages, playback.active),
 		[position, stages, playback.active],
 	);
 	const graph = useMemo(() => {
@@ -228,14 +240,14 @@ export function JudgeGraph({
 	const gone =
 		turn && shown && playback.atEnd ? goneLinks(turn, shown.world) : [];
 
-	const header = positionHeader(status.data);
+	const header = positionHeader(status.data, JUDGE_COPY.scenarioFallback);
 	return (
 		<div className="flex h-full min-h-0 flex-col">
 			<header className="border-b bg-gray-50 px-4 py-2">
 				<h2 className="font-semibold">{header ?? JUDGE_COPY.loadingWorld}</h2>
 				{shown && (
 					<p className="text-sm text-gray-700">
-						{exchangeLine(currentCall, offer, shown.world)}
+						{exchangeLine(currentCall, openOffer, shown.world)}
 					</p>
 				)}
 			</header>

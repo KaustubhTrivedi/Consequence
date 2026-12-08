@@ -182,10 +182,22 @@ export function decisionOverlay(
 const EXCHANGE_HOPS = 2;
 
 /**
+ * What a Character's calls are about beyond its own links, by its entity uid. The maintenance technician
+ * calls about the burst pipe, and is linked only to the Hotel, so the flooded rooms are named here.
+ */
+const CALL_SUBJECTS: Record<string, (world: WorldView) => string[]> = {
+	"staff-maintenance": (world) =>
+		world.entities
+			.filter((e) => e.label === "Room" && e.props.flooded === true)
+			.map((e) => e.id),
+};
+
+/**
  * The exchange going on now, as judge mode lights it: the Character on the line (or ringing), the
  * Conversation node with its WITH edge, the guests, rooms and reservations the Character is linked to (its
  * outgoing links, two hops out, so a guest's room and a party lead's reserved room count; the Hotel, which
- * everyone links to, isn't followed further), and an open Proposal with the entities it names. A Proposal
+ * everyone links to, isn't followed further), what the Character calls about (the technician: the flooded
+ * rooms), and an open Proposal with the entities it names. A Proposal
  * isn't in the graph until it is agreed, so it is drawn with lower-case links that aren't relationship types.
  * Nothing when no call is ringing or open.
  */
@@ -210,6 +222,8 @@ export function exchangeFocus(
 			}
 			frontier = next;
 		}
+		for (const id of CALL_SUBJECTS[call.character]?.(world) ?? [])
+			involved.add(id);
 	}
 	const nodes: WorldNode[] = [
 		{
@@ -491,6 +505,8 @@ export const JUDGE_LEGEND = [
 /** What judge mode says, in the showcase's words. The engine's own terms stay in the components. */
 export const JUDGE_COPY = {
 	hotelName: "The Linden Hotel",
+	/** The Scenario's name when an older API doesn't send one. */
+	scenarioFallback: "Hotel Crisis",
 	title: "The Linden Hotel · judge mode",
 	intro:
 		"The shift on the left, the graph that runs it on the right. Every decision lights up its Cascade as a path through the hotel's graph: the decision, the consequences it caused, and the people and rooms they changed.",

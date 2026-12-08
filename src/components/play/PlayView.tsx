@@ -2,7 +2,11 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { PendingOffer } from "#/components/judge/position";
+import {
+	type LiveCall,
+	liveCall,
+	type PendingOffer,
+} from "#/components/judge/position";
 import {
 	fetchCalls,
 	fetchHistory,
@@ -48,6 +52,8 @@ interface PlayViewProps {
 	onDecision?: (actionId: string, sentence: string) => void;
 	/** Told of the Proposal each exchange leaves open in a call, or null (judge mode lights it on the graph). */
 	onOffer?: (offer: PendingOffer | null) => void;
+	/** Told of the call going on now as this screen shows it, or null (judge mode lights it on the graph). */
+	onCall?: (call: LiveCall | null) => void;
 }
 
 function TimelinePlay({
@@ -56,6 +62,7 @@ function TimelinePlay({
 	playingAgain,
 	onDecision,
 	onOffer,
+	onCall,
 }: PlayViewProps) {
 	const queryClient = useQueryClient();
 	const status = useQuery({
@@ -125,6 +132,17 @@ function TimelinePlay({
 	const { cards, close, dismiss } = useCallCards(
 		calls.isSuccess ? calls.data.current : undefined,
 	);
+	// The call going on now as this screen shows it: a call it closed is over before the server's next word.
+	const live = liveCall(
+		calls.isSuccess ? calls.data.current : undefined,
+		cards,
+		ended,
+	);
+	const liveKey = live ? `${live.id}|${live.character}|${live.status}` : "";
+	// biome-ignore lint/correctness/useExhaustiveDependencies: report only when the call itself changes, not each transcript line.
+	useEffect(() => {
+		onCall?.(live);
+	}, [liveKey]);
 	// The call the trainee just answered or placed: focus moves into it.
 	const [focusId, setFocusId] = useState<string | null>(null);
 	const names = useMemo(

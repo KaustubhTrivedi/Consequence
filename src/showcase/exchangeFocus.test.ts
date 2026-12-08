@@ -1,8 +1,15 @@
 /// <reference types="node" />
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import type { WorldView } from "#/lib/api";
-import { exchangeFocus, exchangeLine } from "./hotel.ts";
+import { litIds } from "#/components/judge/position.ts";
+import type { TurnRecord, WorldView } from "#/lib/api";
+import {
+	causalOverlay,
+	exchangeFocus,
+	exchangeLine,
+	judgeStages,
+} from "./hotel.ts";
 
 const entity = (id: string, label: string, name: string) => ({
 	id,
@@ -147,4 +154,135 @@ test("a Character missing from the world still shows its call, with no WITH edge
 	const focus = exchangeFocus(call("nobody", "open"), null, world);
 	assert.deepEqual(focus.highlight, ["conv-1"]);
 	assert.deepEqual(focus.edges, []);
+});
+
+// The API's world for a fresh Run, with the technician's burst-pipe call ringing; tests/test_judge_fixture.py
+// checks it against the real seeded world.
+const opening = JSON.parse(
+	readFileSync(
+		new URL("../../tests/fixtures/hotel-opening-world.json", import.meta.url),
+		"utf8",
+	),
+) as {
+	world: WorldView;
+	opening_call: { id: string; character: string; status: "ringing" };
+};
+
+test("the technician's opening call lights the flooded rooms it is about", () => {
+	const flooded = opening.world.entities
+		.filter((e) => e.props.flooded === true)
+		.map((e) => e.id);
+	assert.deepEqual(flooded, ["room-201", "room-202", "room-203", "room-204"]);
+	const focus = exchangeFocus(opening.opening_call, null, opening.world);
+	for (const id of ["staff-maintenance", "hotel", ...flooded])
+		assert.ok(focus.highlight.includes(id), id);
+	// Rooms that aren't flooded stay dim.
+	assert.ok(!focus.highlight.includes("room-301"));
+});
+
+test("another Character's call doesn't light the flooded rooms", () => {
+	const focus = exchangeFocus(
+		{ id: "conv-9", character: "staff-housekeeper", status: "open" },
+		null,
+		opening.world,
+	);
+	assert.ok(!focus.highlight.includes("room-201"));
+});
+
+// A relocation agreed in the call still going on: the world is read after it, so the call sees the
+// new STAYS_IN edge, which the ripple shows only at Direct effects.
+const moved: WorldView = {
+	...world,
+	turn: 2,
+	relationships: [
+		...world.relationships.filter((r) => r.id !== "r1"),
+		link("r9", "STAYS_IN", "guest-lee", "room-303"),
+	],
+};
+const relocation: TurnRecord = {
+	number: 2,
+	action: {
+		id: "action-2",
+		type: "relocate_guest",
+		params: { guest: "guest-lee", room: "room-303" },
+		input_text: null,
+		actor: "participant",
+		conversation_id: "conv-1",
+	},
+	cascade: [
+		{
+			id: "ev-1",
+			type: "guest_relocated",
+			summary: "Lee family moved to Room 303",
+			cause: "action-2",
+			chance: [],
+			changes: [
+				{
+					kind: "unlink",
+					entity: "guest-lee",
+					property: "STAYS_IN",
+					before: "room-203",
+					after: undefined,
+					relationship_id: "r1",
+				},
+				{
+					kind: "link",
+					entity: "guest-lee",
+					property: "STAYS_IN",
+					before: undefined,
+					after: "room-303",
+					relationship_id: "r9",
+				},
+			],
+		},
+		{
+			id: "ev-2",
+			type: "satisfaction_changed",
+			summary: "Lee family satisfaction rose",
+			cause: "ev-1",
+			chance: [],
+			changes: [],
+		},
+	],
+	rejected_before: [],
+	highlight: ["guest-lee", "room-303", "r9"],
+};
+
+test("Replay, Next stage and Show all keep a same-call decision's consequences in their stages", () => {
+	const callOn = {
+		id: "conv-1",
+		character: "guest-lee",
+		status: "open" as const,
+	};
+	const overlay = causalOverlay(relocation, callOn, moved);
+	const stages = judgeStages(relocation, overlay, moved);
+	assert.deepEqual(
+		stages.map((s) => s.label),
+		["Decision", "Direct effects", "Knock-on effects"],
+	);
+	const call = exchangeFocus(callOn, null, moved).highlight;
+	assert.ok(call.includes("r9"), "the call alone would light the new edge");
+
+	// Replay (stage 1): the call stays lit, the new edge and the Events wait for their stages.
+	const replay = litIds(call, stages, 0);
+	for (const id of [
+		"guest-lee",
+		"room-303",
+		"conv-1",
+		"conv-1:WITH",
+		"action-2",
+	])
+		assert.ok(replay.includes(id), id);
+	for (const id of ["r9", "ev-1", "ev-2"]) assert.ok(!replay.includes(id), id);
+
+	// Next stage: Direct effects light the edge.
+	const next = litIds(call, stages, 1);
+	assert.ok(next.includes("r9"));
+	assert.ok(next.includes("ev-1"));
+	assert.ok(!next.includes("ev-2"));
+
+	// Show all: everything, the call included.
+	const all = litIds(call, stages, stages.length - 1);
+	for (const id of [...call, ...stages.flatMap((s) => s.highlight)])
+		assert.ok(all.includes(id), id);
 });
