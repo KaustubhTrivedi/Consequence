@@ -17,8 +17,23 @@ const flagship: ScenarioSummary = {
 	flagship: true,
 };
 
-test("the offline catalog gives Hotel a startable card and shows a locked flagship slot", () => {
-	const cards = scenarioCards(undefined);
+test("the pending catalog has no cards before the server replies", () => {
+	assert.deepEqual(scenarioCards({ status: "pending" }), []);
+});
+
+test("a failed catalog gives Hotel a startable card without claiming the flagship is absent", () => {
+	const cards = scenarioCards({ status: "error" });
+	assert.deepEqual(cards.map(({ scenario, available }) => [scenario.title, available]), [
+		["Hotel Crisis", true],
+	]);
+	assert.equal(cards[0].scenario.estimated_minutes, 1);
+});
+
+test("a successful catalog without a flagship shows a locked flagship slot", () => {
+	const cards = scenarioCards({
+		status: "success",
+		data: [selectScenario(undefined)!],
+	});
 	assert.deepEqual(
 		cards.map(({ scenario, available }) => [scenario.title, available]),
 		[
@@ -30,10 +45,16 @@ test("the offline catalog gives Hotel a startable card and shows a locked flagsh
 });
 
 test("any registered flagship replaces the placeholder and is listed first", () => {
-	const hotel = scenarioCards(undefined)[1].scenario;
-	assert.deepEqual(scenarioCards([hotel, flagship]), [
+	const hotel = selectScenario(undefined)!;
+	assert.deepEqual(scenarioCards({ status: "success", data: [hotel, flagship] }), [
 		{ scenario: flagship, available: true },
 		{ scenario: hotel, available: true },
+	]);
+});
+
+test("a failed refresh preserves a known flagship while retry is available", () => {
+	assert.deepEqual(scenarioCards({ status: "error", data: [flagship] }), [
+		{ scenario: flagship, available: true },
 	]);
 });
 
@@ -50,7 +71,7 @@ test("legacy play and judge selections default to Hotel and keep the timeline", 
 });
 
 test("an explicit selection must be registered and a saved timeline takes precedence", () => {
-	const hotel = scenarioCards(undefined)[1].scenario;
+	const hotel = selectScenario(undefined)!;
 	const catalog = [hotel, flagship];
 	assert.equal(selectScenario(catalog, flagship.name), flagship);
 	assert.equal(selectScenario(catalog, hotel.name, flagship.name), flagship);

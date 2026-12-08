@@ -43,11 +43,11 @@ def test_selected_scenario_owns_its_runs_branches_and_calls_after_restart(tmp_pa
             for c in HOTEL.characters
         ),
     )
-    monkeypatch.setattr(api, "registered_scenarios", lambda: (HOTEL, second))
+    monkeypatch.setattr(api, "registered_scenarios", lambda: (second, HOTEL))
     path = tmp_path / "multiple-scenarios.rl"
 
     with TestClient(create_app(path)) as client:
-        assert client.get("/scenarios").json()[1] == {
+        assert client.get("/scenarios").json()[0] == {
             "name": second.name,
             "title": second.title,
             "description": second.description,
@@ -55,6 +55,7 @@ def test_selected_scenario_owns_its_runs_branches_and_calls_after_restart(tmp_pa
             "flagship": True,
         }
         assert client.post("/runs", json={"scenario": "unknown"}).status_code == 422
+        assert client.get("/characters").json()[0]["name"] == HOTEL.characters[0].name
         assert client.get("/characters", params={"scenario": second.name}).json()[0]["name"] == second.characters[0].name
         default = client.post("/runs", json={}).json()
         chosen = client.post("/runs", json={"scenario": second.name}).json()

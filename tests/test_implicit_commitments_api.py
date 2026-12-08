@@ -819,6 +819,33 @@ def test_concurrent_redemptions_of_the_same_read_back(tmp_path, monkeypatch, fir
         assert late.json()["detail"] == "This offer has already been redeemed."
 
 
+def test_implicit_say_reads_the_scenario_and_offer_snapshot_in_one_writer_job(tmp_path, monkeypatch):
+    provider = Judged([meal()], [verdict("unsure"), verdict("committed")])
+    app = create_app(tmp_path / "c.rl", provider=provider)
+    with TestClient(app) as client:
+        _, conversation = call(client)
+        assert say(client, conversation, MEAL_LINE)["proposal"]
+        store = app.state.store
+        offers = app.state.offers
+        order = []
+        run = store.run
+        attached = offers.attached
+
+        def count_job(work):
+            order.append("writer job")
+            return run(work)
+
+        def note_offer_read(*args, **kwargs):
+            order.append("offer check")
+            return attached(*args, **kwargs)
+
+        monkeypatch.setattr(store, "run", count_job)
+        monkeypatch.setattr(offers, "attached", note_offer_read)
+        response = say(client, conversation, "Yes.")
+        assert response["commitment"]["result"]["status"] == "accepted"
+        assert order[:3] == ["offer check", "writer job", "offer check"]
+
+
 def test_a_failure_after_recording_does_not_make_an_offer_retryable(tmp_path, monkeypatch):
     provider = Judged()
     app = create_app(tmp_path / "c.rl", provider=provider)
