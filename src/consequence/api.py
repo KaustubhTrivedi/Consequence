@@ -23,6 +23,7 @@ from consequence.character_service import save as save_exchange
 from consequence.character_service import Proposal as CharacterProposal
 from consequence.engine import (
     HUNG_UP,
+    AgreementSettled,
     SYSTEM,
     Accepted,
     BranchCreated,
@@ -31,6 +32,7 @@ from consequence.engine import (
     ConversationChanged,
     ConversationClosed,
     ConversationMismatch,
+    ConversationNotHeld,
     ConversationNotRinging,
     ConversationOpen,
     ConversationView,
@@ -59,9 +61,9 @@ from consequence.limits import DailyCapReached, LimitSettings, MeteredSpeech, Ra
 from consequence.llm import LLMProvider, ProviderUnavailable, default_provider, judge_provider
 from consequence.conversations import TIMELINE_ENDED, SpokenOutcome
 from consequence.offers import NotOffered, Offer, OfferConflict, ProposalOffers, normalised
-from consequence.scenario import PARTICIPANT, SuggestedAction
+from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
-from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, ScriptOutdated, play_next
+from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, ScriptOutdated, pending_offer, play_next
 from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider, check_voice_overrides
 from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
 
@@ -182,6 +184,10 @@ class ScriptedResult(SayResult):
     # True when the reply states an agreement (it needs an accepted Action) but no card was offered for it: the call
     # closed or moved on before the offer was published. The reply must not be played or shown as agreed.
     agreement_not_offered: bool = False
+    # True when this is the call's last scripted exchange again, not a new one: its agreement was never carried out
+    # (the call went on hold before it was confirmed, say), so it is offered again rather than skipped. Its lines
+    # are already in the Transcript, as its last two.
+    repeated: bool = False
 
 
 class Capabilities(BaseModel):
@@ -218,9 +224,12 @@ def create_app(
     provider: LLMProvider | None = None,
     speech: SpeechProvider | None = None,
     limits: UsageLimits | None = None,
+    scenario: Scenario | None = None,
 ) -> FastAPI:
+    # The Hotel unless a test gives another Scenario (read here, so a patched HOTEL is the one used).
+    scenario = scenario or HOTEL
     # Each Character's ELEVENLABS_VOICE_<UID> must be its own, or one variable would voice two Characters.
-    check_voice_overrides(character.entity for character in HOTEL.characters)
+    check_voice_overrides(character.entity for character in scenario.characters)
     llm = provider or default_provider()
     # The commitment judge may run a cheaper model (CONSEQUENCE_JUDGE_MODEL); an injected provider serves both.
     judge_llm = judge_provider() if provider is None else llm
@@ -233,7 +242,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         store = GraphStore(store_path)
-        app.state.engine = Engine(store, HOTEL)
+        app.state.engine = Engine(store, scenario)
         try:
             yield
         finally:
@@ -421,6 +430,7 @@ def create_app(
     def redeem(
         sim: Engine, timeline_id: str, conversation_id: str, offer_id: str | None, offer: Offer | None,
         params: dict[str, Any], input_text: str | None = None, spoken: SpokenOutcome | None = None,
+        activation: int | None = None,
     ) -> Accepted | Rejected:
         """Submit an offered Proposal with `params` as sent: the one path from a call into the engine, for a
         confirmed card and an implicit commitment alike. Raises NotOffered unless `offer` (the submit as read) is
@@ -430,7 +440,7 @@ def create_app(
             assert offer is not None  # reserve refuses a missing offer
             result = sim.submit(
                 timeline_id, offer.type, params, input_text, offer.actor, conversation_id,
-                reservation.generation, spoken, on_recorded=reservation.commit,
+                reservation.generation, spoken, on_recorded=reservation.commit, activation=activation,
             )
 
         if isinstance(result, Accepted) and result.ended:
@@ -467,7 +477,7 @@ def create_app(
             raise HTTPException(422, f"unknown conversation {body.conversation_id}") from err
         except (ConversationMismatch, ConversationChanged) as err:
             raise HTTPException(422, str(err)) from err
-        except (TimelineEnded, ConversationClosed) as err:
+        except (TimelineEnded, ConversationClosed, AgreementSettled) as err:
             raise HTTPException(409, str(err)) from err
         if isinstance(result, Accepted) and result.ended:
             # The ending Turn closed the Timeline's call.
@@ -540,9 +550,11 @@ def create_app(
 
     @app.get("/timelines/{timeline_id}/calls")
     def calls(timeline_id: str, request: Request) -> Calls:
-        """The light view's calls in one read: `current` (the open or ringing call, or null), `waiting` (the
-        Characters whose trigger is ready but who can't ring yet, in priority order) and `reachable` (every
-        Character, with `available` false while a call is going or once the Timeline has ended)."""
+        """The light view's calls in one read: `current` (the open call, else the first ringing in priority order,
+        or null), `waiting` (the other ringing callers, in priority order), `held` (the calls on hold), each queued
+        caller with its `conversation_id`, `since_turn` and `impatience`, and `reachable` (every Character, with
+        `available` false while a call is open, while that Character has a call ringing or held, or once the
+        Timeline has ended)."""
         try:
             return engine(request).calls(timeline_id)
         except UnknownTimeline as err:
@@ -562,7 +574,9 @@ def create_app(
 
     @app.post("/conversations/{conversation_id}/answer")
     def answer_conversation(conversation_id: str, request: Request) -> ConversationView:
-        """The Participant picks up a ringing call. 409 if it isn't ringing or its Timeline has ended."""
+        """The Participant picks up a ringing call, any one in the call queue. A call open at the time goes on hold
+        in the same write (it stays in the queue, its offers kept but not confirmable until it is resumed). 409 if it
+        isn't ringing or its Timeline has ended."""
         try:
             return engine(request).answer_conversation(conversation_id)
         except UnknownConversation as err:
@@ -570,18 +584,56 @@ def create_app(
         except (ConversationNotRinging, TimelineEnded) as err:
             raise HTTPException(409, str(err)) from err
 
+    @app.post("/conversations/{conversation_id}/hold")
+    def hold_conversation(conversation_id: str, request: Request) -> ConversationView:
+        """Put the open call on hold. It takes no lines, and its offers stay but can't be confirmed (409), until it is
+        resumed. 409 if it isn't open or its Timeline has ended."""
+        try:
+            return engine(request).hold_conversation(conversation_id)
+        except UnknownConversation as err:
+            raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+        except (ConversationClosed, TimelineEnded) as err:
+            raise HTTPException(409, str(err)) from err
+
+    @app.post("/conversations/{conversation_id}/resume")
+    def resume_conversation(conversation_id: str, request: Request) -> ConversationView:
+        """Take a call off hold; a call open at the time goes on hold in its place, in the same write. The held
+        call's offers stand again, each still redeemable once. 409 if it isn't on hold or its Timeline has ended."""
+        try:
+            return engine(request).resume_conversation(conversation_id)
+        except UnknownConversation as err:
+            raise HTTPException(404, f"unknown conversation {conversation_id}") from err
+        except (ConversationNotHeld, TimelineEnded) as err:
+            raise HTTPException(409, str(err)) from err
+
     @app.post("/conversations/{conversation_id}/decline")
     def decline_conversation(conversation_id: str, request: Request) -> ConversationView:
         """The Participant refuses a ringing call. The declined call stays recorded. 409 as for answering."""
+        sim = engine(request)
         try:
-            return engine(request).decline_conversation(conversation_id)
+            declined = sim.decline_conversation(conversation_id)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationNotRinging, TimelineEnded) as err:
+            # Not declined: a call answered since (from another view) keeps its offers. Only a call that has ended
+            # loses them.
+            if _ended(sim, conversation_id):
+                offers.retire(conversation_id)
             raise HTTPException(409, str(err)) from err
-        finally:
-            # Whatever happened after the decline committed, no offer outlives the call.
-            offers.retire(conversation_id)
+        except BaseException:
+            # The decline may have committed before something after it failed: retire only if the call has ended.
+            if _ended(sim, conversation_id):
+                offers.retire(conversation_id)
+            raise
+        # No offer outlives the call.
+        offers.retire(conversation_id)
+        return declined
+
+    def _ended(sim: Engine, conversation_id: str) -> bool:
+        try:
+            return sim.conversation(conversation_id).status == "closed"
+        except Exception:
+            return False
 
     def card(proposal: CharacterProposal | None, offer_id: str | None) -> ConversationProposal | None:
         if proposal is None or offer_id is None:
@@ -729,6 +781,7 @@ def create_app(
                     ids = sim.append_then(
                         conversation_id, [participant, TranscriptLine(draft.character, question)], draft.after,
                         publish_and_attach, allowed=(offer.type, offer.params, offer.actor),
+                        activation=snapshot.activation,
                     )
                 except ExchangeRefused as err:
                     reply = save_exchange(sim, draft)
@@ -750,10 +803,13 @@ def create_app(
         if pending is not None:
             offer_id = pending.offer_id
         else:
+            # Published only while the call is still in the activation the exchange began in: a stale commitment (the
+            # call was held and picked up again meanwhile) must not replace a card the call still offers.
             ids = sim.while_open(
                 conversation_id,
                 lambda: offers.publish(conversation_id, timeline_id, [offer], draft.after, observed_ids=offer_ids),
                 draft.after,
+                when=lambda now: now.activation == snapshot.activation,
             )
             if not ids:
                 raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
@@ -762,7 +818,18 @@ def create_app(
             (participant,), draft.character, commitments.done(offer, said),
             lambda reasons: wording.say_names(names, commitments.refused(reasons)),
         )
-        result = redeem(sim, timeline_id, conversation_id, offer_id, offer, offer.params, spoken=spoken)
+        # Committed only in the activation the exchange began in: a call held and picked up again since has moved on,
+        # and its reply was never heard (409, nothing recorded; a pending read-back stays for a fresh yes). If this
+        # commitment published its own offer and the Turn records nothing, the card it replaced is offered again.
+        try:
+            result = redeem(
+                sim, timeline_id, conversation_id, offer_id, offer, offer.params, spoken=spoken,
+                activation=snapshot.activation,
+            )
+        except BaseException:
+            if pending is None:
+                offers.restore(conversation_id, [offer_id])
+            raise
         if isinstance(result, Rejected):
             line, reasons = wording.say_names(names, commitments.refused(result.reasons)), result.reasons
         else:
@@ -816,6 +883,44 @@ def create_app(
             ) from err
         return finish(sim, conversation_id, timeline_id, reply)
 
+    def offering_unsettled(view: ConversationView, generation: int) -> bool:
+        """The scripted exchange saved at `generation` is still the call's last, and its agreement still unsettled."""
+        return len(view.transcript) == generation and view.transcript[-1].agreement == "offered"
+
+    def reoffer(sim: Engine, call: ConversationView) -> ScriptedResult | None:
+        """The call's last scripted agreement offered again, if it was never carried out (`scripted.pending_offer`):
+        the call went on hold between its exchange and the confirmation, or the confirmation was lost. Its offer is
+        published on the graph writer only while the call is open, its Transcript unchanged and its line still
+        offered, and never while a confirmation of it is in flight (OfferConflict). It is the same offer, with the same
+        id, as the exchange's own publication if that landed (one offer per scripted exchange), and the Turn checks the
+        line is still unsettled, so the agreement is redeemed at most once. Decided from `call`, the snapshot read for
+        this request."""
+        conversation_id = call.id
+        step = pending_offer(sim.scenario, call)
+        if step is None or step.proposal is None or step.actor is None:
+            return None
+        offer = normalised(sim.scenario, step.proposal.type, step.proposal.params, step.actor)
+        if offer is None:
+            return None
+        ids = sim.while_open(
+            conversation_id,
+            lambda: offers.publish(
+                conversation_id, call.timeline_id, [offer], step.generation, observed_ids=[], same_exchange=True
+            ),
+            step.generation,
+            when=lambda now: offering_unsettled(now, step.generation),
+        )
+        if not ids:
+            return None
+        return ScriptedResult(
+            participant=step.participant, reply=step.reply,
+            proposal=ConversationProposal(
+                type=offer.type, params=offer.params, actor=offer.actor, paraphrase=step.proposal.paraphrase,
+                offer_id=ids[0],
+            ),
+            ended=False, close_reason=None, remaining=step.remaining, repeated=True,
+        )
+
     @app.post("/conversations/{conversation_id}/scripted/next")
     def scripted_next(conversation_id: str, request: Request) -> ScriptedResult:
         """Scripted mode: play the Character's next scripted exchange into the Transcript. Never calls the LLM.
@@ -828,8 +933,15 @@ def create_app(
         """
         sim = engine(request)
         try:
-            step = play_next(sim, conversation_id, track_agreement=True)
+            # One snapshot decides whether to offer the last agreement again or to play on: the exchange is saved only
+            # if the Transcript is still exactly as read, so a concurrent Next can't make this one skip an agreement.
             call = sim.conversation(conversation_id)
+            if pending_offer(sim.scenario, call) is not None:
+                again = reoffer(sim, call)
+                if again is None:
+                    raise ConversationChanged(f"conversation {conversation_id} changed while this step was in progress")
+                return again
+            step = play_next(sim, conversation_id, track_agreement=True, snapshot=call)
         except UnknownConversation as err:
             raise HTTPException(404, f"unknown conversation {conversation_id}") from err
         except (ConversationClosed, ConversationChanged, ScriptExhausted, ScriptDiverged, ScriptOutdated) as err:
@@ -837,14 +949,29 @@ def create_app(
             raise CodedHTTPError(409, str(err), code) from err
         except NoScript as err:
             raise HTTPException(422, str(err)) from err
+        except OfferConflict as err:
+            raise HTTPException(409, str(err)) from err
         offer = (
             normalised(sim.scenario, step.proposal.type, step.proposal.params, step.actor)
             if step.proposal and step.actor
             else None
         )
-        # As for `say`: an offer that lands after a later exchange's, or after the call closed, was never made.
-        ids = publish(sim, conversation_id, call.timeline_id, [offer] if offer else [], step.generation)
+        # As for `say`: an offer that lands after a later exchange's, or after the call closed, was never made. A
+        # scripted agreement's offer is also made only while its line is still unsettled (a re-offer may have carried
+        # it out first), and shares one id with any re-offer of the same exchange.
+        made = [offer] if offer else []
+        ids = sim.while_open(
+            conversation_id,
+            lambda: offers.publish(conversation_id, call.timeline_id, made, step.generation, same_exchange=True),
+            step.generation,
+            when=(lambda now: offering_unsettled(now, step.generation)) if offer else None,
+        )
         offer_id = ids[0] if ids else None
+        settled = False
+        if offer and offer_id is None:
+            # Not offered by this request: carried out already through a re-offer, or the call moved on.
+            last = sim.conversation(conversation_id).transcript
+            settled = len(last) >= step.generation and last[step.generation - 1].agreement == "agreed"
         proposal = ConversationProposal(
             type=offer.type, params=offer.params, actor=offer.actor, paraphrase=step.proposal.paraphrase,
             offer_id=offer_id,
@@ -856,12 +983,13 @@ def create_app(
             ended=False,
             close_reason=None,
             remaining=step.remaining,
-            agreement_not_offered=step.proposal is not None and proposal is None,
+            agreement_not_offered=step.proposal is not None and proposal is None and not settled,
         )
 
     @app.post("/conversations/{conversation_id}/close")
     def close_conversation(conversation_id: str, request: Request) -> ConversationView:
-        """The Participant hangs up. The call's offered Proposals go with it, and none can be offered after."""
+        """The Participant hangs up an open call, or one on hold. The call's offered Proposals go with it, and none
+        can be offered after."""
         try:
             return engine(request).close_conversation(conversation_id, HUNG_UP)
         except UnknownConversation as err:

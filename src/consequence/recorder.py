@@ -118,7 +118,12 @@ class TurnRecorder:
                 }
                 if other != a.entity:
                     self._affect(event_id, other, swapped)
-        self._events.append(CascadeEvent(event_id, spec.type, spec.summary, cause_id, applied, chance or []))
+        if spec.origin is not None:
+            self._tx.execute(
+                "MATCH (e:Event {id: $event}), (origin:Event {id: $origin}) CREATE (e)-[:ORIGINATED_IN]->(origin)",
+                {"event": event_id, "origin": spec.origin.id},
+            )
+        self._events.append(CascadeEvent(event_id, spec.type, spec.summary, cause_id, applied, chance or [], spec.origin))
         return event_id
 
     def _affect(self, event_id: str, uid: str, props: dict[str, Any]) -> None:

@@ -10,6 +10,7 @@ from consequence.results import (
     AppliedChange,
     CascadeEvent,
     ChanceOutcome,
+    EventReference,
     Explanation,
     History,
     RejectedRecord,
@@ -42,19 +43,16 @@ def read_history(tx: Transaction, timeline_id: str) -> History:
         event_rows = tx.execute(
             "MATCH (e:Event)-[:IN_TURN]->(turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}), "
             "(e)-[:CAUSED_BY]->(c) WHERE turn.number >= $lo AND turn.number <= $hi "
+            "OPTIONAL MATCH (e)-[:ORIGINATED_IN]->(origin:Event) "
             "RETURN turn.id AS turn_id, e.id AS id, e.type AS type, e.summary AS summary, "
-            "c.id AS cause, e.chance_json AS chance ORDER BY turn.number, e.seq",
+            "c.id AS cause, e.chance_json AS chance, origin.id AS origin, origin.summary AS origin_summary "
+            "ORDER BY turn.number, e.seq",
             params,
         )
         changes = changes_by_event(tx, [row["id"] for row in event_rows])
         cascades: dict[str, list[CascadeEvent]] = {}
         for row in event_rows:
-            cascades.setdefault(row["turn_id"], []).append(
-                CascadeEvent(
-                    row["id"], row["type"], row["summary"], row["cause"], changes.get(row["id"], []),
-                    chance_from_json(row["chance"]),
-                )
-            )
+            cascades.setdefault(row["turn_id"], []).append(_event(row, changes))
         # Attempts made before Turn lo up to those before the segment's last Turn belong to it;
         # later ones happened after the fork, in the parent only.
         first, last_attempt = attempts[t]
@@ -127,8 +125,9 @@ def explain_event(tx: Transaction, event_id: str) -> Explanation:
     while True:
         rows = tx.execute(
             "MATCH (e:Event {id: $id})-[:CAUSED_BY]->(c) "
+            "OPTIONAL MATCH (e)-[:ORIGINATED_IN]->(origin:Event) "
             "RETURN e.id AS id, e.type AS type, e.summary AS summary, c.id AS cause, labels(c) AS labels, "
-            "e.chance_json AS chance",
+            "e.chance_json AS chance, origin.id AS origin, origin.summary AS origin_summary",
             {"id": current},
         )
         if not rows:
@@ -139,16 +138,18 @@ def explain_event(tx: Transaction, event_id: str) -> Explanation:
         current = rows[0]["cause"]
     chain_rows.reverse()
     changes = changes_by_event(tx, [row["id"] for row in chain_rows])
-    chain = [
-        CascadeEvent(
-            r["id"], r["type"], r["summary"], r["cause"], changes.get(r["id"], []),
-            chance_from_json(r["chance"]),
-        )
-        for r in chain_rows
-    ]
+    chain = [_event(row, changes) for row in chain_rows]
     [a] = tx.execute(f"MATCH (a:Action {{id: $id}}) RETURN {ACTION_FIELDS}", {"id": chain[0].cause})
     action = _with_conversation(action_record(a), agreed_in(tx, [a["id"]]))
     return Explanation(event_id, action, chain, highlight(chain))
+
+
+def _event(row: dict[str, Any], changes: dict[str, list[AppliedChange]]) -> CascadeEvent:
+    origin = EventReference(row["origin"], row["origin_summary"]) if row["origin"] is not None else None
+    return CascadeEvent(
+        row["id"], row["type"], row["summary"], row["cause"], changes.get(row["id"], []),
+        chance_from_json(row["chance"]), origin,
+    )
 
 
 # What every read of an Action node `a` returns, for action_record() and rejected_record().

@@ -218,7 +218,12 @@ def test_next_is_refused_unless_the_call_is_open_and_has_script_left(tmp_path):
         client.post(f"/conversations/{conversation}/answer")
         assert client.post("/conversations/nope/scripted/next").status_code == 404
         for _ in range(2):
-            assert client.post(f"/conversations/{conversation}/scripted/next").status_code == 200
+            step = client.post(f"/conversations/{conversation}/scripted/next")
+            assert step.status_code == 200
+        # The last exchange's agreement was never confirmed: it is offered again rather than skipped.
+        again = client.post(f"/conversations/{conversation}/scripted/next").json()
+        assert (again["repeated"], again["proposal"]["type"]) == (True, step.json()["proposal"]["type"])
+        assert confirm(client, timeline, conversation, again["proposal"]).json()["status"] == "accepted"
         exhausted = client.post(f"/conversations/{conversation}/scripted/next")
         assert (exhausted.status_code, exhausted.json()["code"]) == (409, "exhausted")
         assert "played in full" in exhausted.json()["detail"]
@@ -231,7 +236,7 @@ def test_next_says_stale_when_another_line_got_in_first(tmp_path, monkeypatch):
     from consequence import api
     from consequence.engine import ConversationChanged
 
-    def raced(engine, conversation_id, track_agreement=False):
+    def raced(engine, conversation_id, track_agreement=False, snapshot=None):
         raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
 
     monkeypatch.setattr(api, "play_next", raced)
@@ -413,3 +418,135 @@ def test_a_branch_forked_at_the_turn_a_refusal_followed_sees_the_line_only_as_of
 
         inherited = [c for c in client.app.state.engine.conversations(branch) if c.id == conversation]
         assert [x.agreement for x in inherited[0].transcript] == [None, None, None, "offered"]
+
+
+def test_scripted_shift_follows_the_promised_suite_from_booking_to_late_checkin(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline = client.post("/runs", json={"seed": 11}).json()["timeline_id"]
+        turns = []
+        stages = []
+        # Take whoever is presented next, until the shift ends or nobody rings: no fixed call order or count.
+        while turns == [] or not turns[-1]["ended"]:
+            call = client.get(f"/timelines/{timeline}/calls").json()["current"]
+            assert call is not None and call["status"] == "ringing", call
+            stages.append((call["character"], call["after_turn"]))
+            if call["character"] == "staff-housekeeper":
+                assert "Suite 501" in call["opening_reason"]
+            url = f"/conversations/{call['id']}"
+            assert client.post(f"{url}/answer").status_code == 200
+            while True:
+                step, result = _play_exchange(client, timeline, call["id"])
+                if result is not None:
+                    turns.append(result)
+                if step["remaining"] == 0:
+                    break
+            if not turns[-1]["ended"]:
+                assert client.post(f"{url}/close").status_code == 200
+
+        # Each rang when its trigger became ready and waited in the queue: the Lees with the technician at Turn 0, the
+        # lead after Turn 1. Presented in priority order as the line freed.
+        assert stages == [("staff-maintenance", 0), ("guest-lee", 0), (LEAD, 1), ("staff-housekeeper", 5)]
+        assert len(turns) == 8
+        assert [turn["ended"] for turn in turns] == [False] * 7 + [True]
+        promise = next(e for e in turns[4]["cascade"] if e["type"] == "room_change_accepted")
+        assert {e["type"] for e in turns[5]["cascade"]} >= {"vip_party_arrived", "vip_checkin_waiting"}
+        delayed = next(e for e in turns[6]["cascade"] if e["type"] == "vip_checkin_delayed")
+        clock = next(e for e in turns[6]["cascade"] if e["type"] == "clock_advanced")
+        loss = next(e for e in turns[6]["cascade"] if e["cause"] == delayed["id"])
+        assert clock["cause"] == turns[6]["action_id"]
+        assert delayed["cause"] == clock["id"]
+        assert delayed["origin"] == {"id": promise["id"], "summary": promise["summary"]}
+        explanation = client.get(f"/events/{loss['id']}/explain").json()
+        assert [event["id"] for event in explanation["chain"]] == [clock["id"], delayed["id"], loss["id"]]
+        assert explanation["chain"][1]["origin"] == delayed["origin"]
+        assert loss["changes"][0]["after"] - loss["changes"][0]["before"] == -15
+        assert "res-202" in turns[6]["highlight"]
+        assert {e["type"] for e in turns[7]["cascade"]} >= {"overtime_incurred", "staff_fatigued", "vip_reservation_resolved"}
+        assert turns[7]["end_reason"] == "Wedding party check-in finished at T+80 min"
+
+        engine = client.app.state.engine
+        rows = engine._store.run(lambda tx: tx.execute(
+            "MATCH (:Event {id: $delayed})-[:ORIGINATED_IN]->(promise:Event {id: $promise}) "
+            "MATCH (promise)-[:AFFECTED]->(res:Reservation)"
+            "<-[:AFFECTED]-(delayed:Event {id: $delayed}) "
+            "RETURN DISTINCT res.uid AS reservation, res.waiting_minutes AS minutes, res.status AS status",
+            {"promise": promise["id"], "delayed": delayed["id"]},
+        ))
+        assert [dict(row) for row in rows] == [{"reservation": "res-202", "minutes": 10, "status": "honoured"}]
+
+
+def _shift_at_housekeeping(client):
+    timeline = client.post("/runs", json={"seed": 11}).json()["timeline_id"]
+    for _ in range(3):
+        call = client.get(f"/timelines/{timeline}/conversation").json()
+        url = f"/conversations/{call['id']}"
+        assert client.post(f"{url}/answer").status_code == 200
+        while True:
+            step, _ = _play_exchange(client, timeline, call["id"])
+            if step["remaining"] == 0:
+                break
+        assert client.post(f"{url}/close").status_code == 200
+    current = client.get(f"/timelines/{timeline}/conversation").json()
+    assert (current["character"], current["after_turn"], current["status"]) == ("staff-housekeeper", 5, "ringing")
+    return timeline, current["id"]
+
+
+def _play_exchange(client, timeline, conversation):
+    response = client.post(f"/conversations/{conversation}/scripted/next")
+    assert response.status_code == 200, response.text
+    step = response.json()
+    if offer := step["proposal"]:
+        result = confirm(client, timeline, conversation, offer)
+        assert result.status_code == 200, result.text
+        assert result.json()["status"] == "accepted", result.text
+        return step, result.json()
+    return step, None
+
+
+def test_a_housekeeping_callback_can_resume_after_the_lees_used_the_regular_hours(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline, incoming = _shift_at_housekeeping(client)
+        assert client.post(f"/conversations/{incoming}/answer").status_code == 200
+        _play_exchange(client, timeline, incoming)
+        service, result = _play_exchange(client, timeline, incoming)
+        assert service["proposal"]["params"]["task"] == "guest_services"
+        assert (result["sim_time"], result["ended"]) == (60, False)
+        assert client.post(f"/conversations/{incoming}/close").status_code == 200
+
+        redial = client.post(f"/timelines/{timeline}/conversations", json={"character": "staff-housekeeper"})
+        assert redial.status_code == 201, redial.text
+        callback = redial.json()["id"]
+        step, _ = _play_exchange(client, timeline, callback)
+        assert (step["proposal"]["type"], step["remaining"]) == ("override_policy", 1)
+        assert len(_lines(client, callback)) == 2
+        assert "script_index" not in _lines(client, callback)[0]
+
+    # The skipped prefix survives a process restart. The callback continues from the agreed cap lift.
+    with make_client(tmp_path) as client:
+        step, result = _play_exchange(client, timeline, callback)
+        assert step["proposal"]["params"]["task"] == "prepare_room"
+        assert (result["sim_time"], result["ended"]) == (80, True)
+        assert client.get(f"/timelines/{timeline}/score").json()["provisional"] is False
+
+
+def test_declining_housekeeping_before_arrival_leaves_the_checkin_hold_trigger_ready(tmp_path):
+    with make_client(tmp_path) as client:
+        timeline, first = _shift_at_housekeeping(client)
+        assert client.post(f"/conversations/{first}/decline").status_code == 200
+        url = f"/timelines/{timeline}"
+        assert client.get(f"{url}/calls").json()["current"] is None
+        opened = client.post(f"{url}/conversations", json={"character": "guest-lee"}).json()
+        result = client.post(f"{url}/actions", json={
+            "type": "compensate_guest", "params": {"guest": "guest-lee", "kind": "meal", "amount": 10},
+        }).json()
+        assert (result["sim_time"], result["ended"]) == (60, False)
+        waiting = client.get(f"{url}/calls").json()["waiting"]
+        assert [(caller["uid"], caller["opening_reason"]) for caller in waiting] == [
+            ("staff-housekeeper", "The wedding party is waiting at the desk for Suite 501. Check-in closes in 20 minutes"),
+        ]
+        assert client.post(f"/conversations/{opened['id']}/close").status_code == 200
+        second = client.get(f"{url}/calls").json()["current"]
+        assert (second["character"], second["status"], second["after_turn"]) == ("staff-housekeeper", "ringing", 6)
+        assert second["id"] != first
+        assert client.post(f"/conversations/{second['id']}/decline").status_code == 200
+        assert client.get(f"{url}/calls").json()["current"] is None

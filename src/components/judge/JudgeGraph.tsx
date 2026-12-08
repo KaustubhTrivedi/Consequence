@@ -7,11 +7,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ClientWorldGraph } from "#/components/graph/ClientWorldGraph";
 import {
+	fetchCalls,
 	fetchConversation,
 	fetchHistory,
 	fetchTimeline,
 	fetchWorld,
 } from "#/lib/api";
+import { queueEntries } from "#/lib/callQueue";
 import {
 	actorName,
 	causalDepth,
@@ -26,8 +28,16 @@ import {
 	JUDGE_COPY,
 	JUDGE_LEGEND,
 	judgeStages,
+	MINUTES_PER_TURN,
 	toGraph,
 } from "#/showcase/hotel";
+import {
+	type CallsRefetch,
+	callsAtTurn,
+	nextCallsRefetch,
+	queueCaption,
+	queueIds,
+} from "./callQueue";
 import { matchJudgeSnapshot, snapshotRetryTarget } from "./judgeSnapshot";
 import {
 	type LiveCall,
@@ -188,11 +198,43 @@ export function JudgeGraph({
 	);
 	const playback = useCascadePlayback(turn?.action.id ?? null, stages.length);
 	const stage = stages[playback.active];
+	// The current exchange plus the ripple so far; the camera follows this, never a caller waiting across the hotel.
 	// The ripple's stages win over the call: what a later stage lights stays dark until it plays.
-	const highlighted = useMemo(
+	const exchange = useMemo(
 		() => litIds(position?.highlight ?? [], stages, playback.active),
 		[position, stages, playback.active],
 	);
+	// The callers kept waiting in the call queue (ringing or on hold), read with the play screen's own query.
+	const calls = useQuery({
+		queryKey: [...playKey(timelineId), "calls"],
+		queryFn: () => fetchCalls(timelineId),
+	});
+	// An ended shift's queue is empty on the server.
+	// Paired with the snapshot on screen, so the caption and lit callers never get ahead of the ripple.
+	const shownTurn = shown?.world.turn;
+	// A queue read before the Turn on screen is read again, so it doesn't stay hidden until the next refresh.
+	// Bounded per Turn gap, and not while the query is failing: an outage doesn't turn into a request loop.
+	const { refetch: refetchCalls } = calls;
+	const callsTurn = calls.data?.turn;
+	const callsFetching = calls.fetchStatus !== "idle";
+	const callsFailed = calls.isError;
+	const lastRefetch = useRef<CallsRefetch | null>(null);
+	useEffect(() => {
+		const next = nextCallsRefetch(lastRefetch.current, {
+			callsTurn,
+			shownTurn,
+			fetching: callsFetching,
+			failed: callsFailed,
+		});
+		if (!next) return;
+		lastRefetch.current = next;
+		void refetchCalls({ cancelRefetch: false });
+	}, [callsFetching, callsFailed, callsTurn, shownTurn, refetchCalls]);
+	const waiting = useMemo(
+		() => queueEntries(callsAtTurn(calls.data, shownTurn) ?? undefined),
+		[calls.data, shownTurn],
+	);
+	const waitingCaption = queueCaption(waiting, MINUTES_PER_TURN);
 	const graph = useMemo(() => {
 		if (!shown) return null;
 		const merged = mergeGraphs(
@@ -212,10 +254,21 @@ export function JudgeGraph({
 		);
 		return { nodes, edges: merged.edges };
 	}, [shown, overlay, position, stages]);
+	// The current exchange and the ripple, with the waiting and held callers lit beside them. Every one of them follows
+	// the same staging rule: what a later stage lights (a caller's impatience included) stays dark until it plays.
+	const highlighted = useMemo(() => {
+		const drawn = new Set(graph?.nodes.map((n) => n.id));
+		return litIds(
+			[...(position?.highlight ?? []), ...queueIds(waiting, drawn)],
+			stages,
+			playback.active,
+		);
+	}, [graph, position, stages, playback.active, waiting]);
+	// The zoom follows the exchange and the ripple alone, so a caller waiting across the hotel doesn't pull the camera away.
 	const focusIds = useMemo(() => {
 		const nodes = new Set(graph?.nodes.map((n) => n.id));
-		return highlighted.filter((id) => nodes.has(id));
-	}, [graph, highlighted]);
+		return exchange.filter((id) => nodes.has(id));
+	}, [graph, exchange]);
 
 	const sentence =
 		turn && shown
@@ -388,6 +441,9 @@ export function JudgeGraph({
 				>
 					{caption}
 				</p>
+				{waitingCaption && (
+					<p className="text-sm text-amber-900">{waitingCaption}</p>
+				)}
 				{shown && turn && (
 					<>
 						{turn.cascade.length > 0 && (

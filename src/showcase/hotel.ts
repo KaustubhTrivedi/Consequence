@@ -13,6 +13,7 @@ import {
 	type EntityView,
 	PARTICIPANT,
 	type PropValue,
+	type TimelineStatus,
 	type TurnRecord,
 	type WorldView,
 } from "#/lib/api";
@@ -328,7 +329,7 @@ export function affectedEntities(event: CascadeEvent): string[] {
  * The causal path of one Turn as the graph holds it: the decision (with its Character and call, see
  * decisionOverlay), then each Event of its Cascade as `(:Event)-[:CAUSED_BY]->(its cause)` and
  * `(:Event)-[:AFFECTED]->(each entity it changed)`. Drawn for the selected Turn only. Events are labelled by
- * their summary, shortened; effects on entities not in this graph are left out.
+ * their summary, shortened. An origin from a prior Turn appears alongside the Event that depends on it.
  */
 export function causalOverlay(
 	turn: Pick<TurnRecord, "action" | "cascade">,
@@ -354,6 +355,24 @@ export function causalOverlay(
 				target: event.cause,
 				label: "CAUSED_BY",
 			});
+		if (event.origin) {
+			const { id, summary } = event.origin;
+			if (!eventIds.has(id) && !nodes.some((node) => node.id === id)) {
+				nodes.push({
+					id,
+					band: "Event",
+					label: shortSummary(summary),
+					kind: "Earlier event",
+					fill: COLORS.event,
+				});
+			}
+			edges.push({
+				id: `${event.id}:ORIGINATED_IN`,
+				source: event.id,
+				target: id,
+				label: "ORIGINATED_IN",
+			});
+		}
 		for (const uid of affectedEntities(event))
 			if (known.has(uid))
 				edges.push({
@@ -430,7 +449,13 @@ export function judgeStages(
 	for (const entity of world.entities) {
 		if (targets.has(entity.id)) decision.highlight.push(entity.id);
 	}
+	const originIds = new Set(
+		overlay.edges
+			.filter((edge) => edge.label === "ORIGINATED_IN")
+			.map((edge) => edge.target),
+	);
 	for (const node of overlay.nodes) {
+		if (originIds.has(node.id) && !stageByEvent.has(node.id)) continue;
 		(stageByEvent.get(node.id) ?? decision).highlight.push(node.id);
 	}
 	for (const edge of overlay.edges) {
@@ -589,6 +614,9 @@ export function describeChance(outcome: ChanceOutcome): string {
 /** Simulated minutes after the pipe burst at which the VIP wedding party checks in. The Hotel Scenario's own number. */
 export const PARTY_ARRIVES_AT = 60;
 
+/** Simulated minutes each decision (Turn) moves the Hotel's clock on: how long a caller in the queue waits per Turn. */
+export const MINUTES_PER_TURN = 10;
+
 /** The wording of the play screen: the title page, the clock and the key facts. Hotel words stay out of the components. */
 export const PLAY_COPY = {
 	title: "The Linden Hotel",
@@ -598,12 +626,36 @@ export const PLAY_COPY = {
 	clockUnit: "min since the pipe burst",
 	partyIn: (minutes: number) => `The wedding party arrives in ${minutes} min`,
 	partyArrived: "The wedding party has arrived",
+	checkinClosesIn: (minutes: number) => `Check-in closes in ${minutes} min`,
 	factLabels: {
 		budget: "Budget",
 		roomsOut: "Rooms out of service",
 		guestsStranded: "Guests stranded in flooded rooms",
 	},
 } as const;
+
+/** What deadline the guest-facing and developer clocks can assert from the current world. */
+export function hotelClock(
+	status: Pick<TimelineStatus, "status" | "sim_time" | "turn">,
+	world?: WorldView,
+): string {
+	const untilArrival = PARTY_ARRIVES_AT - status.sim_time;
+	if (untilArrival > 0) return PLAY_COPY.partyIn(untilArrival);
+	if (
+		status.status === "active" &&
+		world?.turn === status.turn &&
+		world.entities.some(
+			(entity) =>
+				entity.label === "Reservation" && entity.props.checkin_waiting === true,
+		)
+	) {
+		const deadline = world.entities.find((entity) => entity.id === "hotel")
+			?.props.checkin_deadline;
+		if (typeof deadline === "number" && deadline > status.sim_time)
+			return PLAY_COPY.checkinClosesIn(deadline - status.sim_time);
+	}
+	return PLAY_COPY.partyArrived;
+}
 
 /** The technical check on the start screens (play and judge): server, voice, model and microphone. */
 export const PREFLIGHT_COPY = {

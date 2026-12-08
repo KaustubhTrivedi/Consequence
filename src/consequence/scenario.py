@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from pydantic import BaseModel
 
 if TYPE_CHECKING:
-    from consequence.results import History
+    from consequence.results import EventReference, History
 
 
 @dataclass(frozen=True)
@@ -74,11 +74,22 @@ class EventSpec:
     summary: str
     changes: list[Change] = field(default_factory=list)
     data: dict[str, Any] = field(default_factory=dict)
+    # An earlier Event the current Cascade depends on, alongside its immediate cause.
+    origin: "EventReference | None" = None
 
 
 # The Event the engine emits at the end of every accepted Turn's Cascade. Rules react to it
 # like any other Event; its data carries `sim_time` (the new time) and `step`.
 CLOCK_ADVANCED = "clock_advanced"
+
+# The Event the engine records on every accepted Turn for each caller still waiting in the call queue (a call
+# ringing behind the current one, or on hold), when the Scenario's callers grow impatient. It follows the clock Event
+# (its cause), raises the Character entity's IMPATIENCE property by one, links to the waiting Conversation with
+# KEPT_WAITING, and Rules react to it like any other Event. Its data carries `character`, `conversation`, `status`
+# ("ringing" or "held") and `impatience` (the new value).
+CALLER_WAITING = "caller_waiting"
+# The Character entity property the engine counts a caller's impatience in: the Turns it has spent waiting or on hold.
+IMPATIENCE = "impatience"
 
 # The Event the engine records when an effect or Rule drew a chance but returned no Event, so a
 # draw that didn't come off is still visible. It carries the Chance Outcomes and changes nothing.
@@ -103,6 +114,10 @@ class WorldReader(Protocol):
 
     def related(self, uid: str, rel_type: str, *, incoming: bool = False) -> list[str]:
         """Uids at the other end of `rel_type` relationships, in uid order."""
+        ...
+
+    def latest_event(self, event_type: str, affected: str) -> "EventReference | None":
+        """Find the latest matching Event in this Timeline's history, including inherited Turns."""
         ...
 
     def chance(self, probability: float, label: str) -> bool:
@@ -218,6 +233,16 @@ class ScriptedExchange:
     # Why the exchange's lines no longer fit the world as it stands (they state facts that have changed), or None
     # when they still do. Scripted mode won't play an outdated exchange. None: the lines always fit.
     outdated: Callable[[WorldReader], str | None] | None = None
+    # When a fresh call may skip this exchange after its guard fails.
+    skip_if_outdated_at_start: Callable[[WorldReader], bool] | None = None
+
+
+@dataclass(frozen=True)
+class CallTrigger:
+    """A reason for a Character to ring, with a key that can be used once per Timeline."""
+
+    key: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -236,8 +261,8 @@ class Character:
     # What the Character knows, written by the Scenario from the world as it stands and the Timeline's history
     # (inherited Turns included). None: it knows nothing beyond its persona.
     briefing: Callable[[WorldReader, "History"], str] | None = None
-    # Why the Character rings the Participant now, or None. None: it never rings first.
-    opening_trigger: Callable[[WorldReader], str | None] | None = None
+    # Why the Character rings now, or None. A plain reason uses the Character's default trigger key.
+    opening_trigger: Callable[[WorldReader], str | CallTrigger | None] | None = None
     # The plain-text recap shown after a Conversation closes. None: the engine's default.
     # Receives the world as it stands when the call closes and the call's agreed Actions, in order.
     recap: Callable[[WorldReader, list[AgreedAction]], str] | None = None
@@ -282,6 +307,9 @@ class Scenario:
     objectives: tuple[Objective, ...] = ()
     # The personas the Participant can deal with, each speaking for one world entity.
     characters: tuple[Character, ...] = ()
+    # Whether callers kept waiting grow impatient: each accepted Turn records a CALLER_WAITING Event for every call
+    # still ringing behind the current one or on hold. False: waiting changes nothing in the world.
+    callers_grow_impatient: bool = False
     # An Action in plain words, as a phrase without its subject ("move the guest to Room 3"), from the world, the
     # Action type, its validated params, who would perform it, and who says it: a Character's entity uid (which may
     # speak of itself as "me"), or None for the light view. The engine puts "you'll", "I'll" or a name in front when

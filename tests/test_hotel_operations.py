@@ -5,12 +5,13 @@ import pytest
 from consequence.engine import Accepted, Engine, Rejected
 from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL
+from idling import PATIENT_HOTEL
 
 
 @pytest.fixture
 def game(tmp_path):
     store = GraphStore(tmp_path / "hotel-ops.rl")
-    engine = Engine(store, HOTEL)
+    engine = Engine(store, PATIENT_HOTEL)
     yield engine, engine.start_run(seed=1).timeline_id
     store.close()
 

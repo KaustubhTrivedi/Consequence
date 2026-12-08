@@ -88,6 +88,7 @@
     "label": "Hotel",
     "props": {
      "budget": 5000,
+     "checkin_deadline": 80,
      "contractor_called": false,
      "name": "The Linden Hotel",
      "repair_minutes_needed": 0,

@@ -50,6 +50,14 @@ _Avoid_: Author, owner, source
 An exchange between the **Participant** and one **Character**. Talking changes nothing. Each agreement it produces is a **Proposal**, and a confirmed one becomes its own **Turn**.
 _Avoid_: Call, chat, dialogue (as engine terms)
 
+**Call queue**:
+The **Conversations** of a **Timeline** that are ringing or on hold. Every **Character** whose trigger is ready rings at once, and at most one Conversation is open: the **Participant** can answer any ringing call or resume a held one, and the open call goes on hold. A ringing call whose reason has passed is withdrawn and stays recorded.
+_Avoid_: Waiting list, inbox
+
+**Impatience**:
+How long a **Character** has been kept waiting in the **Call queue**, counted in **Turns** on its entity. Each accepted Turn records an **Event** for every caller still ringing or on hold, so waiting is a consequence in the world that **Rules** can react to.
+_Avoid_: Patience meter, mood
+
 **Transcript**:
 The text record of a **Conversation**, kept as an annotation on it. Besides what the **Participant** and the **Character** said, it holds the engine's system notes, such as why an **Action** agreed in the call was refused. It is never world state, and nothing in the simulation reads it.
 _Avoid_: Log, recording

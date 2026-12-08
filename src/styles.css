@@ -340,6 +340,30 @@ a {
   }
 }
 
+/* The call-queue indicator rings briefly when a new caller starts waiting, then stays still. */
+.call-ring {
+  animation: call-ring 450ms ease-in-out 3;
+}
+
+@keyframes call-ring {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  25% {
+    transform: rotate(-12deg);
+  }
+  75% {
+    transform: rotate(12deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call-ring {
+    animation: none;
+  }
+}
+
 @keyframes rise-in {
   from {
     opacity: 0;

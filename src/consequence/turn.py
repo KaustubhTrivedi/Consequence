@@ -13,12 +13,15 @@ from consequence.history import read_history
 from consequence.recorder import TurnRecorder
 from consequence.results import Accepted, ChanceOutcome, ConversationView, TimelineEnded, UnknownTimeline
 from consequence.scenario import (
+    CALLER_WAITING,
     CHANCE_RESOLVED,
     CLOCK_ADVANCED,
+    IMPATIENCE,
     PARTICIPANT,
     ActionType,
     EventSpec,
     Scenario,
+    SetProperty,
     SuggestedAction,
 )
 from consequence.scoring import evaluate, store_score
@@ -48,6 +51,7 @@ def run_turn(
     conversation_id: str | None = None,
     agreed_at: int | None = None,
     spoken: conversations.SpokenOutcome | None = None,
+    activation: int | None = None,
 ) -> Accepted:
     """One Turn inside its transaction. Raises Refused for an actor, schema, agreement limit or precondition failure.
 
@@ -60,7 +64,12 @@ def run_turn(
     timeline = _active_timeline(tx, timeline_id)
     turn_cap = timeline["cap"]
     # Where the Action was agreed comes first: a submit that fails it is a request error and records nothing.
-    call = conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at)
+    call = conversations.check_provenance(
+        tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at, activation
+    )
+    if conversation_id is not None and spoken is None:
+        # A confirmed card: the scripted line that offered it must still be unsettled, in this Turn's transaction.
+        conversations.require_unsettled(tx, conversation_id, agreed_at)
     if spoken is not None:
         if call is None:
             raise ValueError("an exchange is saved with a Turn only in the call it was agreed in")
@@ -111,7 +120,19 @@ def run_turn(
         f"The clock advanced {step} minutes to T+{now} min",
         data={"sim_time": now, "step": step},
     )
-    queue.append((tick, recorder.record(tick, recorder.action_id)))
+    tick_id = recorder.record(tick, recorder.action_id)
+    queue.append((tick, tick_id))
+    if scenario.callers_grow_impatient:
+        # Time passed for everyone in the call queue too: each caller still ringing or on hold grows impatient, as a
+        # consequence of the clock moving on while they wait, traceable to the waiting call.
+        for waiting_call in conversations.queued(tx, timeline_id):
+            spec = _kept_waiting(scenario, reader, waiting_call, step)
+            event_id = recorder.record(spec, tick_id)
+            tx.execute(
+                "MATCH (e:Event {id: $e}), (c:Conversation {id: $c}) CREATE (e)-[:KEPT_WAITING]->(c)",
+                {"e": event_id, "c": waiting_call.id},
+            )
+            queue.append((spec, event_id))
     cascade()
 
     reason = scenario.end_condition(reader)
@@ -129,6 +150,22 @@ def run_turn(
         events = {e.id: e for t in history.turns for e in t.cascade}
         store_score(tx, timeline_id, evaluate(tx, scenario, timeline_id, history, events))
     return recorder.result(now, reason)
+
+
+def _kept_waiting(scenario: Scenario, reader: TimelineReader, call: ConversationView, step: int) -> EventSpec:
+    """The impatience Event for a caller kept waiting through this Turn: its Character entity's IMPATIENCE goes up
+    by one (the Turns it has waited so far)."""
+    entity = reader.entity(call.character) or {}
+    before = entity.get(IMPATIENCE)
+    impatience = (before if isinstance(before, int) else 0) + 1
+    name = next((c.name for c in scenario.characters if c.entity == call.character), call.character)
+    where = "on hold" if call.status == "held" else "waiting on the line"
+    return EventSpec(
+        CALLER_WAITING,
+        f"{name} kept {where} another {step} min (impatience {impatience})",
+        [SetProperty(call.character, IMPATIENCE, impatience)],
+        data={"character": call.character, "conversation": call.id, "status": call.status, "impatience": impatience},
+    )
 
 
 def validate(

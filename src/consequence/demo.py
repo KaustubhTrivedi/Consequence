@@ -1,24 +1,8 @@
-"""Builds the committed demo store, `data/hotel-crisis.rl`, from scratch.
+"""Build the committed demo store from deterministic calls and validated Actions.
 
-    uv run python -m consequence.demo [--store PATH]
-
-One Run of the Hotel Crisis Scenario with a fixed seed: the voice-first story, played as scripted calls. Every
-call is answered (or reached) and its committed lines go into the Transcript; every agreement is submitted
-through the Engine, so it is validated and cascaded as usual, and linked to its Conversation. No LLM or voice
-API is ever called, and audio is never stored. The same script always builds the same store (relationship
-elementIds aside, which Relate assigns).
-
-Proposal (the owner hasn't settled the demo's story): both Timelines fork at the very first decision, the
-technician's call at Turn 0, and play the whole cast in six Turns.
-
-Main: the trainee goes cheap. The standard contractor cannot finish before the VIP party arrives, so the
-Lees complain (dinner, then Room 303), the lead rings (Suite 501), and the housekeeper lifts her overtime cap and
-prepares Suite 501 as the party arrives. The trainee hangs up on the technician before asking him to assist.
-
-Branch 1: the trainee pays for the emergency contractor and has the technician assist. The flood is repaired by
-Turn 2, nobody has to be moved, and the trainee spends the rest of the day on goodwill: dinner for the Lees and the
-wedding party, then the housekeeper. The Branch's three own calls (the technician's, the Lees', the lead's) use
-the lines written in this file; the rest are the Characters' committed scripts.
+Main takes the standard contractor and gets the promised suite ready after the
+wedding party has waited. Branch forks before the contractor decision, repairs
+the flood sooner and spends the remaining Turns on guest recovery.
 """
 
 import argparse
@@ -51,26 +35,31 @@ BRANCH_TECHNICIAN_SCRIPT = (
 
 BRANCH_LEES_SCRIPT = (
     ScriptedExchange(
-        "Mrs Lee, it's the duty manager. The pipe is repaired and Room 203 is dry again.",
-        "Thank you. After the night we've had, we'd still like something.",
+        "Mrs Lee, the pipe is fixed. I'm waiving our no-refunds policy for you.",
+        "Thank you. We lost the use of our room, so I would like some of the money back.",
+        ScriptedProposal("override_policy", {"policy": "policy-no-refunds"}, "Waive the no-refunds policy."),
     ),
     ScriptedExchange(
-        "Dinner tonight is on us, worth 100.",
-        "Dinner, fine. Thank you.",
+        "I'll refund 100 of your room charge.",
+        "Thank you. That's fair.",
         ScriptedProposal(
-            "compensate_guest", {"guest": "guest-lee", "kind": "meal", "amount": 100}, "A meal for the Lees, worth 100."
+            "compensate_guest", {"guest": "guest-lee", "kind": "discount", "amount": 100}, "Refund the Lees 100."
         ),
     ),
 )
-
 BRANCH_LEAD_SCRIPT = (
     ScriptedExchange(
         "Front desk here. The flood is repaired, so Reservation 202 keeps its room.",
         "That's a relief. We were worried we'd be sent elsewhere.",
     ),
     ScriptedExchange(
-        "Dinner for your party tonight is on the house, worth 100.",
-        "That's generous. We'll be there.",
+        "Two of your rooms are still occupied by guests who were caught in the flood. I have one suite free.",
+        "Then one of us still has nowhere to sleep. The photographer is meeting us here. If we have to split up, "
+        "I need somewhere everyone can come back to.",
+    ),
+    ScriptedExchange(
+        "Keep your dinner booking here. I'll put 100 toward dinner for the whole party.",
+        "Please keep the table for all three of us, wherever we end up tonight.",
         ScriptedProposal(
             "compensate_guest",
             {"guest": "guest-vip-lead", "kind": "meal", "amount": 100},
@@ -79,6 +68,21 @@ BRANCH_LEAD_SCRIPT = (
     ),
 )
 
+BRANCH_HOUSEKEEPER_SCRIPT = (
+    ScriptedExchange(
+        "Are Rooms 203 and 204 free now that the pipe is fixed?",
+        "The rooms are dry, but the guests are still in them. I can make up Suite 501 without moving anyone.",
+    ),
+    ScriptedExchange(
+        "Please prepare Suite 501 for check-in.",
+        "I'll put my last regular hours into the suite. Let the desk know there's only one spare room.",
+        ScriptedProposal(
+            "assign_staff",
+            {"staff": HOUSEKEEPER, "task": "prepare_room", "target": "room-501"},
+            "The housekeeper prepares Suite 501.",
+        ),
+    ),
+)
 # A rejected offer made aloud in a call, as (after how many exchanges, action type, params, annotation): the trainee's
 # first instinct for the Lees is the refund they ask for, which the no-refunds policy refuses.
 LEES_REFUND = (1, "compensate_guest", {"guest": "guest-lee", "kind": "discount", "amount": 100}, "Give the Lees their money back")
@@ -97,26 +101,19 @@ def _hold_call(
     character: str,
     *,
     script: tuple[ScriptedExchange, ...] | None = None,
-    exchanges: int | None = None,
     refused: tuple[int, str, dict, str] | None = None,
 ) -> None:
-    """Hold one scripted call: answer it if it is ringing (else the trainee opens it), play `exchanges` of the script
-    (all of it by default), submit each agreement through the Engine as the Character or, for a concession, the
-    trainee, and hang up unless the Timeline ended first.
+    """Hold one scripted call: answer the Character's call wherever it is in the queue (ringing, or on hold), else
+    the trainee opens one, play the script, submit each agreement through the Engine as the Character or, for a
+    concession, the trainee, and hang up unless the Timeline ended first.
 
     `script` is the Character's committed script when None, else lines written for this call. `refused` is an
     offer the trainee makes after that many exchanges, which the Engine rejects and records.
     """
-    call = engine.current_conversation(timeline)
-    if call is None:
-        call = engine.open_conversation(timeline, character)
-    elif call.status == "ringing" and call.character == character:
-        call = engine.answer_conversation(call.id)
-    else:
-        raise RuntimeError(f"expected {character} to be ringing (or nobody) in {timeline}, found {call}")
+    call = _pick_up(engine, timeline, character)
     spec = next(c for c in HOTEL.characters if c.entity == character)
     played = 0
-    while exchanges is None or played < exchanges:
+    while True:
         if script is None:
             try:
                 step = play_next(engine, call.id)
@@ -149,6 +146,22 @@ def _hold_call(
     engine.close_conversation(call.id, HUNG_UP)
 
 
+def _pick_up(engine: Engine, timeline: str, character: str):
+    """The Character's call, connected: answered if it rings (wherever it is in the queue), resumed if it is on hold,
+    else placed by the trainee. Whatever order the calls rang in."""
+    calls = engine.calls(timeline)
+    if calls.current is not None and calls.current.status == "open":
+        raise RuntimeError(f"expected no open call in {timeline}, found {calls.current}")
+    if calls.current is not None and calls.current.character == character:
+        return engine.answer_conversation(calls.current.id)
+    queued = next((q for q in [*calls.waiting, *calls.held] if q.uid == character), None)
+    if queued is None:
+        return engine.open_conversation(timeline, character)
+    if queued.status == "held":
+        return engine.resume_conversation(queued.conversation_id)
+    return engine.answer_conversation(queued.conversation_id)
+
+
 def build_demo(path: str | Path = DEFAULT_STORE) -> DemoRun:
     """Delete any store at `path` and build the demo Run there: Main and a Branch, both ended and scored."""
     path = Path(path)
@@ -163,21 +176,15 @@ def build_demo(path: str | Path = DEFAULT_STORE) -> DemoRun:
         # trigger rings its own call, and the two Timelines share no Turn: they differ from the first decision.
         branch = engine.fork(main, BRANCH_FORK_TURN).timeline_id
 
-        # Main: standard contractor (the trainee hangs up before asking the technician to help), then the Lees ring
-        # once he is off the line (a dinner, then Room 303) and the lead after them (Suite 501). The trainee then
-        # reaches the housekeeper: lift the overtime cap, prepare Suite 501. Six Turns.
-        _hold_call(engine, main, TECHNICIAN, exchanges=2)
+        _hold_call(engine, main, TECHNICIAN)
         _hold_call(engine, main, LEES, refused=LEES_REFUND)
         _hold_call(engine, main, LEAD)
         _hold_call(engine, main, HOUSEKEEPER)
 
-        # Branch: emergency contractor and the technician's help (repaired in Turn 2, so nobody rings), then the
-        # trainee calls the Lees and the lead with goodwill, and the housekeeper. Six Turns.
         _hold_call(engine, branch, TECHNICIAN, script=BRANCH_TECHNICIAN_SCRIPT)
         _hold_call(engine, branch, LEES, script=BRANCH_LEES_SCRIPT)
         _hold_call(engine, branch, LEAD, script=BRANCH_LEAD_SCRIPT)
-        _hold_call(engine, branch, HOUSEKEEPER)
-
+        _hold_call(engine, branch, HOUSEKEEPER, script=BRANCH_HOUSEKEEPER_SCRIPT)
         for timeline in (main, branch):
             if engine.timeline_status(timeline).status != "ended":
                 raise RuntimeError(f"demo script left {timeline} running")

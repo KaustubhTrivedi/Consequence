@@ -87,6 +87,10 @@ class _Published:
     reserved: set[str] = field(default_factory=set)
     # Keep redeemed ids across publications until the call retires.
     redeemed: dict[str, Offer] = field(default_factory=dict)
+    # A direct commitment's publication is provisional until its Turn records an outcome. It keeps the last valid
+    # publication before it (never another provisional one), to put back if its Turn records nothing.
+    provisional: bool = False
+    previous: "_Published | None" = None
 
 
 @dataclass
@@ -114,7 +118,7 @@ class ProposalOffers:
     def publish(
         self, conversation_id: str, timeline_id: str, offers: list[Offer], generation: int,
         replacing: str | None = None,
-        *, observed_ids: list[str] | None = None,
+        *, observed_ids: list[str] | None = None, same_exchange: bool = False,
     ) -> list[str] | None:
         """An exchange was saved: the Conversation's earlier offers go, and `offers` (perhaps none) stand instead.
 
@@ -125,6 +129,9 @@ class ProposalOffers:
         under the same lock, so an offer confirmed meanwhile can't be offered again: otherwise NotOffered.
         With `observed_ids`, a direct commitment can replace the current publication only if it holds no
         reservation and none of the offers seen in the exchange's snapshot were redeemed meanwhile.
+        With `same_exchange`, publishing the same offers at the same generation again (a scripted exchange's offer,
+        published by its own request and offered again on resume) returns the ids already published: one offer per
+        exchange, never a second id for the same agreement.
         """
         with self._lock:
             if conversation_id in self._retired or timeline_id in self._ended:
@@ -139,12 +146,39 @@ class ProposalOffers:
                     raise OfferConflict(_IN_FLIGHT)
                 if not current.redeemed.keys().isdisjoint(observed_ids):
                     raise OfferConflict(_REDEEMED)
+            if (
+                same_exchange and current is not None and current.generation == generation
+                and [o._key() for o in current.offers.values()] == [o._key() for o in offers]
+            ):
+                return list(current.offers)
             ids = [uuid.uuid4().hex for _ in offers]
             self._published[conversation_id] = _Published(
                 timeline_id, generation, dict(zip(ids, offers, strict=True)),
                 redeemed=current.redeemed if current is not None else {},
+                provisional=observed_ids is not None,
+                # Overlapping commitments: the card goes back, not another commitment's abandoned offer.
+                previous=(
+                    None if observed_ids is None
+                    else current.previous if current is not None and current.provisional
+                    else current
+                ),
             )
             return ids
+
+    def restore(self, conversation_id: str, ids: list[str]) -> bool:
+        """A direct commitment published as `ids` recorded nothing: put back the last valid publication before it (the
+        card the call still offers). Only while `ids` are still the call's offers, unused and not in flight: a newer
+        publication, a redemption or the call's retirement since wins. A newer overlapping commitment carries the
+        same card, so whichever of them is current when it fails puts it back. Returns whether it was put back."""
+        with self._lock:
+            current = self._published.get(conversation_id)
+            if (
+                current is None or not current.provisional or current.previous is None
+                or list(current.offers) != ids or current.reserved
+            ):
+                return False
+            self._published[conversation_id] = current.previous
+            return True
 
     def offered(self, conversation_id: str) -> list[Offer]:
         with self._lock:
@@ -235,3 +269,5 @@ class ProposalOffers:
                 current.reserved.remove(offer_id)
                 if reservation.recorded:
                     current.redeemed[offer_id] = current.offers.pop(offer_id)
+                    # Recorded: a commitment's publication is settled, with nothing to put back.
+                    current.provisional, current.previous = False, None

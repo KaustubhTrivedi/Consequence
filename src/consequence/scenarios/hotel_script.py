@@ -1,23 +1,10 @@
-"""The cast's scripted calls: a few committed lines and their agreements, as plain data.
+"""Scripted calls use the same validated Actions as live calls.
 
-Scripted mode plays them with no LLM, and the demo store's calls are built from them. They are deliberately
-short; richer story content is written later. Played in order (the technician rings at Turn 0, the Lees once
-his call ends, the lead after that, then the trainee reaches the housekeeper) and with every agreement
-confirmed, they take one Turn each and reach all six Action types before the VIP party arrives:
-
-    Turn 1-2  technician  call_contractor (standard), assign_staff (he assists the repair)
-    Turn 3-4  Lees        compensate_guest (a meal), relocate_guest (to Room 303)
-    Turn 5    lead        accept_room_change (Reservation 202 to Suite 501)
-    Turn 6    housekeeper override_policy (the overtime cap); the party arrives and the Timeline ends
-
-The standard contractor keeps floor 2 flooded, so the Lees and the lead still have reason to ring. The
-housekeeper's last agreement (preparing Suite 501) is reached when her call comes earlier in the day.
-
-Every agreement except the lead's is a concession: a Participant Action type, so the Participant performs it.
-
-A line that states a fact about the world (the Lees still in their flooded room, no contractor called yet, the
-housekeeper's hours) is played only while that fact holds: `outdated` says why it no longer does, and scripted mode
-then stops rather than say it. A callback after the Lees were moved, for instance, can't replay their complaint.
+The standard route takes eight Turns. The technician calls the contractor and
+assists. The Lees get dinner and a dry room. The wedding lead accepts Suite 501
+on Turn 5, which brings housekeeping onto the line. The final three decisions
+use the housekeeper's last regular hours to help the Lees, lift the overtime
+cap after check-in stalls, and get the suite ready before check-in closes.
 """
 
 from consequence.scenario import ScriptedExchange, ScriptedProposal, WorldReader
@@ -52,6 +39,14 @@ def _housekeeper_not_at_six_hours(world: WorldReader) -> str | None:
 
 def _overtime_lifted(world: WorldReader) -> str | None:
     return None if world.entity("policy-overtime")["active"] else "The overtime cap has already been lifted"  # type: ignore[index]
+
+
+def _suite_still_owed(world: WorldReader) -> bool:
+    reservation, suite = world.entity("res-202"), world.entity("room-501")
+    return bool(
+        reservation and reservation.get("suite_promised") and reservation["status"] == "booked"
+        and "room-501" in world.related("res-202", "RESERVED") and suite and not suite.get("prepared")
+    )
 
 
 TECHNICIAN_SCRIPT = (
@@ -120,20 +115,32 @@ LEAD_SCRIPT = (
 
 HOUSEKEEPER_SCRIPT = (
     ScriptedExchange(
-        "I need Suite 501 made up for the wedding party, and then someone with the Lee family.",
-        "That's two jobs, eight more hours on top of the six I've done, and my cap is ten. I'll do one, not both, "
-        "unless you lift the overtime cap.",
+        "Can you help the Lees and get Suite 501 ready?",
+        "I've worked six hours. I can do one more job before I hit my cap. Which comes first?",
         outdated=_housekeeper_not_at_six_hours,
+        skip_if_outdated_at_start=_suite_still_owed,
     ),
     ScriptedExchange(
-        "I'll lift the overtime cap for today.",
-        "Then I'll stay on.",
+        "Get the Lees some dry towels and help them settle in first.",
+        "I'll look after them. If 501 still needs turning over after that, I'll be into overtime.",
+        ScriptedProposal(
+            "assign_staff",
+            {"staff": "staff-housekeeper", "task": "guest_services", "target": "guest-lee"},
+            "The housekeeper looks after the Lees.",
+        ),
+        outdated=_housekeeper_not_at_six_hours,
+        skip_if_outdated_at_start=_suite_still_owed,
+    ),
+    ScriptedExchange(
+        "Suite 501 needs to be ready. I'm lifting your overtime cap for today.",
+        "That's four hours of overtime for the suite. I can stay, but I'm going to feel it.",
         ScriptedProposal("override_policy", {"policy": "policy-overtime"}, "Lift the overtime cap for today."),
         outdated=_overtime_lifted,
+        skip_if_outdated_at_start=_suite_still_owed,
     ),
     ScriptedExchange(
-        "Start with Suite 501, please.",
-        "Suite 501, on it.",
+        "Please turn over Suite 501 now.",
+        "I'll get it ready and let the desk know when they can hand over the key.",
         ScriptedProposal(
             "assign_staff",
             {"staff": "staff-housekeeper", "task": "prepare_room", "target": "room-501"},

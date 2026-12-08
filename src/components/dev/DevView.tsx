@@ -49,6 +49,7 @@ import {
 	describeChange,
 	HOTEL_BANDS,
 	HOTEL_LEGEND,
+	hotelClock,
 	performedBy,
 	toGraph,
 } from "#/showcase/hotel";
@@ -330,7 +331,7 @@ function WorldScreen({ timelineId }: { timelineId: string }) {
 			<header className="flex items-center gap-4 border-b px-4 py-3 text-sm">
 				<span className="font-semibold">Hotel Crisis</span>
 				<span className="text-gray-500">Timeline {timelineId}</span>
-				{status.data && <ClockStatus status={status.data} />}
+				{status.data && <ClockStatus status={status.data} world={world.data} />}
 				<CallControls timelineId={timelineId} ended={ended} />
 				<span className="ml-auto flex gap-3">
 					{HOTEL_LEGEND.map((item) => (
@@ -675,8 +676,14 @@ function FreeTextAction({
 	);
 }
 
-/** The simulated clock, Turns left, and (once over) why the Timeline ended. */
-function ClockStatus({ status }: { status: TimelineStatus }) {
+/** The current deadline, or why the Timeline ended. */
+function ClockStatus({
+	status,
+	world,
+}: {
+	status: TimelineStatus;
+	world?: WorldView;
+}) {
 	return (
 		<span className="flex items-center gap-2">
 			<span className="font-mono font-semibold">T+{status.sim_time} min</span>
@@ -685,10 +692,7 @@ function ClockStatus({ status }: { status: TimelineStatus }) {
 					Ended: {status.end_reason}
 				</span>
 			) : (
-				<span className="text-gray-500">
-					{status.turns_remaining} turn
-					{status.turns_remaining === 1 ? "" : "s"} left
-				</span>
+				<span className="text-gray-500">{hotelClock(status, world)}</span>
 			)}
 		</span>
 	);

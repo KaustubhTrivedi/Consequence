@@ -4,7 +4,7 @@ from fastapi.testclient import TestClient
 
 from consequence.api import create_app
 from consequence.offers import Offer
-from idling import IDLE_ACTIONS
+from idling import IDLE_ACTIONS, PATIENT_HOTEL
 
 
 def test_start_a_run_and_fetch_its_world(tmp_path):
@@ -116,7 +116,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "active", "sim_time": 0, "turn": 0,
-            "turn_cap": 6, "turns_remaining": 6, "end_reason": None, "run_id": "run-1",
+            "turn_cap": 8, "turns_remaining": 8, "end_reason": None, "run_id": "run-1",
             "scenario": "Hotel Crisis",
         }
         url = f"/timelines/{timeline_id}/actions"
@@ -131,7 +131,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         assert bodies[-1]["end_reason"] == "The VIP wedding party arrived at T+60 min"
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "ended", "sim_time": 60, "turn": 6,
-            "turn_cap": 6, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min", "run_id": "run-1",
+            "turn_cap": 8, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min", "run_id": "run-1",
             "scenario": "Hotel Crisis",
         }
         ended = client.post(url, json={"type": "override_policy", "params": {"policy": "policy-no-refunds"}})
@@ -141,7 +141,7 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
 
 
 def test_chance_outcomes_are_in_the_history_json(tmp_path):
-    with TestClient(create_app(tmp_path / "api-chance.rl")) as client:
+    with TestClient(create_app(tmp_path / "api-chance.rl", scenario=PATIENT_HOTEL)) as client:
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         for action in IDLE_ACTIONS[:6]:
             client.post(
@@ -195,7 +195,7 @@ def test_fork_a_timeline_and_read_the_run_tree(tmp_path):
 
 
 def test_score_is_provisional_while_playing_then_final_with_evidence(tmp_path):
-    with TestClient(create_app(tmp_path / "api-score.rl")) as client:
+    with TestClient(create_app(tmp_path / "api-score.rl", scenario=PATIENT_HOTEL)) as client:
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         url = f"/timelines/{timeline_id}/actions"
 
@@ -221,7 +221,7 @@ def test_score_is_provisional_while_playing_then_final_with_evidence(tmp_path):
 
 
 def test_compare_two_branches_score_first_then_the_graph(tmp_path):
-    with TestClient(create_app(tmp_path / "api-compare.rl")) as client:
+    with TestClient(create_app(tmp_path / "api-compare.rl", scenario=PATIENT_HOTEL)) as client:
         main = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         lee = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
         client.post(f"/timelines/{main}/actions", json=IDLE_ACTIONS[0])

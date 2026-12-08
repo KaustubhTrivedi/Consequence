@@ -164,8 +164,13 @@ def test_a_reservation_moved_to_the_suite_keeps_it_and_no_two_parties_share_a_ro
 
     moved = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-204", "room": "room-501"})
     assert moved.status == "accepted"
-    for action in IDLE_ACTIONS[:5]:
+    prepared = engine.submit(
+        timeline, "assign_staff", {"staff": "staff-housekeeper", "task": "prepare_room", "target": "room-501"}
+    )
+    assert prepared.status == "accepted"
+    for action in IDLE_ACTIONS[:1] + IDLE_ACTIONS[2:5]:
         last = engine.submit(timeline, action["type"], action["params"])
+        assert last.status == "accepted"
     assert last.ended
 
     outcomes = {
@@ -238,3 +243,39 @@ def test_the_leads_briefing_and_tool_name_the_ids_an_agreement_must_use(game):
     schema = AcceptRoomChange.model_json_schema()["properties"]
     assert "res-202" in schema["reservation"]["description"]
     assert "room-303" in schema["room"]["description"]
+
+
+def test_the_promised_suite_is_lost_if_it_misses_the_checkin_deadline(game):
+    engine, timeline = game
+    moved = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-202", "room": "room-501"})
+    assert moved.status == "accepted"
+    # Spend the rest of the shift on other guests while the promised suite stays unprepared.
+    for turn in range(2, 9):
+        result = engine.submit(timeline, "compensate_guest", {"guest": "guest-lee", "kind": "meal", "amount": 10})
+        assert result.status == "accepted"
+        assert result.ended is (turn == 8)
+        if turn == 6:
+            assert "waiting at the desk for Suite 501" in engine.character_briefing(timeline, "staff-housekeeper")
+            assert "awaiting housekeeping" in engine.character_briefing(timeline, LEAD)
+    assert result.end_reason == "Check-in closed at T+80 min: Reservation 202 bumped"
+    outcome = next(e for e in result.cascade if e.type == "vip_reservation_resolved")
+    assert "Reservation 202 bumped" in outcome.summary
+    assert "still unprepared at the check-in deadline" in outcome.summary
+    assert all(
+        link.source != LEAD or link.type != "STAYS_IN" for link in engine.world_view(timeline).relationships
+    )
+
+
+def test_a_delayed_checkin_on_a_branch_links_to_the_inherited_promise(game):
+    engine, timeline = game
+    committed = as_lead(engine, timeline, "accept_room_change", {"reservation": "res-202", "room": "room-501"})
+    assert committed.status == "accepted"
+    promise = committed.cascade[0]
+    branch = engine.fork(timeline, committed.turn).timeline_id
+    for _ in range(6):
+        result = engine.submit(branch, "compensate_guest", {"guest": "guest-lee", "kind": "meal", "amount": 10})
+        assert result.status == "accepted"
+    assert result.turn == 7
+    delayed = next(e for e in result.cascade if e.type == "vip_checkin_delayed")
+    assert delayed.origin.id == promise.id
+    assert engine.history(branch).turns[-1].cascade == result.cascade

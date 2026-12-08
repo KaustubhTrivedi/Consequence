@@ -9,7 +9,7 @@ import {
 	ConversationReplyAudio,
 	ConversationVoiceControls,
 	useConversationVoice,
-	useReplyQueue,
+	type useReplyQueue,
 } from "#/components/ConversationVoice";
 import { type PendingOffer, pendingOffer } from "#/components/judge/position";
 import {
@@ -31,6 +31,13 @@ import {
 	scriptedStop,
 	submitAction,
 } from "#/lib/api";
+import {
+	inputGate,
+	retryUnsent,
+	scriptFinished,
+	takesInput,
+	unsettledAgreement,
+} from "./callProgress";
 
 function errorText(error: unknown): string {
 	if (error instanceof ApiError && error.detail) return error.detail;
@@ -44,6 +51,8 @@ export interface StageProps {
 	ringing: Conversation | null | undefined;
 	/** The calls shown as cards, newest first: the open one, then closed ones with their recaps until dismissed. */
 	cards: Conversation[];
+	/** The screen's one reply queue: switching calls interrupts it, so a held call's reply never plays over the next. */
+	replyQueue: ReturnType<typeof useReplyQueue>;
 	nameOf: (uid: string) => string;
 	/** Re-read everything the light view shows. Resolves once it has. */
 	onChanged: () => Promise<unknown>;
@@ -58,20 +67,19 @@ export interface StageProps {
 	onFocusCall: (id: string) => void;
 	/** The call to move focus into once its card shows. */
 	focusId: string | null;
+	/** The call the trainee is switching away from: its card takes no input, its microphone closes, and nothing of
+	 * it plays while the switch is under way. */
+	leavingId?: string | null;
 	ended: boolean;
 }
 
 export function CallStage(props: StageProps) {
-	const { ringing, cards, ended } = props;
-	const replyQueue = useReplyQueue(props.timelineId);
+	const { ringing, cards, ended, replyQueue } = props;
 	const ring = ringing?.status === "ringing" ? ringing : null;
 	const onLine = cards.some((card) => card.status === "open");
+	// A new ring is announced once by the play screen's call announcer, not here.
 	return (
 		<div className="flex min-w-0 flex-col gap-4">
-			{/* Always mounted, so a new ring is announced. */}
-			<output className="sr-only">
-				{ring ? `${props.nameOf(ring.character)} is calling.` : ""}
-			</output>
 			{ring && (
 				<IncomingCall
 					key={ring.id}
@@ -199,10 +207,10 @@ function CallCard({
 	onDismiss,
 	onFocusCall,
 	replyQueue,
+	leavingId,
 }: StageProps & {
 	conversation: Conversation;
 	name: string;
-	replyQueue: ReturnType<typeof useReplyQueue>;
 }) {
 	const closed = conversation.status === "closed";
 	const [text, setText] = useState("");
@@ -213,7 +221,16 @@ function CallCard({
 	// The transcript line of a scripted agreement the world refused: shown, but not as something that happened.
 	const [notCarriedOut, setNotCarriedOut] = useState<number | null>(null);
 	// The microphone closes with the call; the last reply stays playable.
-	const voice = useConversationVoice(conversation.id, !closed, replyQueue);
+	// Being switched away from: as good as closed for input until the switch settles (the card then leaves for the
+	// queue, or stays if the switch failed).
+	const leaving = leavingId === conversation.id;
+	const input = takesInput({ closed, leaving });
+	// The card's state as of its latest render, for code that runs after an await (a retry).
+	const takesInputNow = useRef(input);
+	takesInputNow.current = input;
+	// ...and not being left: a switch marks the call away synchronously, before the handoff renders.
+	const stillTakesInput = inputGate(takesInputNow, replyQueue, conversation.id);
+	const voice = useConversationVoice(conversation.id, input, replyQueue);
 	const queryClient = useQueryClient();
 	const section = useRef<HTMLElement>(null);
 
@@ -341,7 +358,8 @@ function CallCard({
 					);
 				voice.playReply(step.reply, true, turn);
 			} else {
-				setNotCarriedOut(before + 1);
+				// A repeated step's offering line is already the Transcript's last line.
+				setNotCarriedOut(step.repeated ? before - 1 : before + 1);
 				setNotice(
 					result?.status === "rejected"
 						? `Not possible: ${result.reasons.join("; ")}.`
@@ -358,7 +376,14 @@ function CallCard({
 			if (kind) await onChanged();
 		},
 	});
-	const scriptDone = remaining === 0 || stopped?.kind === "exhausted";
+	// Finished only once nothing is left to play and the last agreement is settled: a failed confirmation of the
+	// last step keeps Next available to settle it.
+	const scriptDone = scriptFinished({
+		remaining,
+		stopped: stopped?.kind ?? null,
+		transcript: conversation.transcript,
+		character: conversation.character,
+	});
 
 	const hangUp = useMutation({
 		mutationFn: () => closeConversation(conversation.id),
@@ -388,23 +413,38 @@ function CallCard({
 		end.current?.scrollIntoView({ block: "end" });
 	}, [lines, say.isPending, next.isPending]);
 
-	const send = (input: string) => {
-		const line = input.trim();
-		if (!line || say.isPending || hangUp.isPending || closed) return;
+	const send = (said: string) => {
+		const line = said.trim();
+		if (!line || say.isPending || hangUp.isPending || !stillTakesInput())
+			return;
 		voice.cancelRecording();
 		say.mutate(line);
 	};
 
 	const retry = async () => {
 		if (!unsent) return;
-		// Re-read capabilities first: if the model is still away the card stays on the script, line kept.
-		const caps = await capabilities.refetch();
-		if (caps.data?.character_llm === false) return;
-		send(unsent.line);
+		// Re-read capabilities first: if the model is still away the card stays on the script, line kept. A switch
+		// begun meanwhile leaves it unsent too.
+		await retryUnsent(unsent.line, {
+			recheck: async () =>
+				(await capabilities.refetch()).data?.character_llm !== false,
+			takesInput: stillTakesInput,
+			send,
+		});
 	};
 
 	const busy =
-		say.isPending || next.isPending || hangUp.isPending || redial.isPending;
+		leaving ||
+		say.isPending ||
+		next.isPending ||
+		hangUp.isPending ||
+		redial.isPending;
+	// A scripted agreement offered but never carried out (the call went on hold before it was confirmed): Next
+	// offers it again before the script goes on.
+	const unsettled = unsettledAgreement(
+		conversation.transcript,
+		conversation.character,
+	);
 
 	return (
 		<section
@@ -428,7 +468,7 @@ function CallCard({
 				) : (
 					<button
 						type="button"
-						disabled={hangUp.isPending || redial.isPending}
+						disabled={leaving || hangUp.isPending || redial.isPending}
 						onClick={() => {
 							voice.cancelRecording();
 							hangUp.mutate();
@@ -490,10 +530,12 @@ function CallCard({
 				)}
 				<li ref={end} />
 			</ol>
-			<ConversationReplyAudio
-				voice={voice}
-				thinking={!closed && say.isPending}
-			/>
+			{!leaving && (
+				<ConversationReplyAudio
+					voice={voice}
+					thinking={!closed && say.isPending}
+				/>
+			)}
 			{closed && (
 				<div className="border-t p-4">
 					{conversation.recap ? (
@@ -553,6 +595,12 @@ function CallCard({
 							: "No live model is available, so this call is played from a script."}
 					</p>
 					{voice.note && <output className="block">{voice.note}</output>}
+					{unsettled && !next.isPending && !scriptDone && (
+						<p className="text-gray-600">
+							What {name} last agreed hasn't been settled yet (the call may have
+							gone on hold first). Press Next to settle it.
+						</p>
+					)}
 					{scriptDone && (
 						<p className="text-gray-600">
 							That's everything {name} had to say. Hang up when you're ready.
@@ -610,38 +658,44 @@ function CallCard({
 							Couldn't hang up: {errorText(hangUp.error)}
 						</p>
 					)}
-					<ConversationVoiceControls
-						voice={voice}
-						busy={say.isPending || hangUp.isPending}
-						onTranscript={send}
-					/>
-					<div className="flex flex-col gap-2">
-						<label htmlFor={`say-${conversation.id}`} className="text-gray-600">
-							Or type
-						</label>
-						<textarea
-							id={`say-${conversation.id}`}
-							value={text}
-							onChange={(e) => setText(e.target.value)}
-							onKeyDown={(e) => {
-								if (e.key === "Enter" && !e.shiftKey) {
-									e.preventDefault();
-									send(text);
-								}
-							}}
-							rows={2}
-							maxLength={MAX_LINE_CHARS}
-							placeholder={`Say something to ${name}`}
-							className="rounded border px-2 py-1"
+					{/* During a switch away the outgoing card takes nothing: no microphone, no typing, no sending. */}
+					<fieldset disabled={!input} className="contents">
+						<ConversationVoiceControls
+							voice={voice}
+							busy={say.isPending || hangUp.isPending || !input}
+							onTranscript={send}
 						/>
-						<button
-							type="submit"
-							disabled={say.isPending || !text.trim()}
-							className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
-						>
-							{say.isPending ? "Sending…" : "Send"}
-						</button>
-					</div>
+						<div className="flex flex-col gap-2">
+							<label
+								htmlFor={`say-${conversation.id}`}
+								className="text-gray-600"
+							>
+								Or type
+							</label>
+							<textarea
+								id={`say-${conversation.id}`}
+								value={text}
+								onChange={(e) => setText(e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key === "Enter" && !e.shiftKey) {
+										e.preventDefault();
+										send(text);
+									}
+								}}
+								rows={2}
+								maxLength={MAX_LINE_CHARS}
+								placeholder={`Say something to ${name}`}
+								className="rounded border px-2 py-1"
+							/>
+							<button
+								type="submit"
+								disabled={say.isPending || !text.trim()}
+								className="self-start rounded border px-3 py-1.5 hover:bg-gray-100 disabled:opacity-50"
+							>
+								{say.isPending ? "Sending…" : "Send"}
+							</button>
+						</div>
+					</fieldset>
 				</form>
 			)}
 		</section>

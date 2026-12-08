@@ -224,10 +224,11 @@ def test_reachable_lists_every_character_when_no_call_is_going(game):
     assert reachable(engine, timeline) == ["ann", "bob", "cy", "dee"]
 
 
-def test_reachable_is_empty_while_a_call_rings_or_is_open(game):
+def test_reachable_leaves_out_ringing_callers_and_is_empty_while_a_call_is_open(game):
+    """A ringing call waits in the queue without blocking the line: its Character is answered rather than called."""
     engine, timeline = game
     bump_counter(engine, timeline, "a")
-    assert reachable(engine, timeline) == []
+    assert reachable(engine, timeline) == ["cy", "dee"]
 
     engine.answer_conversation(engine.current_conversation(timeline).id)
     assert reachable(engine, timeline) == []
@@ -362,17 +363,18 @@ def test_a_branch_forked_before_the_close_does_not_see_the_covered_mark(game):
     bump_counter(engine, timeline, "a")  # Turn 3
 
     # Forked at Turn 2, before the close: the call is inherited still open, with no cover, so ann rings in
-    # the Branch (bob's call rang after Turn 2, so it is not inherited either).
+    # the Branch. Bob's call rang at Turn 1, so it is inherited, but still ringing: nobody had picked it up, so it
+    # spends nothing and bob rings in the Branch too.
     early = engine.fork(timeline, 2).timeline_id
-    assert [c.status for c in engine.conversations(early)] == ["open", "ringing"]  # inherited, then its own
+    assert [c.status for c in engine.conversations(early)] == ["open", "ringing", "ringing", "ringing"]  # inherited, then its own
     assert who_rings(engine, early) == ("ann", "ringing")
     assert waiting(engine, early) == [("bob", "bob: a reads 3")]
 
-    # Forked at Turn 3, after the close: the call is inherited closed and covering ann, and bob's call is
-    # inherited too, so nothing rings or waits in the Branch.
+    # Forked at Turn 3, after the close: the call is inherited closed and covering ann, so ann doesn't ring in the
+    # Branch. Bob's call is inherited still ringing, so bob rings his own call there, and nobody else waits.
     late = engine.fork(timeline, 3).timeline_id
-    assert [c.status for c in engine.conversations(late)] == ["closed", "ringing"]
-    assert engine.current_conversation(late) is None
+    assert [c.status for c in engine.conversations(late)] == ["closed", "ringing", "ringing"]
+    assert who_rings(engine, late) == ("bob", "ringing")
     assert waiting(engine, late) == []
 
 
@@ -447,9 +449,12 @@ def test_calls_gives_current_waiting_and_reachable_in_one_read(game):
     ringing = engine.calls(timeline)
     assert (ringing.current.character, ringing.current.status) == ("ann", "ringing")
     assert [w.uid for w in ringing.waiting] == ["bob"]
+    # Ringing callers are answered, not called; the others can still be called while nothing is open.
     assert [(c.uid, c.available) for c in ringing.reachable] == [
-        ("ann", False), ("bob", False), ("cy", False), ("dee", False)
+        ("ann", False), ("bob", False), ("cy", True), ("dee", True)
     ]
+    engine.answer_conversation(ringing.current.id)
+    assert [c.available for c in engine.calls(timeline).reachable] == [False] * 4
 
 
 def test_calls_of_an_ended_timeline_has_nothing_available(store):

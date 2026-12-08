@@ -2,7 +2,7 @@
 
 The maintenance technician rings at Turn 0 about the burst pipe. The Lee family ring once his call has ended,
 while they are still in a flooded room. The wedding party lead rings after Turn 1 while the party's rooms are
-out of service. The housekeeper never rings: the trainee reaches her. Each Character knows only its briefing,
+out of service. The housekeeper rings for the promised-suite handoff. Each Character knows only its briefing,
 may be offered only its own concessions, and has a short script whose agreements validate.
 """
 
@@ -80,7 +80,6 @@ def test_the_cast_is_the_technician_the_lees_the_housekeeper_and_the_lead_in_pri
         (LEAD, "Wedding party lead"),
     ]
     assert [c.action_types for c in HOTEL.characters] == [(), (), (), ("accept_room_change",)]
-    assert HOTEL.characters[2].opening_trigger is None
 
 
 @pytest.mark.parametrize(
@@ -159,7 +158,7 @@ def test_ready_characters_ring_in_priority_order_technician_then_lees_then_lead(
     assert ringing(engine, timeline, LEAD).opening_reason.startswith("The wedding party's reserved rooms are out of service")
 
 
-def test_the_housekeeper_never_rings_but_can_be_reached_whenever_no_call_is_going(game):
+def test_the_housekeeper_can_be_reached_before_her_trigger_is_ready(game):
     engine, timeline = game
     decline(engine, timeline, TECHNICIAN)
     decline(engine, timeline, LEES)
@@ -317,38 +316,38 @@ def test_the_housekeepers_script_pushes_back_over_her_hours_until_the_cap_is_lif
     spec = next(c for c in HOTEL.characters if c.entity == HOUSEKEEPER)
     assert spec.script[0].proposal is None and "cap" in spec.script[0].character
     assert results == [
+        ("accepted", "assign_staff", {"staff": HOUSEKEEPER, "task": "guest_services", "target": LEES}, PARTICIPANT),
         ("accepted", "override_policy", {"policy": "policy-overtime"}, PARTICIPANT),
         ("accepted", "assign_staff", {"staff": HOUSEKEEPER, "task": "prepare_room", "target": "room-501"}, PARTICIPANT),
     ]
 
 
 def test_a_scripted_play_through_of_the_whole_cast_reaches_all_six_action_types(game):
-    """No LLM: the technician rings, then the Lees, then the lead, and the trainee reaches the housekeeper.
-    Every agreement offered is confirmed until the VIP party arrives and the Timeline ends."""
+    """No LLM: the technician rings, then the Lees, then the lead, and the housekeeper rings about the suite.
+    Every agreement is confirmed until the wedding party check-in finishes."""
     engine, timeline = game
 
     by_call = {}
     for character in (TECHNICIAN, LEES, LEAD):
         by_call[character] = answer_and_play(engine, timeline, character)
-    assert engine.current_conversation(timeline) is None
-    housekeeper = engine.open_conversation(timeline, HOUSEKEEPER)
-    by_call[HOUSEKEEPER] = play(engine, timeline, housekeeper.id)
+    by_call[HOUSEKEEPER] = answer_and_play(engine, timeline, HOUSEKEEPER)
 
     assert all(r[0] == "accepted" for results in by_call.values() for r in results)
     history = engine.history(timeline)
     assert [t.action.type for t in history.turns] == [
-        "call_contractor", "assign_staff", "compensate_guest", "relocate_guest", "accept_room_change", "override_policy",
+        "call_contractor", "assign_staff", "compensate_guest", "relocate_guest", "accept_room_change",
+        "assign_staff", "override_policy", "assign_staff",
     ]
     assert {t.action.type for t in history.turns} == SIX_ACTION_TYPES
     assert engine.timeline_status(timeline).status == "ended"
     calls = engine.conversations(timeline)
     assert [(c.character, c.opened_by) for c in calls] == [
-        (TECHNICIAN, "scenario"), (LEES, "scenario"), (LEAD, "scenario"), (HOUSEKEEPER, PARTICIPANT),
+        (TECHNICIAN, "scenario"), (LEES, "scenario"), (LEAD, "scenario"), (HOUSEKEEPER, "scenario"),
     ]
     # Every Turn was agreed in a call: each links to the call it was agreed in.
     agreed_in = {c.id: c.character for c in calls}
     assert [agreed_in[t.action.conversation_id] for t in history.turns] == [
-        TECHNICIAN, TECHNICIAN, LEES, LEES, LEAD, HOUSEKEEPER,
+        TECHNICIAN, TECHNICIAN, LEES, LEES, LEAD, HOUSEKEEPER, HOUSEKEEPER, HOUSEKEEPER,
     ]
     assert calls[-1].close_reason == "Timeline ended"
 

@@ -242,3 +242,32 @@ def test_a_follow_up_goes_when_the_call_is_retired(retire):
 
     assert offers.attached("c1") is None
     assert not offers.attach("c1", a, 2, "after retirement")
+
+
+def test_a_direct_commitments_publication_puts_back_the_one_it_replaced_only_while_unused():
+    offers = ProposalOffers()
+    card = Offer("a", {}, "participant")
+    commitment = Offer("b", {}, "participant")
+    [card_id] = offers.publish("c", "t", [card], 2)
+    ids = offers.publish("c", "t", [commitment], 2, observed_ids=[card_id])
+    assert offers.restore("c", ids) is True
+    assert offers.offer_ids("c") == [card_id]
+    # Once restored, or after a newer publication or a redemption, there is nothing to put back.
+    assert offers.restore("c", ids) is False
+    ids = offers.publish("c", "t", [commitment], 2, observed_ids=[card_id])
+    with offers.reserve("c", "t", ids[0], commitment) as reservation:
+        reservation.commit()
+    assert offers.restore("c", ids) is False
+    assert offers.offer_ids("c") == []
+
+
+def test_overlapping_direct_commitments_put_back_the_card_not_each_others_offers():
+    offers = ProposalOffers()
+    card, first, second = Offer("a", {}, "participant"), Offer("b", {}, "participant"), Offer("c", {}, "participant")
+    [card_id] = offers.publish("c", "t", [card], 2)
+    first_ids = offers.publish("c", "t", [first], 2, observed_ids=[card_id])
+    second_ids = offers.publish("c", "t", [second], 2, observed_ids=first_ids)
+    # Both Turns record nothing, in either order: the card comes back, never the first commitment's offer.
+    assert offers.restore("c", first_ids) is False
+    assert offers.restore("c", second_ids) is True
+    assert offers.offer_ids("c") == [card_id]

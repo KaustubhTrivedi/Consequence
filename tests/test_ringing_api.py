@@ -172,16 +172,20 @@ def cast(available):
 def test_calls_gives_current_waiting_and_reachable_in_one_read(client):
     timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     # No call is going: anyone in the cast can be called, and nobody waits.
-    assert calls(client, timeline) == {"current": None, "waiting": [], "reachable": cast(True)}
+    assert calls(client, timeline) == {"current": None, "waiting": [], "held": [], "reachable": cast(True), "turn": 0}
 
     _, ringing = rung_from(client, timeline)
 
-    # The lead's call rings: it is the current call, nobody else waits, and the lead can't be called now.
-    assert calls(client, timeline) == {"current": ringing, "waiting": [], "reachable": cast(False)}
+    # The lead's call rings: it is the current call and nobody else waits. A ringing call doesn't block the line,
+    # but the lead is answered, not called.
+    reachable = [{**c, "available": c["uid"] != LEAD} for c in CAST]
+    assert calls(client, timeline) == {
+        "current": ringing, "waiting": [], "held": [], "reachable": reachable, "turn": 1,
+    }
 
     client.post(f"/conversations/{ringing['id']}/decline")
 
-    assert calls(client, timeline) == {"current": None, "waiting": [], "reachable": cast(True)}
+    assert calls(client, timeline) == {"current": None, "waiting": [], "held": [], "reachable": cast(True), "turn": 1}
 
 
 def test_calls_of_an_unknown_timeline_is_404(client):

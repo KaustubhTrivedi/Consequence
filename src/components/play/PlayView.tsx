@@ -2,36 +2,47 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useReplyQueue } from "#/components/ConversationVoice";
 import {
 	type LiveCall,
 	liveCall,
 	type PendingOffer,
 } from "#/components/judge/position";
 import {
+	ApiError,
+	answerConversation,
+	closeConversation,
+	declineConversation,
 	fetchCalls,
 	fetchHistory,
 	fetchScore,
 	fetchTimeline,
 	fetchWorld,
 	openConversation,
+	resumeConversation,
 } from "#/lib/api";
+import {
+	type QueueEntry,
+	queueEntries,
+	type SwitchOutcome,
+} from "#/lib/callQueue";
 import {
 	actorName,
 	describeAction,
 	keyFacts,
+	MINUTES_PER_TURN,
 	roomStates,
 } from "#/showcase/hotel";
+import {
+	CallAnnouncer,
+	CallQueueIndicator,
+	QueueList,
+	useCallAlerts,
+} from "./CallQueue";
 import { CallStage } from "./CallStage";
 import { DecisionImpact } from "./DecisionImpact";
 import { decisionsStoreKey } from "./decisionSentences";
-import {
-	Clock,
-	Decisions,
-	Facts,
-	Reachable,
-	Rooms,
-	Waiting,
-} from "./LightView";
+import { Clock, Decisions, Facts, Reachable, Rooms } from "./LightView";
 import { ShiftSummary } from "./ShiftSummary";
 import { useCallCards } from "./useCallCards";
 
@@ -90,6 +101,11 @@ function TimelinePlay({
 
 	const refresh = () =>
 		queryClient.invalidateQueries({ queryKey: playKey(timelineId) });
+	// When the call queue was last read into the cache (data or error), rendered or not.
+	const callsReadAt = () => {
+		const state = queryClient.getQueryState([...playKey(timelineId), "calls"]);
+		return state ? Math.max(state.dataUpdatedAt, state.errorUpdatedAt) : 0;
+	};
 
 	// The decisions' own sentences, by Action id. A Turn this tab didn't hear committed (after a reload)
 	// reads from the history instead.
@@ -129,8 +145,18 @@ function TimelinePlay({
 	// Where focus goes when the trainee dismisses it.
 	const playColumn = useRef<HTMLDivElement>(null);
 
+	const entries = useMemo(
+		() => queueEntries(calls.data, ended),
+		[calls.data, ended],
+	);
+	const heldIds = useMemo(
+		() =>
+			entries.filter((e) => e.status === "held").map((e) => e.conversation_id),
+		[entries],
+	);
 	const { cards, close, dismiss } = useCallCards(
 		calls.isSuccess ? calls.data.current : undefined,
+		heldIds,
 	);
 	// The call going on now as this screen shows it: a call it closed is over before the server's next word.
 	const live = liveCall(
@@ -149,6 +175,18 @@ function TimelinePlay({
 		() => new Map((calls.data?.reachable ?? []).map((c) => [c.uid, c.name])),
 		[calls.data],
 	);
+	const nameOf = (uid: string) => names.get(uid) ?? uid;
+	// The screen's one reply queue, shared by every call card: a switch interrupts it.
+	const replyQueue = useReplyQueue(timelineId);
+	const alerts = useCallAlerts(calls.data?.current, entries, nameOf);
+	const openCall = cards.find((card) => card.status === "open") ?? null;
+	// The call being switched away from, until the switch settles: its card takes no input and nothing of it plays.
+	const [leavingId, setLeavingId] = useState<string | null>(null);
+	// Whichever call is open is the active one: its replies may play (again, once it is resumed).
+	const openId = openCall?.id;
+	useEffect(() => {
+		if (openId && openId !== leavingId) replyQueue.activate(openId);
+	}, [openId, leavingId, replyQueue]);
 
 	const call = useMutation({
 		mutationFn: (character: string) => openConversation(timelineId, character),
@@ -156,6 +194,82 @@ function TimelinePlay({
 		// A 409 means someone rang first: the refresh shows it.
 		onSettled: () => refresh(),
 	});
+
+	// Jump to a caller in the queue: answer a ringing call or resume a held one. The server puts the open call on
+	// hold in the same write. Its voice stops first, so a reply still loading or playing for it never plays over the
+	// next call (its card leaves for the queue, closing its microphone).
+	const queueAction = useMutation({
+		mutationFn: ({
+			entry,
+			action,
+		}: {
+			entry: QueueEntry;
+			action: "switch" | "decline" | "hang up";
+		}) => {
+			const id = entry.conversation_id;
+			if (action === "decline") return declineConversation(id);
+			if (action === "hang up") return closeConversation(id);
+			return entry.status === "held"
+				? resumeConversation(id)
+				: answerConversation(id);
+		},
+		onMutate: ({ action }) => {
+			if (action !== "switch") return null;
+			// The outgoing call goes quiet and still at once: its voice stops, and its replies, replays and microphone
+			// are refused until it is active again, even if its card lingers until the refresh lands.
+			if (openCall) {
+				replyQueue.leave(openCall.id);
+				setLeavingId(openCall.id);
+			} else replyQueue.interrupt();
+			return openCall?.id ?? null;
+		},
+		onSuccess: (result, { action }) => {
+			if (action === "switch") setFocusId(result.id);
+			// A held call hung up from the queue shows its recap like any call that ended.
+			if (action === "hang up") close(result);
+		},
+		onError: (_error, _variables, outgoing) => {
+			// The switch didn't happen: the call that was open still is.
+			if (outgoing) replyQueue.activate(outgoing);
+		},
+		// A 409 means the queue moved on (the caller withdrew, the shift ended): the refresh shows it.
+		onSettled: async () => {
+			await refresh();
+			setLeavingId(null);
+		},
+	});
+	const queueError =
+		queueAction.error instanceof ApiError && queueAction.error.status === 409
+			? "That call has moved on."
+			: queueAction.error
+				? "Couldn't reach that call."
+				: null;
+	const queueProps = {
+		entries,
+		minutesPerTurn: MINUTES_PER_TURN,
+		onLine: openCall !== null,
+		onLineWith: openCall ? nameOf(openCall.character) : null,
+		// A failed switch reports when its own queue refresh landed (onSettled awaits it before the switch rejects), so
+		// the indicator restores focus once that refresh has rendered.
+		onSwitch: (entry: QueueEntry): Promise<SwitchOutcome> => {
+			// The outgoing call stops taking input at once, before the handoff renders (onMutate runs later).
+			if (openCall) replyQueue.leave(openCall.id);
+			return queueAction
+				.mutateAsync({ entry, action: "switch" })
+				.then(() => ({ switched: true as const }))
+				.catch(() => ({
+					switched: false as const,
+					refreshedAt: callsReadAt(),
+				}));
+		},
+		onDecline: (entry: QueueEntry) =>
+			queueAction.mutate({ entry, action: "decline" }),
+		onHangUp: (entry: QueueEntry) =>
+			queueAction.mutate({ entry, action: "hang up" }),
+		busyId: queueAction.isPending
+			? queueAction.variables.entry.conversation_id
+			: null,
+	};
 
 	if (status.isError && !status.data)
 		return (
@@ -177,7 +291,7 @@ function TimelinePlay({
 		<div className="@container flex min-w-0 flex-col gap-5 p-4 sm:p-6">
 			<header className="flex flex-col gap-3">
 				{status.data ? (
-					<Clock status={status.data} />
+					<Clock status={status.data} world={world.data} />
 				) : (
 					<p className="text-gray-500">Loading…</p>
 				)}
@@ -202,7 +316,9 @@ function TimelinePlay({
 						timelineId={timelineId}
 						ringing={calls.data?.current}
 						cards={cards}
-						nameOf={(uid) => names.get(uid) ?? uid}
+						replyQueue={replyQueue}
+						leavingId={leavingId}
+						nameOf={nameOf}
 						onChanged={refresh}
 						onDecision={(actionId, sentence) => {
 							setSentences((prev) => ({ ...prev, [actionId]: sentence }));
@@ -235,7 +351,19 @@ function TimelinePlay({
 						}}
 						focusAfterDismiss={playColumn}
 					/>
-					<Waiting waiting={calls.data?.waiting ?? []} />
+					<section aria-label="Waiting">
+						<h2 className="text-xs font-semibold uppercase tracking-wide text-gray-600">
+							Waiting for you
+						</h2>
+						{entries.length === 0 ? (
+							<p className="mt-1 text-gray-500">No one.</p>
+						) : (
+							<QueueList {...queueProps} />
+						)}
+						{queueError && (
+							<p className="mt-1 text-sm text-red-700">{queueError}</p>
+						)}
+					</section>
 					<Reachable
 						reachable={calls.data?.reachable ?? []}
 						calling={call.isPending ? (call.variables ?? null) : null}
@@ -245,6 +373,16 @@ function TimelinePlay({
 					<Decisions sentences={decisions} />
 				</aside>
 			</div>
+			<CallAnnouncer text={alerts.announcement} />
+			<CallQueueIndicator
+				focusFallback={playColumn}
+				queueReadAt={Math.max(calls.dataUpdatedAt, calls.errorUpdatedAt)}
+				{...queueProps}
+				rings={alerts.rings}
+				muted={alerts.muted}
+				onToggleMute={alerts.toggleMute}
+				error={queueError}
+			/>
 		</div>
 	);
 }

@@ -232,18 +232,27 @@ def test_a_trigger_never_rings_while_another_call_is_open_and_rings_when_it_ends
     assert ringing.opening_reason == "Counter a reads 2 at T+5"
 
 
-def test_the_participant_cannot_place_a_call_while_one_is_ringing(game):
+def test_the_participant_can_call_someone_else_while_a_call_rings_but_not_the_caller(game):
+    """A ringing call waits in the queue; it doesn't block the line. Calling its own Character is refused (answer
+    it instead), and nobody can be called while a call is open."""
     engine, timeline = game
     bump_a(engine, timeline)
     ringing = engine.current_conversation(timeline)
 
     with pytest.raises(ConversationOpen) as refused:
-        engine.open_conversation(timeline, "porter")
+        engine.open_conversation(timeline, "keeper")
     assert refused.value.conversation_id == ringing.id
-    assert engine.current_conversation(timeline) == ringing
+
+    placed = engine.open_conversation(timeline, "porter")
+
+    assert engine.current_conversation(timeline) == placed
+    assert [(w.uid, w.conversation_id, w.status) for w in engine.waiting(timeline)] == [("keeper", ringing.id, "ringing")]
+    with pytest.raises(ConversationOpen) as busy:
+        engine.open_conversation(timeline, "keeper")
+    assert busy.value.conversation_id == placed.id
 
 
-def test_only_one_character_rings_at_a_time_in_scenario_order(store):
+def test_every_ready_character_rings_and_the_first_in_scenario_order_is_current(store):
     both = Scenario(
         "both",
         world,
@@ -260,13 +269,19 @@ def test_only_one_character_rings_at_a_time_in_scenario_order(store):
     keeper = engine.current_conversation(timeline)
     assert keeper.character == "keeper"
 
-    engine.submit(timeline, "bump", {"counter": "b"})  # Now the porter's holds too, but the keeper is ringing.
-    assert engine.current_conversation(timeline) == keeper
-    # Declining ends the call, so the porter's ready trigger rings at once, with no Turn.
-    engine.decline_conversation(keeper.id)
-
+    engine.submit(timeline, "bump", {"counter": "b"})  # Now the porter's holds too, and the porter comes first.
     porter = engine.current_conversation(timeline)
-    assert (porter.character, porter.after_turn) == ("porter", 2)
+    assert (porter.character, porter.status, porter.after_turn) == ("porter", "ringing", 2)
+    # The keeper's call is stored, still ringing behind the porter's: it waits in the queue.
+    assert [(w.uid, w.conversation_id) for w in engine.waiting(timeline)] == [("keeper", keeper.id)]
+    # Declining the porter leaves the keeper's call current, with no Turn and no new call. Its reason is the one its
+    # trigger gives now: it was refreshed when the Turn passed while it rang.
+    engine.decline_conversation(porter.id)
+
+    still = engine.current_conversation(timeline)
+    assert (still.id, still.status, still.opening_reason) == (keeper.id, "ringing", "Counter a reads 2 at T+2")
+    assert keeper.opening_reason == "Counter a reads 2 at T+1"
+    assert engine.waiting(timeline) == []
 
 
 def test_the_timeline_ending_closes_an_open_call(game):
@@ -371,15 +386,17 @@ def test_a_call_still_ringing_at_the_fork_is_inherited_ringing_but_is_not_the_br
     branch = engine.fork(main, 2).timeline_id
     seen = engine.conversations(branch)
 
-    assert [(c.id, c.status, c.outcome) for c in seen] == [(ringing.id, "ringing", None)]
-    assert engine.current_conversation(branch) is None
+    # The parent's call is inherited as it stood, ringing. Nobody had picked it up, so it spends nothing in the
+    # Branch: the Branch's own trigger rings its own call, which is the Branch's current call.
+    own = engine.current_conversation(branch)
+    assert [(c.id, c.status, c.outcome) for c in seen] == [(ringing.id, "ringing", None), (own.id, "ringing", None)]
+    assert (own.timeline_id, own.character) == (branch, "keeper")
     # The parent answers it later; the Branch still sees it as it stood at the fork.
     engine.answer_conversation(ringing.id)
     engine.append_exchange(ringing.id, [TranscriptLine("participant", "Sorry, busy.")])
     assert engine.conversations(branch) == seen
-    # The Branch may place its own call.
-    placed = engine.open_conversation(branch, "keeper")
-    assert placed.timeline_id == branch
+    # The inherited call can't be answered from the Branch's side: it is the parent's. The Branch answers its own.
+    assert engine.answer_conversation(own.id).timeline_id == branch
 
 
 def test_a_branch_forked_where_a_call_blocked_the_trigger_rings_at_creation(game):
