@@ -6,9 +6,10 @@ import sys
 from pathlib import Path
 
 from consequence.demo import build_demo
-from consequence.engine import Engine
+from consequence.engine import WITHDRAWN, Engine
 from consequence.graph_store import GraphStore
-from consequence.scenarios.hotel import HOTEL, LEAD
+from consequence.scenarios.hotel import HOTEL, HOUSEKEEPER, LEAD, LEES, TECHNICIAN
+from consequence.scenarios.hotel_script import HOUSEKEEPER_SCRIPT, LEAD_SCRIPT, TECHNICIAN_SCRIPT
 
 ROOT = Path(__file__).parent.parent
 
@@ -80,55 +81,120 @@ def test_the_demo_tells_a_comparable_story_with_a_rejection_and_a_chance_outcome
 
     assert (demo.run_id, demo.main, demo.branch) == ("run-1", "run-1-t1", "run-1-t2")
     assert (main_score.provisional, branch_score.provisional) == (False, False)
-    assert (main_score.total, branch_score.total, comparison.score.delta, comparison.shared_turn) == (63, 79, 16, 1)
-    assert [t.action.type for t in main_history.turns] == [
-        "relocate_guest", "accept_room_change", "call_contractor", "compensate_guest", "assign_staff", "assign_staff",
+    # The Branch forks before any Turn, so the two Timelines share nothing and differ from the first decision.
+    assert (main_score.total, branch_score.total, comparison.score.delta, comparison.shared_turn) == (57, 77, 20, 0)
+    assert [(t.action.actor, t.action.type) for t in main_history.turns] == [
+        ("participant", "call_contractor"),
+        ("participant", "assign_staff"),
+        ("participant", "compensate_guest"),
+        ("participant", "relocate_guest"),
+        (LEAD, "accept_room_change"),
+        ("participant", "assign_staff"),
+        ("participant", "override_policy"),
+        ("participant", "assign_staff"),
     ]
-    assert [t.action.type for t in branch_history.turns] == [
-        "relocate_guest", "call_contractor", "assign_staff", "relocate_guest", "compensate_guest", "assign_staff",
+    assert [(t.action.actor, t.action.type) for t in branch_history.turns] == [
+        ("participant", "call_contractor"),
+        ("participant", "assign_staff"),
+        ("participant", "override_policy"),
+        ("participant", "compensate_guest"),
+        ("participant", "compensate_guest"),
+        ("participant", "assign_staff"),
     ]
+    assert main_history.turns[0].action.params == {"urgency": "standard"}
+    assert branch_history.turns[0].action.params == {"urgency": "emergency"}
+    assert branch_history.turns[-1].action.params == {
+        "staff": HOUSEKEEPER, "task": "prepare_room", "target": "room-501",
+    }
+    assert any("Reservation 203 upgraded" in event.summary for event in branch_history.turns[-1].cascade)
+    assert any("Reservation 204 bumped" in event.summary for event in branch_history.turns[-1].cascade)
+    assert not any(event.type == "vip_checkin_waiting" for event in branch_history.turns[-1].cascade)
     assert [r.reasons for t in main_history.turns for r in t.rejected_before] == [
-        ["Room 201 is out of service"],
         ["a discount is a refund and the No refunds policy is active"],
     ]
+    assert not [r for t in branch_history.turns for r in t.rejected_before]
     chances = [(e.type, c.happened) for t in main_history.turns for e in t.cascade for c in e.chance]
     assert chances == [("chance_resolved", False), ("bad_review_posted", True)]
-    assert branch_history.turns[1].action.params == {"urgency": "emergency"}
+    # The standard contractor leaves floor 2 flooded; the emergency one and the technician's help repair it in Turn 2.
+    assert not any(e.type == "repair_completed" for t in main_history.turns for e in t.cascade)
+    assert [t.number for t in branch_history.turns for e in t.cascade if e.type == "repair_completed"] == [2]
 
 
-def test_main_has_the_scripted_call_answered_with_the_leads_agreement_and_the_branch_its_own_missed_call(tmp_path):
+def test_every_call_is_answered_and_its_agreements_link_to_it(tmp_path):
     path = tmp_path / "demo.rl"
     demo = build_demo(path)
     data, _ = read_everything(path)
-    main_calls, branch_calls = data["conversations"]
+    main_calls, all_branch_calls = data["conversations"]
 
-    [call] = main_calls
-    assert (call.character, call.opened_by, call.after_turn, call.outcome) == (LEAD, "scenario", 1, "answered")
-    assert (call.status, call.close_reason) == ("closed", "hung up")
-    assert [x.speaker for x in call.transcript] == ["participant", LEAD, "participant", LEAD]
-    assert [x.text for x in call.transcript] == [
-        text for step in HOTEL.characters[0].script for text in (step.participant, step.character)
+    # Each call in Main rings when its trigger is ready, and waits in the call queue until it is answered: the Lees
+    # ring with the technician at Turn 0, the lead after Turn 1.
+    assert [(c.character, c.opened_by, c.after_turn, c.outcome) for c in main_calls] == [
+        (TECHNICIAN, "scenario", 0, "answered"),
+        (LEES, "scenario", 0, "answered"),
+        (LEAD, "scenario", 1, "answered"),
+        (HOUSEKEEPER, "scenario", 5, "answered"),
     ]
-    assert call.recap is not None and "Reservation 202 moved to Suite 501." in call.recap
+    # The Branch forked before any call: its own calls ring, but its emergency repair dries the flood before the Lees
+    # and the lead are answered, so both withdraw (recorded, not dropped), and the trainee calls everyone else.
+    assert [(c.character, c.opened_by, c.after_turn, c.outcome) for c in all_branch_calls] == [
+        (TECHNICIAN, "scenario", 0, "answered"),
+        (LEES, "scenario", 0, "withdrawn"),
+        (LEAD, "scenario", 1, "withdrawn"),
+        (LEES, "participant", 2, "answered"),
+        (LEAD, "participant", 4, "answered"),
+        (HOUSEKEEPER, "participant", 5, "answered"),
+    ]
+    assert {c.close_reason for c in all_branch_calls if c.outcome == "withdrawn"} == {WITHDRAWN}
+    branch_calls = [c for c in all_branch_calls if c.outcome == "answered"]
+    assert all(c.timeline_id == demo.main for c in main_calls)
+    assert all(c.timeline_id == demo.branch for c in branch_calls)
+    assert [c.close_reason for c in main_calls] == ["hung up", "hung up", "hung up", "Timeline ended"]
+    assert all(c.recap for c in main_calls + branch_calls)
 
-    # The Branch forked while the lead was ringing in Main, so it rang its own call, which nobody answered.
-    [own] = branch_calls
-    assert own.id != call.id and own.timeline_id == demo.branch
-    assert (own.character, own.opened_by, own.after_turn, own.outcome) == (LEAD, "scenario", 1, "missed")
-    assert own.transcript == []
+    technician, lees, lead, housekeeper = main_calls
+    # Main's committed scripts: the technician's call is cut after the contractor, the others are played in full.
+    assert [x.text for x in technician.transcript] == [
+        text for step in TECHNICIAN_SCRIPT for text in (step.participant, step.character)
+    ]
+    assert [x.text for x in lead.transcript] == [text for step in LEAD_SCRIPT for text in (step.participant, step.character)]
+    assert [x.text for x in housekeeper.transcript] == [
+        text for step in HOUSEKEEPER_SCRIPT for text in (step.participant, step.character)
+    ]
+    assert "Reservation 202 moved to Suite 501." in lead.recap
+    assert "Lee family moved from Room 203 to Room 303." in lees.recap
 
     store = GraphStore(path)
     try:
-        rows = store.run(
+        agreed = store.run(
             lambda tx: tx.execute(
                 "MATCH (a:Action)-[:AGREED_IN]->(c:Conversation) "
-                "MATCH (a)-[:PERFORMED_BY]->(p) "
-                "RETURN c.id AS conversation, a.type AS type, a.actor AS actor, a.status AS status, p.uid AS performer"
+                "RETURN c.id AS conversation, a.type AS type, a.actor AS actor, a.status AS status ORDER BY a.id"
             )
         )
-        assert [dict(r) for r in rows] == [
-            {"conversation": call.id, "type": "accept_room_change", "actor": LEAD, "status": "accepted", "performer": LEAD}
+        performed = store.run(
+            lambda tx: tx.execute(
+                "MATCH (a:Action)-[:PERFORMED_BY]->(p) RETURN a.type AS type, a.actor AS actor, p.uid AS performer"
+            )
+        )
+        assert [(r["conversation"], r["type"], r["actor"], r["status"]) for r in agreed] == [
+            (technician.id, "call_contractor", "participant", "accepted"),
+            (technician.id, "assign_staff", "participant", "accepted"),
+            (lees.id, "compensate_guest", "participant", "accepted"),
+            (lees.id, "relocate_guest", "participant", "accepted"),
+            (lead.id, "accept_room_change", LEAD, "accepted"),
+            (housekeeper.id, "assign_staff", "participant", "accepted"),
+            (housekeeper.id, "override_policy", "participant", "accepted"),
+            (housekeeper.id, "assign_staff", "participant", "accepted"),
+            (lees.id, "compensate_guest", "participant", "rejected"),  # the refund the trainee offered, then refused
+            (branch_calls[0].id, "call_contractor", "participant", "accepted"),
+            (branch_calls[0].id, "assign_staff", "participant", "accepted"),
+            (branch_calls[1].id, "override_policy", "participant", "accepted"),
+            (branch_calls[1].id, "compensate_guest", "participant", "accepted"),
+            (branch_calls[2].id, "compensate_guest", "participant", "accepted"),
+            (branch_calls[3].id, "assign_staff", "participant", "accepted"),
         ]
+        # Only a Character's own Action has a PERFORMED_BY edge: the lead's room change.
+        assert [dict(r) for r in performed] == [{"type": "accept_room_change", "actor": LEAD, "performer": LEAD}]
     finally:
         store.close()
 
@@ -152,7 +218,7 @@ def test_the_demo_build_never_loads_an_llm_or_voice_provider(tmp_path):
     assert result.returncode == 0, result.stderr or result.stdout
 
 
-def test_the_scripted_call_is_the_same_in_every_build_and_is_not_empty(tmp_path):
+def test_the_scripted_calls_are_the_same_in_every_build_and_are_not_empty(tmp_path):
     first, second = tmp_path / "first.rl", tmp_path / "second.rl"
     build_demo(first)
     build_demo(second)
@@ -160,4 +226,5 @@ def test_the_scripted_call_is_the_same_in_every_build_and_is_not_empty(tmp_path)
     (a, ids_a), (b, ids_b) = read_everything(first), read_everything(second)
 
     assert plain(a["conversations"], ids_a) == plain(b["conversations"], ids_b)
-    assert a["conversations"][0][0].transcript  # the Transcript was compared, and it isn't empty
+    answered = [call for calls in a["conversations"] for call in calls if call.outcome == "answered"]
+    assert answered and all(call.transcript for call in answered)  # every answered call's Transcript was compared

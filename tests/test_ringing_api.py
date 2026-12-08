@@ -9,6 +9,19 @@ from consequence.llm import ChatReply
 from consequence.offers import Offer
 
 LEAD = "guest-vip-lead"
+CAST = [
+    {"uid": "staff-maintenance", "name": "Maintenance technician"},
+    {"uid": "guest-lee", "name": "Lee family"},
+    {"uid": "staff-housekeeper", "name": "Housekeeper"},
+    {"uid": LEAD, "name": "Wedding party lead"},
+]
+
+
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
 
 
 class FakeChat:
@@ -27,7 +40,7 @@ def client(tmp_path):
 
 def rung(client):
     """Start a Run and take Turn 1; returns (timeline, the ringing call)."""
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     assert client.get(f"/timelines/{timeline}/conversation").json() is None
     turn = client.post(
         f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
@@ -39,7 +52,8 @@ def rung(client):
 def test_the_lead_rings_after_turn_1_and_the_call_is_answered(client):
     timeline, ringing = rung(client)
     assert ringing == {
-        "id": f"{timeline}-conv-1",
+        # The technician's and the Lees' Turn-0 calls, declined, came first.
+        "id": f"{timeline}-conv-3",
         "timeline_id": timeline,
         "character": LEAD,
         "opened_by": "scenario",
@@ -143,3 +157,69 @@ def test_closing_a_call_returns_its_recap_and_get_keeps_it(client):
     )
     assert closed.json()["recap"] == recap
     assert client.get(url).json()["recap"] == recap
+
+
+def calls(client, timeline):
+    response = client.get(f"/timelines/{timeline}/calls")
+    assert response.status_code == 200
+    return response.json()
+
+
+def cast(available):
+    return [{**character, "available": available} for character in CAST]
+
+
+def test_calls_gives_current_waiting_and_reachable_in_one_read(client):
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
+    # No call is going: anyone in the cast can be called, and nobody waits.
+    assert calls(client, timeline) == {"current": None, "waiting": [], "held": [], "reachable": cast(True), "turn": 0}
+
+    _, ringing = rung_from(client, timeline)
+
+    # The lead's call rings: it is the current call and nobody else waits. A ringing call doesn't block the line,
+    # but the lead is answered, not called.
+    reachable = [{**c, "available": c["uid"] != LEAD} for c in CAST]
+    assert calls(client, timeline) == {
+        "current": ringing, "waiting": [], "held": [], "reachable": reachable, "turn": 1,
+    }
+
+    client.post(f"/conversations/{ringing['id']}/decline")
+
+    assert calls(client, timeline) == {"current": None, "waiting": [], "held": [], "reachable": cast(True), "turn": 1}
+
+
+def test_calls_of_an_unknown_timeline_is_404(client):
+    assert client.get("/timelines/nope/calls").status_code == 404
+
+
+def test_a_failing_trigger_check_after_a_close_or_decline_is_not_a_500_and_the_offers_are_retired(client, monkeypatch):
+    timeline, ringing = rung(client)
+    url = f"/conversations/{ringing['id']}"
+    client.post(f"{url}/answer")
+    offers = client.app.state.offers
+    offers.publish(ringing["id"], timeline, [Offer("accept_room_change", {"reservation": "res-202", "room": "room-501"}, LEAD)], 0)
+    assert offers.offered(ringing["id"])
+
+    def broken(*args):
+        raise RuntimeError("a trigger blew up")
+
+    monkeypatch.setattr("consequence.conversations.update_calls", broken)
+
+    closed = client.post(f"{url}/close")
+
+    assert closed.status_code == 200
+    assert closed.json()["status"] == "closed"
+    assert offers.offered(ringing["id"]) == []
+    # Declining a ringing call goes the same way.
+    other = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    assert client.post(f"/timelines/{other}/conversations", json={"character": LEAD}).status_code == 201
+    [call] = [c for c in [client.get(f"/timelines/{other}/conversation").json()] if c]
+    assert client.post(f"/conversations/{call['id']}/close").status_code == 200
+
+
+def rung_from(client, timeline):
+    turn = client.post(
+        f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
+    )
+    assert turn.json()["status"] == "accepted"
+    return timeline, client.get(f"/timelines/{timeline}/conversation").json()

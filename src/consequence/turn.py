@@ -11,8 +11,19 @@ from consequence import actors, conversations
 from consequence.graph_store import Transaction
 from consequence.history import read_history
 from consequence.recorder import TurnRecorder
-from consequence.results import Accepted, ChanceOutcome, TimelineEnded, UnknownTimeline
-from consequence.scenario import CHANCE_RESOLVED, CLOCK_ADVANCED, EventSpec, Scenario, SuggestedAction
+from consequence.results import Accepted, ChanceOutcome, ConversationView, TimelineEnded, UnknownTimeline
+from consequence.scenario import (
+    CALLER_WAITING,
+    CHANCE_RESOLVED,
+    CLOCK_ADVANCED,
+    IMPATIENCE,
+    PARTICIPANT,
+    ActionType,
+    EventSpec,
+    Scenario,
+    SetProperty,
+    SuggestedAction,
+)
 from consequence.scoring import evaluate, store_score
 from consequence.timelines import timeline_status, turn_count
 from consequence.world import TimelineReader
@@ -39,8 +50,10 @@ def run_turn(
     actor: str,
     conversation_id: str | None = None,
     agreed_at: int | None = None,
+    spoken: conversations.SpokenOutcome | None = None,
+    activation: int | None = None,
 ) -> Accepted:
-    """One Turn inside its transaction. Raises Refused for an actor, schema or precondition failure.
+    """One Turn inside its transaction. Raises Refused for an actor, schema, agreement limit or precondition failure.
 
     Provenance is checked before anything else (see conversations.check_provenance): a Character acts only
     through an open Conversation with it, and a Conversation must fit the submit. If it doesn't, the submit
@@ -48,42 +61,35 @@ def run_turn(
     """
     # Everything is decided inside the Turn's transaction, so an ended Timeline is
     # refused before anything else, and the turn cap is the one stored on the Timeline.
-    rows = tx.execute(
-        "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) "
-        "RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap, r.seed AS seed",
-        {"t": timeline_id},
-    )
-    if not rows:
-        raise UnknownTimeline(timeline_id)
-    if rows[0]["status"] == "ended":
-        raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
-    turn_cap = rows[0]["cap"]
+    timeline = _active_timeline(tx, timeline_id)
+    turn_cap = timeline["cap"]
     # Where the Action was agreed comes first: a submit that fails it is a request error and records nothing.
-    conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at)
-    # Who may act comes before what the Action says: an actor refusal reports nothing else.
-    if refused := actors.refusal(scenario, actor, action_type):
-        raise Refused([refused], params)
-    kind = next((a for a in scenario.action_types if a.name == action_type), None)
-    if kind is None:
-        raise Refused([f"unknown action type {action_type!r}"], params)
-    try:
-        validated = kind.params.model_validate(params)
-    except ValidationError as err:
-        raise Refused(
-            [".".join(str(p) for p in e["loc"]) + f": {e['msg']}" for e in err.errors()], params
-        ) from err
+    call = conversations.check_provenance(
+        tx, scenario, timeline_id, actor, action_type, conversation_id, agreed_at, activation
+    )
+    if conversation_id is not None and spoken is None:
+        # A confirmed card: the scripted line that offered it must still be unsettled, in this Turn's transaction.
+        conversations.require_unsettled(tx, conversation_id, agreed_at)
+    if spoken is not None:
+        if call is None:
+            raise ValueError("an exchange is saved with a Turn only in the call it was agreed in")
+        # Said before anything else in the Turn, at the Turn count the exchange happened at; rolled back with it if
+        # the Turn is refused, and in the call before an ending Turn closes it.
+        conversations.save_accepted(tx, conversation_id, spoken)
+    kind, validated, reader = validate(tx, scenario, timeline_id, timeline["seed"], actor, action_type, params, call)
     step = scenario.clock_step
-    taken = turn_count(tx, timeline_id)
-    start = taken * step
-    reader = TimelineReader(tx, timeline_id, start, turn_rng(rows[0]["seed"], taken + 1), actor)
-    if reasons := kind.preconditions(reader, validated):
-        raise Refused(reasons, validated.model_dump(mode="json"))
+    start = reader.sim_time
     recorder = TurnRecorder(tx, timeline_id, cascade_limit)
     recorder.start(
         action_type, validated.model_dump(mode="json"), input_text, start, start + step,
         actor, actors.character_entity(scenario, actor),
     )
     conversations.link_agreed(tx, recorder.action_id, conversation_id)
+    if conversation_id is not None and spoken is None:
+        # A confirmed card's scripted offering line now reads as agreed. Settled as part of this Turn, it carries the
+        # count before it (as `close_on_end` does), so a Branch forked at this Turn, which has the Action, sees it.
+        # (An implicit commitment saves its own exchange, and its `agreed_at` doesn't point at an offering line.)
+        conversations.settle_offer(tx, conversation_id, agreed_at, None, recorder.number - 1)
 
     queue: deque[tuple[EventSpec, str]] = deque()
 
@@ -114,7 +120,19 @@ def run_turn(
         f"The clock advanced {step} minutes to T+{now} min",
         data={"sim_time": now, "step": step},
     )
-    queue.append((tick, recorder.record(tick, recorder.action_id)))
+    tick_id = recorder.record(tick, recorder.action_id)
+    queue.append((tick, tick_id))
+    if scenario.callers_grow_impatient:
+        # Time passed for everyone in the call queue too: each caller still ringing or on hold grows impatient, as a
+        # consequence of the clock moving on while they wait, traceable to the waiting call.
+        for waiting_call in conversations.queued(tx, timeline_id):
+            spec = _kept_waiting(scenario, reader, waiting_call, step)
+            event_id = recorder.record(spec, tick_id)
+            tx.execute(
+                "MATCH (e:Event {id: $e}), (c:Conversation {id: $c}) CREATE (e)-[:KEPT_WAITING]->(c)",
+                {"e": event_id, "c": waiting_call.id},
+            )
+            queue.append((spec, event_id))
     cascade()
 
     reason = scenario.end_condition(reader)
@@ -134,6 +152,103 @@ def run_turn(
     return recorder.result(now, reason)
 
 
+def _kept_waiting(scenario: Scenario, reader: TimelineReader, call: ConversationView, step: int) -> EventSpec:
+    """The impatience Event for a caller kept waiting through this Turn: its Character entity's IMPATIENCE goes up
+    by one (the Turns it has waited so far)."""
+    entity = reader.entity(call.character) or {}
+    before = entity.get(IMPATIENCE)
+    impatience = (before if isinstance(before, int) else 0) + 1
+    name = next((c.name for c in scenario.characters if c.entity == call.character), call.character)
+    where = "on hold" if call.status == "held" else "waiting on the line"
+    return EventSpec(
+        CALLER_WAITING,
+        f"{name} kept {where} another {step} min (impatience {impatience})",
+        [SetProperty(call.character, IMPATIENCE, impatience)],
+        data={"character": call.character, "conversation": call.id, "status": call.status, "impatience": impatience},
+    )
+
+
+def validate(
+    tx: Transaction,
+    scenario: Scenario,
+    timeline_id: str,
+    seed: int,
+    actor: str,
+    action_type: str,
+    params: dict[str, Any],
+    call: ConversationView | None,
+) -> tuple[ActionType, Any, TimelineReader]:
+    """Everything that decides whether the Action may run, and nothing that changes the world: the actor check, the
+    schema check, the call's scope and agreement limits (when it was agreed in `call`), then the preconditions.
+    Returns the Action type, its validated params and the reader the Turn would run with (at the Timeline's current
+    time, with the Turn's own RNG). Raises Refused. The one place both a Turn and a dry run check an Action, so
+    they can't disagree."""
+    # Who may act comes before what the Action says: an actor refusal reports nothing else.
+    if refused := actors.refusal(scenario, actor, action_type):
+        raise Refused([refused], params)
+    kind = next((a for a in scenario.action_types if a.name == action_type), None)
+    if kind is None:
+        raise Refused([f"unknown action type {action_type!r}"], params)
+    try:
+        validated = kind.params.model_validate(params)
+    except ValidationError as err:
+        raise Refused(
+            [".".join(str(p) for p in e["loc"]) + f": {e['msg']}" for e in err.errors()], params
+        ) from err
+    taken = turn_count(tx, timeline_id)
+    reader = TimelineReader(tx, timeline_id, taken * scenario.clock_step, turn_rng(seed, taken + 1), actor)
+    # Whom it was agreed with comes before whether the world allows it: each Character agrees only what is theirs,
+    # a concession only within its scope (the same scope its tools offer), then within its limits.
+    if call is not None:
+        dumped = validated.model_dump(mode="json")
+        spec = conversations.character(scenario, call.character)
+        scope = spec.participant_action_types
+        if actor == PARTICIPANT and scope is not None and action_type not in scope:
+            raise Refused([f"{spec.name} can't agree to {action_type.replace('_', ' ')}"], dumped)
+        if reasons := spec.agreement_limits(reader, action_type, dumped):
+            raise Refused(list(reasons), dumped)
+    if reasons := kind.preconditions(reader, validated):
+        raise Refused(reasons, validated.model_dump(mode="json"))
+    return kind, validated, reader
+
+
+def dry_run(
+    tx: Transaction,
+    scenario: Scenario,
+    timeline_id: str,
+    actor: str,
+    action_type: str,
+    params: dict[str, Any],
+    conversation_id: str | None = None,
+) -> list[str]:
+    """The reasons a Turn for this Action would be refused now, or [] if it would pass validation. Read-only: nothing
+    is written, so nothing is recorded, rejected or otherwise. Effects and Rules are not run (they can't refuse).
+
+    Provenance is checked first, as for a submit (raises UnknownTimeline, TimelineEnded, UnknownConversation,
+    ConversationClosed or ConversationMismatch); it is not a reason but a request error."""
+    seed = _active_timeline(tx, timeline_id)["seed"]
+    call = conversations.check_provenance(tx, scenario, timeline_id, actor, action_type, conversation_id)
+    try:
+        validate(tx, scenario, timeline_id, seed, actor, action_type, params, call)
+    except Refused as refused:
+        return refused.reasons
+    return []
+
+
+def _active_timeline(tx: Transaction, timeline_id: str) -> dict[str, Any]:
+    """The Timeline's turn cap (`cap`) and its Run's `seed`. Raises UnknownTimeline, or TimelineEnded if it has ended."""
+    rows = tx.execute(
+        "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) "
+        "RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap, r.seed AS seed",
+        {"t": timeline_id},
+    )
+    if not rows:
+        raise UnknownTimeline(timeline_id)
+    if rows[0]["status"] == "ended":
+        raise TimelineEnded(f"timeline {timeline_id} has ended: {rows[0]['reason']}")
+    return rows[0]
+
+
 def turn_rng(seed: int, turn_number: int) -> random.Random:
     """The Turn's RNG: from the Run seed and Turn number only, so a Branch rolls its parent's draws.
 
@@ -145,7 +260,7 @@ def turn_rng(seed: int, turn_number: int) -> random.Random:
 
 def suggested_actions(tx: Transaction, scenario: Scenario, timeline_id: str) -> list[SuggestedAction]:
     """The Scenario's one-click Actions for the Timeline's current world; none once it has ended."""
-    status = timeline_status(tx, timeline_id, scenario.clock_step)
+    status = timeline_status(tx, timeline_id, scenario.clock_step, scenario.display_title)
     if status.status == "ended":
         return []
     suggestions = scenario.suggested_actions(TimelineReader(tx, timeline_id, status.sim_time))

@@ -320,6 +320,50 @@ a {
   animation: rise-in 700ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+/* A decision's "What changed" summary arrives with a brief highlight that fades out. */
+.impact-flash {
+  animation: impact-flash 1600ms ease-out both;
+}
+
+@keyframes impact-flash {
+  from {
+    background-color: #fef3c7;
+  }
+  to {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .impact-flash {
+    animation: none;
+  }
+}
+
+/* The call-queue indicator rings briefly when a new caller starts waiting, then stays still. */
+.call-ring {
+  animation: call-ring 450ms ease-in-out 3;
+}
+
+@keyframes call-ring {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  25% {
+    transform: rotate(-12deg);
+  }
+  75% {
+    transform: rotate(12deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .call-ring {
+    animation: none;
+  }
+}
+
 @keyframes rise-in {
   from {
     opacity: 0;

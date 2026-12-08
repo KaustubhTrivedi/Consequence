@@ -57,3 +57,15 @@ def test_a_compensated_guest_is_no_longer_suggested_and_a_poor_hotel_gets_the_st
     engine.submit(timeline, "compensate_guest", {"guest": "guest-ana", "kind": "meal", "amount": 450})
 
     assert all(s.type != "call_contractor" for s in engine.suggested_actions(timeline))
+
+
+def test_an_assignment_the_overtime_cap_would_refuse_is_not_suggested(game):
+    engine, timeline = game
+    engine.submit(timeline, "call_contractor", {"urgency": "standard"})
+    engine.submit(timeline, "assign_staff", {"staff": "staff-maintenance", "task": "assist_repair", "target": "hotel"})
+
+    assist = ("assign_staff", {"staff": "staff-maintenance", "task": "assist_repair", "target": "hotel"})
+    assert assist not in [(s.type, s.params) for s in engine.suggested_actions(timeline)]
+
+    engine.submit(timeline, "override_policy", {"policy": "policy-overtime"})
+    assert assist in [(s.type, s.params) for s in engine.suggested_actions(timeline)]

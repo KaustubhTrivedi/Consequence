@@ -7,8 +7,9 @@ from typing import Any
 import relate
 
 from consequence.graph_store import Transaction
-from consequence.results import ChanceOutcome, EntityView, RelationshipView, UnknownTimeline, WorldView
+from consequence.results import ChanceOutcome, EntityView, EventReference, RelationshipView, UnknownTimeline, WorldView
 from consequence.scenario import PARTICIPANT, EntitySpec, EventSpec, RelationshipSpec
+from consequence.timelines import lineage, turn_count
 from consequence.schema import check_entity_label, check_identifier, check_relationship_type, public_props
 
 
@@ -60,7 +61,7 @@ def read_world(tx: Transaction, timeline_id: str) -> WorldView:
         RelationshipView(id=row["id"], type=row["type"], source=row["s"], target=row["d"])
         for row in rels
     ]
-    return WorldView(timeline_id, entities, relationships)
+    return WorldView(timeline_id, entities, relationships, turn_count(tx, timeline_id))
 
 
 def entity_label(labels: list[str]) -> str:
@@ -95,6 +96,20 @@ class TimelineReader:
             return fn(*args)
         finally:
             self._drawing = False
+
+    def latest_event(self, event_type: str, affected: str) -> EventReference | None:
+        for timeline, first, last in reversed(lineage(self._tx, self._t)):
+            rows = self._tx.execute(
+                "MATCH (e:Event {type: $type})-[:IN_TURN]->(turn:Turn)-[:IN_TIMELINE]->(:Timeline {id: $t}) "
+                "MATCH (e)-[:AFFECTED]->(:Entity {uid: $uid}) "
+                "WHERE turn.number >= $first AND turn.number <= $last "
+                "RETURN e.id AS id, e.summary AS summary ORDER BY turn.number DESC, e.seq DESC LIMIT 1",
+                {"type": event_type, "t": timeline, "uid": affected, "first": first,
+                 "last": 10**9 if last is None else last},
+            )
+            if rows:
+                return EventReference(rows[0]["id"], rows[0]["summary"])
+        return None
 
     def chance(self, probability: float, label: str) -> bool:
         """Roll the Turn's seeded RNG: True with this probability. The outcome is recorded on the Event that follows,

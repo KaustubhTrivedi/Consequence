@@ -48,7 +48,7 @@ def bump(world, params):
     return [EventSpec("bumped", f"bumped {params.counter}", [SetProperty(params.counter, "value", value + 1)])]
 
 
-def keeper_briefing(world):
+def keeper_briefing(world, history):
     return f"Counter a reads {world.entity('a')['value']} at T+{world.sim_time}."
 
 

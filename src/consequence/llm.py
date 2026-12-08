@@ -94,7 +94,8 @@ class ClaudeProvider:
         if self._client is None:
             if not self.available:
                 raise ProviderUnavailable("ANTHROPIC_API_KEY is not set")
-            self._client = anthropic.Anthropic()
+            # No SDK retries: usage limits count one call per request, and a retry would spend uncounted.
+            self._client = anthropic.Anthropic(max_retries=0)
         return self._client
 
     def complete(self, system: str, user_text: str, tools: list[ToolSpec]) -> ToolCall | TextReply:
@@ -241,8 +242,23 @@ def _first_tool_call(calls: Any) -> ToolCall | None:
     return None
 
 
+def _provider(model: str | None = None) -> LLMProvider:
+    """Claude direct when ANTHROPIC_API_KEY is set; otherwise OpenRouter when OPENROUTER_API_KEY is set. `model`, when
+    given, overrides the route's own model (OpenRouter's is CONSEQUENCE_LLM_MODEL or OPENROUTER_MODEL)."""
+    if not os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("OPENROUTER_API_KEY"):
+        return OpenRouterProvider(model=model or os.environ.get("CONSEQUENCE_LLM_MODEL") or OPENROUTER_MODEL)
+    return ClaudeProvider(model=model or CLAUDE_MODEL)
+
+
 def default_provider() -> LLMProvider:
     """Claude direct when ANTHROPIC_API_KEY is set; otherwise OpenRouter when OPENROUTER_API_KEY is set."""
-    if not os.environ.get("ANTHROPIC_API_KEY") and os.environ.get("OPENROUTER_API_KEY"):
-        return OpenRouterProvider(model=os.environ.get("CONSEQUENCE_LLM_MODEL") or OPENROUTER_MODEL)
-    return ClaudeProvider()
+    return _provider()
+
+
+def judge_provider() -> LLMProvider:
+    """The commitment judge's provider: the same route as the Characters, on CONSEQUENCE_JUDGE_MODEL when set.
+
+    The id follows the route: OpenRouter ids (`anthropic/claude-haiku-5.5`) with only OPENROUTER_API_KEY,
+    Anthropic's own (`claude-haiku-5-5`) with ANTHROPIC_API_KEY. Unset, the judge uses the Characters' model.
+    """
+    return _provider(os.environ.get("CONSEQUENCE_JUDGE_MODEL") or None)

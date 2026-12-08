@@ -1,0 +1,93 @@
+# Production stack for Dokploy (see "Deploy to Dokploy" in README.md).
+#
+# Dokploy attaches the domains: add one per service in the app's Domains tab, with HTTPS on.
+#   web  -> port 3000   e.g. https://consequence.example.com      (APP_URL)
+#   api  -> port 8000   e.g. https://api.consequence.example.com  (API_URL)
+# Voice needs HTTPS: browsers only grant the microphone to secure pages.
+#
+# Set these in Dokploy's Environment tab (it writes them to the .env file Compose reads):
+#   APP_URL, API_URL                               required
+#   OPENROUTER_API_KEY or ANTHROPIC_API_KEY        live Character replies and free-text decisions
+#   ELEVENLABS_API_KEY                             voice
+#   the CONSEQUENCE_* limits below, to change their defaults
+#
+# Local check: APP_URL=http://localhost:3000 API_URL=http://localhost:8000 docker compose -f docker-compose.prod.yml up --build
+# (publish the ports with an override file, or curl from inside the network).
+
+services:
+  api:
+    build:
+      context: .
+      target: api
+    # On first start the store is a copy of the committed demo store; afterwards it's whatever the volume holds.
+    # Proxy headers: Traefik's X-Forwarded-For gives each visitor their own rate-limit bucket. uvicorn trusts
+    # that header only from FORWARDED_ALLOW_IPS (below).
+    command:
+      - sh
+      - -c
+      - >-
+        if [ ! -f "$$CONSEQUENCE_STORE" ]; then cp /app/demo/hotel-crisis.rl "$$CONSEQUENCE_STORE"; fi;
+        exec uvicorn consequence.api:app --factory --host 0.0.0.0 --port 8000 --proxy-headers
+    expose:
+      - "8000"
+    environment:
+      CONSEQUENCE_STORE: /data/consequence.rl
+      CONSEQUENCE_FRONTEND_ORIGIN: ${APP_URL:?Set APP_URL to the app's public URL}
+      # Who may set the visitor's IP through X-Forwarded-For. Traefik strips client-supplied forwarding
+      # headers, so trusting it is safe; anything else that can reach port 8000 could pick its own IP and
+      # dodge the per-visitor limit. Turn on Dokploy's Isolated Deployments so only Traefik and this app's
+      # services share the API's network, or set this to Traefik's exact address.
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-*}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      CONSEQUENCE_LLM_MODEL: ${CONSEQUENCE_LLM_MODEL:-}
+      CONSEQUENCE_JUDGE_MODEL: ${CONSEQUENCE_JUDGE_MODEL:-}
+      ELEVENLABS_API_KEY: ${ELEVENLABS_API_KEY:-}
+      # Each Character has its own built-in voice; these override one (README, Voice Conversations).
+      ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-}
+      ELEVENLABS_VOICE_STAFF_MAINTENANCE: ${ELEVENLABS_VOICE_STAFF_MAINTENANCE:-}
+      ELEVENLABS_VOICE_GUEST_LEE: ${ELEVENLABS_VOICE_GUEST_LEE:-}
+      ELEVENLABS_VOICE_STAFF_HOUSEKEEPER: ${ELEVENLABS_VOICE_STAFF_HOUSEKEEPER:-}
+      ELEVENLABS_VOICE_GUEST_VIP_LEAD: ${ELEVENLABS_VOICE_GUEST_VIP_LEAD:-}
+      # Usage limits: the deployment is public and spends these keys. Per visitor, per minute, on the
+      # endpoints that call a provider; daily caps across everyone (UTC). When a daily cap is reached,
+      # the app falls back to scripted mode and text mode. 0 means unlimited.
+      CONSEQUENCE_RATE_LIMIT_PER_MINUTE: ${CONSEQUENCE_RATE_LIMIT_PER_MINUTE:-20}
+      CONSEQUENCE_RATE_LIMIT_MAX_CLIENTS: ${CONSEQUENCE_RATE_LIMIT_MAX_CLIENTS:-10000}
+      CONSEQUENCE_DAILY_LLM_CALLS: ${CONSEQUENCE_DAILY_LLM_CALLS:-500}
+      CONSEQUENCE_DAILY_SPEECH_CHARS: ${CONSEQUENCE_DAILY_SPEECH_CHARS:-50000}
+      CONSEQUENCE_DAILY_SPEECH_TOKENS: ${CONSEQUENCE_DAILY_SPEECH_TOKENS:-300}
+      CONSEQUENCE_SCRIBE_MAX_SESSION_SECONDS: ${CONSEQUENCE_SCRIBE_MAX_SESSION_SECONDS:-60}
+    volumes:
+      # A named volume, so Dokploy's volume backups can cover it.
+      - consequence-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/capabilities')"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      target: web
+      args:
+        # Compiled into the browser bundle, so a change needs a redeploy (rebuild).
+        VITE_API_URL: ${API_URL:?Set API_URL to the API's public URL}
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  consequence-data:

@@ -1,56 +1,91 @@
-"""Builds the committed demo store, `data/hotel-crisis.rl`, from scratch.
+"""Build the committed demo store from deterministic calls and validated Actions.
 
-    uv run python -m consequence.demo [--store PATH]
-
-One Run of the Hotel Crisis Scenario with a fixed seed. Every Action is scripted and goes through
-the Engine like any other, so it is validated and cascaded as usual. The LLM is never called.
-The same script always builds the same store (relationship elementIds aside, which Relate assigns).
-
-The story: the duty manager calls the cheap contractor, the repair cannot finish before the VIP
-wedding party arrives, and the party is bumped. A Branch from Turn 1 calls the emergency contractor
-instead: it costs 1000 more, but the flood is repaired in time and the party is honoured.
+Main takes the standard contractor and gets the promised suite ready after the
+wedding party has waited. Branch forks before the contractor decision, repairs
+the flood sooner and spends the remaining Turns on guest recovery.
 """
 
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
 
-from consequence.engine import HUNG_UP, Engine
+from consequence.engine import HUNG_UP, Engine, TranscriptLine
 from consequence.graph_store import GraphStore
-from consequence.scenarios.hotel import HOTEL, LEAD
+from consequence.scenario import PARTICIPANT, ScriptedExchange, ScriptedProposal
+from consequence.scenarios.hotel import HOTEL, HOUSEKEEPER, LEAD, LEES, TECHNICIAN
+from consequence.scenarios.hotel_script import TECHNICIAN_SCRIPT
 from consequence.scripted import ScriptExhausted, play_next
 
 DEFAULT_STORE = "data/hotel-crisis.rl"
-# Chosen so Main shows both a bad review that happens and one that does not (Chance Outcomes).
+# Chosen so a Chance Outcome (a bad review) comes off for the Lees in Main.
 DEMO_SEED = 11
+# The Branch forks before any Turn: the first decision, the technician's call, is where the trainee decides differently.
+BRANCH_FORK_TURN = 0
 
-# (action type, params, optional natural-language annotation). Every entry is submitted. The ones
-# marked "Rejected" are recorded with their reasons and take no Turn.
-MAIN_ACTIONS: list[tuple[str, dict, str | None]] = [
-    # Rejected: Room 201 is flooded and out of service.
-    ("relocate_guest", {"guest": "guest-lee", "room": "room-201"}, "Put the Lees in 201"),
-    # Turn 1, shared with the Branch.
-    ("relocate_guest", {"guest": "guest-lee", "room": "room-303"}, "Move the Lee family to a dry room"),
-    # Turn 2 is the lead's agreement, accepted in the scripted call that rings after Turn 1 (see _scripted_call).
-    # Turn 3: the cheap contractor needs 120 minutes, far too long.
-    ("call_contractor", {"urgency": "standard"}, "Call a plumber, whoever is cheapest"),
-    # Rejected: a discount is a refund and the no-refunds policy is active.
-    ("compensate_guest", {"guest": "guest-lee", "kind": "discount", "amount": 100}, None),
-    # Turns 4 to 6. The agreement takes a Turn of the six, so the duty manager's room preparation is not scripted.
-    ("compensate_guest", {"guest": "guest-ana", "kind": "meal", "amount": 100}, None),
-    ("assign_staff", {"staff": "staff-desk", "task": "prepare_room", "target": "room-303"}, None),
-    ("assign_staff", {"staff": "staff-housekeeper", "task": "prepare_room", "target": "room-303"}, None),
-]
+# The Branch's own lines. The technician's first and last exchanges are the committed script's, only the decision differs.
+BRANCH_TECHNICIAN_SCRIPT = (
+    TECHNICIAN_SCRIPT[0],
+    ScriptedExchange(
+        "The VIP party is an hour out. Pay for the emergency crew.",
+        "Emergency crew, calling them now. They'll be on the pipe in minutes.",
+        ScriptedProposal("call_contractor", {"urgency": "emergency"}, "Call the emergency contractor."),
+    ),
+    TECHNICIAN_SCRIPT[2],
+)
 
-# The Branch forks after Turn 1 (the Lees are already moved) and decides differently.
-BRANCH_FORK_TURN = 1
-BRANCH_ACTIONS: list[tuple[str, dict, str | None]] = [
-    ("call_contractor", {"urgency": "emergency"}, "Pay for the emergency plumber"),
-    ("assign_staff", {"staff": "staff-maintenance", "task": "assist_repair", "target": "hotel"}, None),
-    ("relocate_guest", {"guest": "guest-ana", "room": "room-501"}, None),
-    ("compensate_guest", {"guest": "guest-ana", "kind": "meal", "amount": 100}, None),
-    ("assign_staff", {"staff": "staff-desk", "task": "prepare_room", "target": "room-303"}, None),
-]
+BRANCH_LEES_SCRIPT = (
+    ScriptedExchange(
+        "Mrs Lee, the pipe is fixed. I'm waiving our no-refunds policy for you.",
+        "Thank you. We lost the use of our room, so I would like some of the money back.",
+        ScriptedProposal("override_policy", {"policy": "policy-no-refunds"}, "Waive the no-refunds policy."),
+    ),
+    ScriptedExchange(
+        "I'll refund 100 of your room charge.",
+        "Thank you. That's fair.",
+        ScriptedProposal(
+            "compensate_guest", {"guest": "guest-lee", "kind": "discount", "amount": 100}, "Refund the Lees 100."
+        ),
+    ),
+)
+BRANCH_LEAD_SCRIPT = (
+    ScriptedExchange(
+        "Front desk here. The flood is repaired, so Reservation 202 keeps its room.",
+        "That's a relief. We were worried we'd be sent elsewhere.",
+    ),
+    ScriptedExchange(
+        "Two of your rooms are still occupied by guests who were caught in the flood. I have one suite free.",
+        "Then one of us still has nowhere to sleep. The photographer is meeting us here. If we have to split up, "
+        "I need somewhere everyone can come back to.",
+    ),
+    ScriptedExchange(
+        "Keep your dinner booking here. I'll put 100 toward dinner for the whole party.",
+        "Please keep the table for all three of us, wherever we end up tonight.",
+        ScriptedProposal(
+            "compensate_guest",
+            {"guest": "guest-vip-lead", "kind": "meal", "amount": 100},
+            "A meal for the wedding party, worth 100.",
+        ),
+    ),
+)
+
+BRANCH_HOUSEKEEPER_SCRIPT = (
+    ScriptedExchange(
+        "Are Rooms 203 and 204 free now that the pipe is fixed?",
+        "The rooms are dry, but the guests are still in them. I can make up Suite 501 without moving anyone.",
+    ),
+    ScriptedExchange(
+        "Please prepare Suite 501 for check-in.",
+        "I'll put my last regular hours into the suite. Let the desk know there's only one spare room.",
+        ScriptedProposal(
+            "assign_staff",
+            {"staff": HOUSEKEEPER, "task": "prepare_room", "target": "room-501"},
+            "The housekeeper prepares Suite 501.",
+        ),
+    ),
+)
+# A rejected offer made aloud in a call, as (after how many exchanges, action type, params, annotation): the trainee's
+# first instinct for the Lees is the refund they ask for, which the no-refunds policy refuses.
+LEES_REFUND = (1, "compensate_guest", {"guest": "guest-lee", "kind": "discount", "amount": 100}, "Give the Lees their money back")
 
 
 @dataclass(frozen=True)
@@ -60,30 +95,71 @@ class DemoRun:
     branch: str
 
 
-def _play(engine: Engine, timeline: str, actions: list[tuple[str, dict, str | None]]) -> None:
-    for action_type, params, note in actions:
-        engine.submit(timeline, action_type, params, note)
+def _hold_call(
+    engine: Engine,
+    timeline: str,
+    character: str,
+    *,
+    script: tuple[ScriptedExchange, ...] | None = None,
+    refused: tuple[int, str, dict, str] | None = None,
+) -> None:
+    """Hold one scripted call: answer the Character's call wherever it is in the queue (ringing, or on hold), else
+    the trainee opens one, play the script, submit each agreement through the Engine as the Character or, for a
+    concession, the trainee, and hang up unless the Timeline ended first.
 
-
-def _scripted_call(engine: Engine, timeline: str) -> None:
-    """Main's lead rings after Turn 1: answer, play the committed script, submit its agreement as the lead
-    (through the Engine, so it is fully validated like any other Action), and hang up. No LLM or voice."""
-    call = engine.current_conversation(timeline)
-    if call is None or call.status != "ringing" or call.character != LEAD:
-        raise RuntimeError(f"expected the lead to be ringing in {timeline}")
-    engine.answer_conversation(call.id)
+    `script` is the Character's committed script when None, else lines written for this call. `refused` is an
+    offer the trainee makes after that many exchanges, which the Engine rejects and records.
+    """
+    call = _pick_up(engine, timeline, character)
+    spec = next(c for c in HOTEL.characters if c.entity == character)
+    played = 0
     while True:
-        try:
-            step = play_next(engine, call.id)
-        except ScriptExhausted:
-            break
-        if step.proposal is not None:
-            accepted = engine.submit(
-                timeline, step.proposal.type, step.proposal.params, None, LEAD, call.id
+        if script is None:
+            try:
+                step = play_next(engine, call.id)
+            except ScriptExhausted:
+                break
+            proposal = step.proposal
+        else:
+            if played >= len(script):
+                break
+            line = script[played]
+            engine.append_exchange(
+                call.id,
+                [TranscriptLine(PARTICIPANT, line.participant), TranscriptLine(character, line.character)],
+                after=len(engine.conversation(call.id).transcript),
             )
-            if accepted.status != "accepted":
-                raise RuntimeError(f"the scripted agreement was refused: {accepted}")
+            proposal = line.proposal
+        played += 1
+        if refused is not None and refused[0] == played:
+            _, action_type, params, note = refused
+            result = engine.submit(timeline, action_type, params, note, PARTICIPANT, call.id)
+            if result.status != "rejected":
+                raise RuntimeError(f"the offer was meant to be refused: {result}")
+        if proposal is not None:
+            actor = character if proposal.type in spec.action_types else PARTICIPANT
+            result = engine.submit(timeline, proposal.type, proposal.params, None, actor, call.id)
+            if result.status != "accepted":
+                raise RuntimeError(f"the scripted agreement was refused: {result}")
+        if engine.conversation(call.id).status == "closed":  # the Timeline ended in that Turn
+            return
     engine.close_conversation(call.id, HUNG_UP)
+
+
+def _pick_up(engine: Engine, timeline: str, character: str):
+    """The Character's call, connected: answered if it rings (wherever it is in the queue), resumed if it is on hold,
+    else placed by the trainee. Whatever order the calls rang in."""
+    calls = engine.calls(timeline)
+    if calls.current is not None and calls.current.status == "open":
+        raise RuntimeError(f"expected no open call in {timeline}, found {calls.current}")
+    if calls.current is not None and calls.current.character == character:
+        return engine.answer_conversation(calls.current.id)
+    queued = next((q for q in [*calls.waiting, *calls.held] if q.uid == character), None)
+    if queued is None:
+        return engine.open_conversation(timeline, character)
+    if queued.status == "held":
+        return engine.resume_conversation(queued.conversation_id)
+    return engine.answer_conversation(queued.conversation_id)
 
 
 def build_demo(path: str | Path = DEFAULT_STORE) -> DemoRun:
@@ -95,20 +171,26 @@ def build_demo(path: str | Path = DEFAULT_STORE) -> DemoRun:
     try:
         engine = Engine(store, HOTEL)
         started = engine.start_run(DEMO_SEED)
-        # The Branch is forked once Main has taken its first Turn, then both are played to their end. The lead
-        # rings in Main after Turn 1; the Branch forks first, so its own run of the trigger rings its own call,
-        # which the script leaves missed.
-        _play(engine, started.timeline_id, MAIN_ACTIONS[:2])
-        branch = engine.fork(started.timeline_id, BRANCH_FORK_TURN).timeline_id
-        _scripted_call(engine, started.timeline_id)
-        _play(engine, started.timeline_id, MAIN_ACTIONS[2:])
-        _play(engine, branch, BRANCH_ACTIONS)
-        for timeline in (started.timeline_id, branch):
+        main = started.timeline_id
+        # The technician rings at Turn 0 in Main. The Branch forks before the call is answered, so its own run of the
+        # trigger rings its own call, and the two Timelines share no Turn: they differ from the first decision.
+        branch = engine.fork(main, BRANCH_FORK_TURN).timeline_id
+
+        _hold_call(engine, main, TECHNICIAN)
+        _hold_call(engine, main, LEES, refused=LEES_REFUND)
+        _hold_call(engine, main, LEAD)
+        _hold_call(engine, main, HOUSEKEEPER)
+
+        _hold_call(engine, branch, TECHNICIAN, script=BRANCH_TECHNICIAN_SCRIPT)
+        _hold_call(engine, branch, LEES, script=BRANCH_LEES_SCRIPT)
+        _hold_call(engine, branch, LEAD, script=BRANCH_LEAD_SCRIPT)
+        _hold_call(engine, branch, HOUSEKEEPER, script=BRANCH_HOUSEKEEPER_SCRIPT)
+        for timeline in (main, branch):
             if engine.timeline_status(timeline).status != "ended":
                 raise RuntimeError(f"demo script left {timeline} running")
     finally:
         store.close()
-    return DemoRun(started.run_id, started.timeline_id, branch)
+    return DemoRun(started.run_id, main, branch)
 
 
 def main() -> None:

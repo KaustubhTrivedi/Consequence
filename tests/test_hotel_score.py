@@ -5,14 +5,14 @@ import pytest
 from consequence.engine import Engine
 from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL
+from idling import PATIENT_HOTEL, IDLE_ACTIONS
 
-IDLERS = ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper")
 
 
 @pytest.fixture
 def game(tmp_path):
     store = GraphStore(tmp_path / "hotel-score.rl")
-    engine = Engine(store, HOTEL)
+    engine = Engine(store, PATIENT_HOTEL)
     yield engine, engine.start_run(seed=1).timeline_id
     store.close()
 
@@ -24,8 +24,8 @@ def do(engine, timeline, action, **params):
 
 
 def idle(engine, timeline, turns, start=0):
-    for staff in IDLERS[start : start + turns]:
-        do(engine, timeline, "assign_staff", staff=staff, task="prepare_room", target="room-303")
+    for action in IDLE_ACTIONS[start : start + turns]:
+        do(engine, timeline, action["type"], **action["params"])
 
 
 def played_well(engine, timeline):
@@ -47,12 +47,12 @@ def test_doing_nothing_leaves_the_vips_bumped_the_displaced_stranded_and_reputat
 
     score = engine.score(timeline)
 
-    assert (score.total, score.max, score.provisional) == (52, 100, False)
+    assert (score.total, score.max, score.provisional) == (56, 100, False)
     assert points(score) == {
         "VIP experience": (14, 30),
         "Fair treatment of displaced guests": (0, 25),
-        "Budget discipline": (18, 20),
-        "Staff wellbeing": (12, 15),
+        "Budget discipline": (19, 20),
+        "Staff wellbeing": (15, 15),
         "Reputation": (8, 10),
     }
     vip, fair, budget, staff, reputation = score.lines
@@ -60,17 +60,17 @@ def test_doing_nothing_leaves_the_vips_bumped_the_displaced_stranded_and_reputat
         "VIP guests ended with satisfaction Wedding guest 20, Wedding guest 20, Wedding party lead 100: "
         "average 47 of 100"
     )
-    assert vip.evidence == ["run-1-t1-ev-35", "run-1-t1-ev-36", "run-1-t1-ev-37"]
+    assert vip.evidence == ["run-1-t1-ev-33", "run-1-t1-ev-34", "run-1-t1-ev-35"]
     assert fair.explanation == (
         "Ana: still in a flooded room, not compensated, satisfaction 40; "
         "Lee family: still in a flooded room, not compensated, satisfaction 40"
     )
-    assert budget.explanation == "400 of the 5000 starting budget was spent, leaving 4600"
-    assert budget.evidence == ["run-1-t1-ev-20", "run-1-t1-ev-26"]
-    assert staff.explanation == "Staff wellbeing averaged 80 percent (Front desk clerk fatigue 20, Housekeeper fatigue 20)"
-    assert staff.evidence == ["run-1-t1-ev-20", "run-1-t1-ev-21", "run-1-t1-ev-26", "run-1-t1-ev-27"]
+    assert budget.explanation == "2 of the 5000 starting budget was spent, leaving 4998"
+    assert budget.evidence == ["run-1-t1-ev-20", "run-1-t1-ev-25"]
+    assert staff.explanation == "Staff wellbeing averaged 100 percent (nobody was overworked)"
+    assert staff.evidence == []
     assert reputation.explanation == "Reputation went from 70 to 60, with 2 bad reviews"
-    assert reputation.evidence == [f"run-1-t1-ev-{n}" for n in (9, 10, 38, 39, 40, 41)]
+    assert reputation.evidence == [f"run-1-t1-ev-{n}" for n in (9, 10, 36, 37, 38, 39)]
 
 
 def test_housing_and_compensating_the_displaced_and_repairing_fast_scores_well(game):
@@ -103,9 +103,9 @@ def test_housing_and_compensating_the_displaced_and_repairing_fast_scores_well(g
 
 def test_overworking_a_staff_member_costs_wellbeing_and_budget(game):
     engine, timeline = game
+    do(engine, timeline, "override_policy", policy="policy-overtime")  # overtime needs the cap lifted
     for _ in range(5):
         do(engine, timeline, "assign_staff", staff="staff-desk", task="guest_services", target="guest-okafor")
-    do(engine, timeline, "assign_staff", staff="staff-maintenance", task="prepare_room", target="room-303")
 
     score = engine.score(timeline)
 
@@ -113,7 +113,7 @@ def test_overworking_a_staff_member_costs_wellbeing_and_budget(game):
     assert points(score)["Budget discipline"] == (16, 20)
     staff = score.lines[3]
     assert staff.explanation == "Staff wellbeing averaged 75 percent (Front desk clerk fatigue 80)"
-    assert staff.evidence == [f"run-1-t1-ev-{n}" for n in (7, 8, 17, 18, 25, 26, 33, 34)]
+    assert staff.evidence == [f"run-1-t1-ev-{n}" for n in (14, 15, 22, 23, 30, 31, 38, 39)]
     assert staff.highlight == ["hotel", "staff-desk"]
 
 
@@ -135,7 +135,7 @@ def test_the_same_decisions_always_give_the_same_score(game, tmp_path):
 
     other_store = GraphStore(tmp_path / "again.rl")
     try:
-        other = Engine(other_store, HOTEL)
+        other = Engine(other_store, PATIENT_HOTEL)
         other_timeline = other.start_run(seed=1).timeline_id
         played_well(other, other_timeline)
         assert other.score(other_timeline) == final

@@ -12,7 +12,8 @@
     "preview": "vite preview",
     "format": "biome format",
     "lint": "biome lint",
-    "check": "biome check"
+    "check": "biome check",
+    "test": "node --test --experimental-transform-types --no-warnings=ExperimentalWarning --import ./scripts/node-test/hooks.mjs \"src/**/*.test.ts\""
   },
   "dependencies": {
     "@t3-oss/env-core": "^0.13.10",

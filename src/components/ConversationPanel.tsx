@@ -7,6 +7,7 @@ import {
 	ConversationReplyAudio,
 	ConversationVoiceControls,
 	useConversationVoice,
+	useReplyQueue,
 } from "#/components/ConversationVoice";
 import {
 	ApiError,
@@ -21,6 +22,8 @@ import {
 	fetchConversation,
 	fetchCurrentConversation,
 	MAX_LINE_CHARS,
+	notAgreed,
+	notAgreedText,
 	openConversation,
 	PARTICIPANT,
 	playScriptedNext,
@@ -33,10 +36,10 @@ export const conversationKey = (timelineId: string) => [
 	timelineId,
 ];
 
-export function useCharacters() {
+function useCharacters(scenario: string) {
 	return useQuery({
-		queryKey: ["characters"],
-		queryFn: fetchCharacters,
+		queryKey: ["characters", scenario],
+		queryFn: () => fetchCharacters(scenario),
 		staleTime: Number.POSITIVE_INFINITY,
 	});
 }
@@ -51,12 +54,14 @@ export function useCurrentConversation(timelineId: string) {
 /** One "Call" button per Character. Disabled while a call is open or ringing, or once the Timeline has ended. */
 export function CallControls({
 	timelineId,
+	scenario,
 	ended,
 }: {
 	timelineId: string;
+	scenario: string;
 	ended: boolean;
 }) {
-	const characters = useCharacters();
+	const characters = useCharacters(scenario);
 	const current = useCurrentConversation(timelineId);
 	const queryClient = useQueryClient();
 	const open = useMutation({
@@ -112,7 +117,7 @@ export function CallControls({
 export type ConfirmProposal = (
 	proposal: ConversationProposal,
 	conversationId: string,
-) => void;
+) => Promise<void>;
 
 /** The Action a Proposal would submit, in the showcase's words, as the Translator's card shows it. */
 export type DescribeProposal = (proposal: ConversationProposal) => string;
@@ -125,17 +130,20 @@ export type DescribeProposal = (proposal: ConversationProposal) => string;
  */
 export function ConversationPanel({
 	timelineId,
+	scenario,
 	onConfirm,
 	confirming,
 	describe,
 }: {
 	timelineId: string;
+	scenario: string;
 	onConfirm: ConfirmProposal;
 	confirming: boolean;
 	describe: DescribeProposal;
 }) {
+	const replyQueue = useReplyQueue(timelineId);
 	const current = useCurrentConversation(timelineId);
-	const characters = useCharacters();
+	const characters = useCharacters(scenario);
 	// The call that just closed, kept with its recap until dismissed or another call comes in.
 	const [endedCall, setEndedCall] = useState<Conversation | null>(null);
 	// A call dismissed once its recap showed. Until the current-call refetch drops it, the cache still holds
@@ -208,6 +216,7 @@ export function ConversationPanel({
 		);
 	return (
 		<OpenCall
+			replyQueue={replyQueue}
 			key={conversation.id}
 			timelineId={timelineId}
 			conversation={conversation}
@@ -244,12 +253,18 @@ function IncomingCall({
 			answer
 				? answerConversation(conversation.id)
 				: declineConversation(conversation.id),
-		onSuccess: (updated) =>
+		onSuccess: (updated) => {
 			// Answered: the panel becomes the open call. Declined: it closes and the panel goes away.
 			queryClient.setQueryData(
 				conversationKey(timelineId),
 				updated.status === "closed" ? null : updated,
-			),
+			);
+			// A decline ends a call, so the next waiting Character may ring at once: read it again.
+			if (updated.status === "closed")
+				queryClient.invalidateQueries({
+					queryKey: conversationKey(timelineId),
+				});
+		},
 		// A 409 means the call stopped ringing elsewhere.
 		onError: () =>
 			queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) }),
@@ -300,6 +315,7 @@ function IncomingCall({
 
 function OpenCall({
 	timelineId,
+	replyQueue,
 	conversation,
 	character,
 	onConfirm,
@@ -311,6 +327,7 @@ function OpenCall({
 	onDismiss,
 }: {
 	timelineId: string;
+	replyQueue: ReturnType<typeof useReplyQueue>;
 	conversation: Conversation;
 	character: CharacterSummary | undefined;
 	onConfirm: ConfirmProposal;
@@ -329,18 +346,24 @@ function OpenCall({
 	// The latest unconfirmed agreement. Dismissing it, confirming it or saying something new discards it.
 	const [proposal, setProposal] = useState<ConversationProposal | null>(null);
 	// The microphone closes with the call; the last reply stays playable.
-	const voice = useConversationVoice(conversation.id, !closed);
+	const voice = useConversationVoice(conversation.id, !closed, replyQueue);
 	const queryClient = useQueryClient();
 	const refetch = () =>
 		queryClient.invalidateQueries({ queryKey: conversationKey(timelineId) });
+	// True while capabilities are being re-read after a say 503, so the panel falls back to scripted mode
+	// at once and leaves it only if the server reports the Character LLM available again.
+	const [recheck, setRecheck] = useState(false);
 	const say = useMutation({
 		mutationFn: (line: string) => sayToCharacter(conversation.id, line),
-		onMutate: () => setProposal(null),
-		onSuccess: async (result, line) => {
+		onMutate: () => {
+			setProposal(null);
+			return voice.replySignal();
+		},
+		onSuccess: async (result, line, turn) => {
 			// Keep a draft typed while the reply was pending.
 			setText((draft) => (draft.trim() === line ? "" : draft));
 			setProposal(result.proposal);
-			void voice.playReply(result.reply);
+			voice.playReply(result.reply, false, turn);
 			// The call closed with this exchange: show it closed at once, with the lines just said. The panel
 			// fetches its recap, with a retry if that fails.
 			if (result.ended)
@@ -358,11 +381,29 @@ function OpenCall({
 			await refetch();
 		},
 		// A 409 means the call closed elsewhere, or moved on (a refused agreement's note, or another exchange)
-		// while this line was in flight. The line wasn't saved: give it back to say again.
-		onError: (error, line) => {
-			if (!(error instanceof ApiError && error.status === 409)) return;
+		// while this line was in flight; a 429, too many requests from this client. Either way the line wasn't
+		// saved: give it back (it may have been spoken) to say again.
+		onError: async (error, line) => {
+			if (error instanceof ApiError && error.status === 503) {
+				// The cap may have been reached (or the key removed) since capabilities were read: read them again.
+				setRecheck(true);
+				try {
+					await queryClient.fetchQuery({
+						queryKey: ["capabilities"],
+						queryFn: ({ signal }) => fetchCapabilities(signal),
+						staleTime: 0,
+					});
+				} catch {
+					// Unreachable: stay in scripted mode until capabilities can be read.
+				} finally {
+					setRecheck(false);
+				}
+				return;
+			}
+			if (!(error instanceof ApiError && [409, 429].includes(error.status)))
+				return;
 			setText((draft) => (draft.trim() ? draft : line));
-			refetch();
+			if (error.status === 409) refetch();
 		},
 	});
 	const hangUp = useMutation({
@@ -379,7 +420,18 @@ function OpenCall({
 		queryFn: ({ signal }) => fetchCapabilities(signal),
 		staleTime: 30_000,
 	});
-	const scripted = capabilities.data?.character_llm === false || unavailable;
+	const scripted = capabilities.data?.character_llm === false || recheck;
+	// Once capabilities report the Character LLM back after it was off, the old 503 no longer applies.
+	const llmUp = capabilities.data?.character_llm;
+	const wasDown = useRef(false);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: react only to the capability flipping.
+	useEffect(() => {
+		if (llmUp === false) wasDown.current = true;
+		else if (llmUp === true && wasDown.current) {
+			wasDown.current = false;
+			if (unavailable) say.reset();
+		}
+	}, [llmUp]);
 	// Exchanges of the script left after the last one played, for this call. Unknown until one plays.
 	const [remaining, setRemaining] = useState<{
 		id: string;
@@ -387,12 +439,15 @@ function OpenCall({
 	} | null>(null);
 	const next = useMutation({
 		mutationFn: () => playScriptedNext(conversation.id),
+		onMutate: voice.replySignal,
 		// The card stays until a played exchange replaces it: a refused Next (script done, call moved on)
 		// must not lose an agreement that was never confirmed.
-		onSuccess: async (result) => {
+		onSuccess: async (result, _variables, turn) => {
 			setProposal(result.proposal);
 			setRemaining({ id: conversation.id, count: result.remaining });
-			void voice.playReply(result.reply);
+			// A reply whose agreement was never offered (the call moved on first) isn't spoken as if agreed.
+			if (!result.agreement_not_offered)
+				voice.playReply(result.reply, true, turn);
 			await refetch();
 		},
 		// A 409: the call closed or moved on elsewhere. Reload it; the error's own words are shown.
@@ -402,6 +457,7 @@ function OpenCall({
 	});
 	const scriptDone = remaining?.id === conversation.id && remaining.count === 0;
 	const movedOn = say.error instanceof ApiError && say.error.status === 409;
+	const limited = say.error instanceof ApiError && say.error.status === 429;
 	const end = useRef<HTMLLIElement>(null);
 	const lines = conversation.transcript.length;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: scroll whenever a line is added or sent.
@@ -474,6 +530,10 @@ function OpenCall({
 							speaker={line.speaker === PARTICIPANT ? "You" : name}
 							text={line.text}
 							mine={line.speaker === PARTICIPANT}
+							// Only a saved outcome: an offered line here may still have its card up.
+							note={
+								notAgreed(line, true) ? notAgreedText(line.refusal) : undefined
+							}
 						/>
 					),
 				)}
@@ -493,9 +553,21 @@ function OpenCall({
 								proposal.actor === PARTICIPANT ? "You agree" : `${name} agrees`
 							}
 							confirming={confirming}
-							onConfirm={() => {
-								onConfirm(proposal, conversation.id);
-								setProposal(null);
+							onConfirm={async () => {
+								try {
+									await onConfirm(proposal, conversation.id);
+								} catch (error) {
+									// The in-flight request may fail before recording. Keep the card for a retry.
+									if (
+										error instanceof ApiError &&
+										error.status === 409 &&
+										error.detail === "This offer is being redeemed."
+									)
+										return;
+								}
+								setProposal((current) =>
+									current?.offer_id === proposal.offer_id ? null : current,
+								);
 							}}
 							onDismiss={() => setProposal(null)}
 						/>
@@ -503,7 +575,10 @@ function OpenCall({
 				)}
 				<li ref={end} />
 			</ol>
-			<ConversationReplyAudio voice={voice} />
+			<ConversationReplyAudio
+				voice={voice}
+				thinking={!closed && say.isPending}
+			/>
 			{closed && !conversation.recap && recapFailed && (
 				<section
 					aria-label="Call recap"
@@ -581,7 +656,15 @@ function OpenCall({
 							sent. It's back in the box: send it again.
 						</p>
 					)}
-					{say.isError && !unavailable && !movedOn && (
+					{limited && (
+						<p className="text-amber-800">
+							{say.error instanceof ApiError && say.error.detail
+								? say.error.detail
+								: "Too many requests. Try again in a minute."}{" "}
+							Your line is back in the box.
+						</p>
+					)}
+					{say.isError && !unavailable && !movedOn && !limited && (
 						<p className="text-red-600">
 							{say.error instanceof ApiError && say.error.detail
 								? say.error.detail
@@ -630,19 +713,23 @@ function TranscriptEntry({
 	speaker,
 	text,
 	mine,
+	note,
 }: {
 	speaker: string;
 	text: string;
 	mine: boolean;
+	/** Set when the line's agreement wasn't carried out: the line is struck through and this says why. */
+	note?: string;
 }) {
 	return (
 		<li className={mine ? "text-right" : ""}>
 			<p className="text-xs uppercase tracking-wide text-gray-500">{speaker}</p>
 			<p
-				className={`inline-block rounded px-3 py-2 text-left ${mine ? "bg-gray-900 text-white" : "bg-gray-100"}`}
+				className={`inline-block rounded px-3 py-2 text-left ${mine ? "bg-gray-900 text-white" : "bg-gray-100"} ${note ? "text-gray-500 line-through decoration-gray-400" : ""}`}
 			>
 				{text}
 			</p>
+			{note && <p className="text-xs text-amber-800">{note}</p>}
 		</li>
 	);
 }
@@ -695,13 +782,19 @@ function ProposalCard({
 }
 
 /** "Agreed during the call with <Character>", for an Action linked to a Conversation. */
-export function AgreedInCall({ conversationId }: { conversationId: string }) {
+export function AgreedInCall({
+	conversationId,
+	scenario,
+}: {
+	conversationId: string;
+	scenario: string;
+}) {
 	const conversation = useQuery({
 		queryKey: ["conversation-by-id", conversationId],
 		queryFn: () => fetchConversation(conversationId),
 		staleTime: Number.POSITIVE_INFINITY,
 	});
-	const characters = useCharacters();
+	const characters = useCharacters(scenario);
 	const uid = conversation.data?.character;
 	if (!uid) return null;
 	const name = characters.data?.find((c) => c.uid === uid)?.name ?? uid;

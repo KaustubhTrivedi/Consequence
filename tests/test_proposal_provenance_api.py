@@ -11,10 +11,17 @@ from fastapi.testclient import TestClient
 from consequence.api import create_app
 from consequence.llm import ChatReply, ToolCall
 from consequence.offers import Offer
+from idling import IDLE_ACTIONS
 
 LEAD = "guest-vip-lead"
 ROOM_CHANGE = {"reservation": "res-202", "room": "room-303"}
 MEAL = {"guest": LEAD, "kind": "meal", "amount": 200}
+
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
 
 
 class ScriptedChat:
@@ -37,7 +44,7 @@ def you_agree():
 
 
 def call(client):
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     conversation = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
     return timeline, conversation
 
@@ -190,11 +197,10 @@ def test_the_timeline_ending_drops_the_offers(tmp_path):
         timeline, conversation = call(client)
         say(client, conversation, "Room 303?")
 
-        for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk",
-                      "staff-housekeeper"):
+        for action in IDLE_ACTIONS[:6]:
             last = client.post(
                 f"/timelines/{timeline}/actions",
-                json={"type": "assign_staff", "params": {"staff": staff, "task": "prepare_room", "target": "room-303"}},
+                json=action,
             ).json()
         assert last["ended"]
 
@@ -203,7 +209,7 @@ def test_the_timeline_ending_drops_the_offers(tmp_path):
 
 def test_declining_a_call_leaves_no_offers(tmp_path):
     with TestClient(create_app(tmp_path / "c.rl", provider=ScriptedChat())) as client:
-        timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
         client.post(f"/timelines/{timeline}/actions",
                     json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}})
         ringing = client.get(f"/timelines/{timeline}/conversation").json()
@@ -237,7 +243,7 @@ def test_a_submits_type_is_bounded(tmp_path):
         assert recorded(client)[0] == 0
 
 
-def test_a_rejected_result_consumes_its_offer(tmp_path):
+def test_a_rejected_result_consumes_its_offer(tmp_path, offers_gone_stale):
     # An Action that reaches validation and is rejected still used its offer: the Rejection is recorded.
     bad_room = {"reservation": "res-202", "room": "room-999"}
     agrees = ChatReply("Room 999.", ToolCall("accept_room_change", {**bad_room, "paraphrase": "Room 999."}))

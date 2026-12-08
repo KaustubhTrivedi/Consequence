@@ -19,6 +19,7 @@ export interface RelationshipView {
 
 export interface WorldView {
 	timeline_id: string;
+	turn: number;
 	entities: EntityView[];
 	relationships: RelationshipView[];
 }
@@ -33,6 +34,18 @@ export interface TimelineStatus {
 	turns_remaining: number;
 	end_reason: string | null;
 	run_id: string;
+	/** The Scenario this Timeline plays, by its title. */
+	scenario: string;
+	scenario_name?: string;
+	clock_step?: number;
+}
+
+export interface ScenarioSummary {
+	name: string;
+	title: string;
+	description: string;
+	estimated_minutes: number | null;
+	flagship: boolean;
 }
 
 /** The actor of every Action the Participant performs. A Character acts under its entity uid. */
@@ -49,6 +62,8 @@ export class ApiError extends Error {
 		readonly status: number,
 		message: string,
 		readonly detail?: string,
+		/** A stable machine-readable reason, where the route gives one (switch on this, never on `detail`). */
+		readonly code?: string,
 	) {
 		super(message);
 	}
@@ -69,6 +84,7 @@ async function requestResponse(path: string, init?: RequestInit) {
 			response.status,
 			`${init?.method ?? "GET"} ${path} failed: ${response.status}`,
 			typeof body?.detail === "string" ? body.detail : undefined,
+			typeof body?.code === "string" ? body.code : undefined,
 		);
 	}
 	return response;
@@ -93,21 +109,111 @@ export function mintSpeechToken(
 	return request("/speech/token", { method: "POST", signal });
 }
 
-export async function synthesizeSpeech(
+export function synthesizeSpeech(
 	conversationId: string,
 	text: string,
 	signal: AbortSignal,
-): Promise<Blob> {
-	const response = await requestResponse("/speech/synthesize", {
+): Promise<Response> {
+	return requestResponse("/speech/synthesize", {
 		method: "POST",
 		body: JSON.stringify({ conversation_id: conversationId, text }),
 		signal,
 	});
-	return response.blob();
 }
 
-export function startRun(seed = 1): Promise<RunStarted> {
-	return request("/runs", { method: "POST", body: JSON.stringify({ seed }) });
+function mediaEvent(target: EventTarget, name: string, signal: AbortSignal) {
+	signal.throwIfAborted();
+	return new Promise<void>((resolve, reject) => {
+		const listeners = new AbortController();
+		const options = { signal: listeners.signal };
+		target.addEventListener(
+			name,
+			() => {
+				listeners.abort();
+				resolve();
+			},
+			options,
+		);
+		target.addEventListener(
+			"error",
+			() => {
+				listeners.abort();
+				reject(new Error("Could not decode the reply audio."));
+			},
+			options,
+		);
+		signal.addEventListener(
+			"abort",
+			() => {
+				listeners.abort();
+				reject(signal.reason);
+			},
+			options,
+		);
+	});
+}
+
+/** Feed MP3 to the decoder as it arrives, or use the same response as a Blob. */
+export async function loadSpeech(
+	response: Response,
+	setSource: (source: Blob | MediaSource) => void,
+	start: () => void,
+	signal: AbortSignal,
+) {
+	signal.throwIfAborted();
+	const mp3 = "audio/mpeg";
+	if (response.body && globalThis.MediaSource?.isTypeSupported(mp3)) {
+		const media = new MediaSource();
+		let buffer: SourceBuffer | undefined;
+		try {
+			setSource(media);
+			await mediaEvent(media, "sourceopen", signal);
+			buffer = media.addSourceBuffer(mp3);
+		} catch {
+			signal.throwIfAborted();
+			// Some browsers report support but cannot create an MP3 buffer.
+		}
+		if (buffer) {
+			const reader = response.body.getReader();
+			let started = false;
+			try {
+				for (;;) {
+					const { value, done } = await reader.read();
+					signal.throwIfAborted();
+					if (done) break;
+					buffer.appendBuffer(value);
+					await mediaEvent(buffer, "updateend", signal);
+					if (!started) {
+						signal.throwIfAborted();
+						started = true;
+						start();
+					}
+				}
+				if (!started) throw new Error("The speech response was empty.");
+				media.endOfStream();
+			} finally {
+				reader.releaseLock();
+			}
+			return;
+		}
+	}
+	const blob = await response.blob();
+	signal.throwIfAborted();
+	setSource(blob);
+	start();
+}
+
+export function fetchScenarios(
+	signal: AbortSignal,
+): Promise<ScenarioSummary[]> {
+	return request("/scenarios", { signal });
+}
+
+export function startRun(scenario: string, seed = 1): Promise<RunStarted> {
+	return request("/runs", {
+		method: "POST",
+		body: JSON.stringify({ scenario, seed }),
+	});
 }
 
 export function fetchTimeline(timelineId: string): Promise<TimelineStatus> {
@@ -146,6 +252,7 @@ export interface CascadeEvent {
 	type: string;
 	summary: string;
 	cause: string;
+	origin?: { id: string; summary: string };
 	changes: AppliedChange[];
 	/** Empty for a deterministic Event. */
 	chance: ChanceOutcome[];
@@ -228,6 +335,8 @@ export interface TurnRecord {
 	cascade: CascadeEvent[];
 	/** Rejected Actions attempted after the previous Turn and before this one. */
 	rejected_before: RejectedRecord[];
+	/** Entity and relationship ids on this Turn's Cascade, in causal order, as this Timeline's world has them. */
+	highlight: string[];
 }
 
 export interface History {
@@ -435,6 +544,29 @@ export const SYSTEM = "system";
 export interface TranscriptLine {
 	speaker: string;
 	text: string;
+	/**
+	 * Set only on a scripted Character line that offered an agreement: "offered" until its card is confirmed,
+	 * then the engine's outcome, saved with the line so it survives the next exchange and a reload.
+	 */
+	agreement?: "offered" | "agreed" | "not_agreed";
+	/** The refusal's reasons, when the agreement was not agreed. */
+	refusal?: string;
+}
+
+/** The note beside a line whose agreement wasn't carried out, with the saved refusal reason if there is one. */
+export function notAgreedText(refusal?: string): string {
+	return refusal ? `Not agreed: ${refusal}` : "Not agreed.";
+}
+
+/**
+ * Whether a saved line offered an agreement that wasn't carried out: refused, or offered but never confirmed
+ * (`pending`: the offer may still be being confirmed, so it isn't counted yet).
+ */
+export function notAgreed(line: TranscriptLine, pending: boolean): boolean {
+	return (
+		line.agreement === "not_agreed" ||
+		(line.agreement === "offered" && !pending)
+	);
 }
 
 /** A Conversation between the Participant and one Character. Talking takes no Turn and changes nothing. */
@@ -447,9 +579,12 @@ export interface Conversation {
 	opened_by: string;
 	/** Why the Character rang. Null for a call the Participant placed. */
 	opening_reason: string | null;
-	/** A call the Scenario rings stays "ringing" until it is answered (open) or declined (closed). */
-	status: "ringing" | "open" | "closed";
-	/** "answered", "declined", or "missed" (the Timeline ended while it rang). Null while ringing. */
+	/**
+	 * A call the Scenario rings stays "ringing" until it is answered (open), declined or withdrawn (closed). An open
+	 * call goes "held" when the trainee switches to another, and opens again when resumed.
+	 */
+	status: "ringing" | "open" | "held" | "closed";
+	/** "answered", "declined", "missed" (the Timeline ended while it rang) or "withdrawn" (its reason passed). Null while ringing. */
 	outcome: string | null;
 	close_reason: string | null;
 	/** Plain text on what was agreed and what is still open, fixed when the call closed. Null while it is going. */
@@ -469,12 +604,31 @@ export interface ConversationProposal {
 	offer_id: string;
 }
 
+/** How an agreement in a reply is committed: confirmed by the Participant ("confirm", the developer view), or judged from their words and submitted by the server ("implicit", voice play). */
+export type CommitMode = "confirm" | "implicit";
+
+/** The commitment judge's verdict on the Proposal a reply offered (implicit mode). "unjudged": the judge was unavailable or its verdict malformed. */
+export interface Commitment {
+	verdict: "committed" | "unsure" | "not_committed" | "unjudged";
+	reason: string;
+	type: string;
+	params: Record<string, PropValue>;
+	actor: string;
+	paraphrase: string;
+	/** The server's submit of a committed Proposal: accepted or rejected. Null for any other verdict. */
+	result: ActionResult | null;
+	/** The committed decision as one plain sentence for the light view. */
+	sentence: string | null;
+}
+
 export interface SayResult {
 	reply: string;
 	proposal: ConversationProposal | null;
 	/** Whether the call closed with this exchange, and why. */
 	ended: boolean;
 	close_reason: string | null;
+	/** Present only in implicit mode, when the reply offered a Proposal. Committed or unsure, `reply` is then the server's line in the Character's voice (the outcome, or a read-back to confirm), never the Character's own words. */
+	commitment?: Commitment;
 }
 
 /** One scripted exchange (scripted mode): the lines are in the Transcript already. */
@@ -482,13 +636,23 @@ export interface ScriptedResult extends SayResult {
 	participant: string;
 	/** Exchanges of the script still to play. */
 	remaining: number;
+	/**
+	 * The reply states an agreement, but no card was offered for it (the call closed or moved on first). Don't
+	 * play or show the reply as agreed. Optional: an older server doesn't send it.
+	 */
+	agreement_not_offered?: boolean;
+	/**
+	 * The call's last scripted exchange again, not a new one: its agreement was never carried out (the call went on
+	 * hold before it was confirmed), so it is offered again. Its lines are already the Transcript's last two.
+	 */
+	repeated?: boolean;
 }
 
 /** Longest line the Participant may say in one exchange. */
 export const MAX_LINE_CHARS = 1000;
 
-export function fetchCharacters(): Promise<CharacterSummary[]> {
-	return request("/characters");
+export function fetchCharacters(scenario: string): Promise<CharacterSummary[]> {
+	return request(`/characters?scenario=${encodeURIComponent(scenario)}`);
 }
 
 export function fetchConversation(
@@ -518,14 +682,15 @@ export function openConversation(
 export function sayToCharacter(
 	conversationId: string,
 	text: string,
+	commit: CommitMode = "confirm",
 ): Promise<SayResult> {
 	return request(`/conversations/${encodeURIComponent(conversationId)}/say`, {
 		method: "POST",
-		body: JSON.stringify({ text }),
+		body: JSON.stringify({ text, commit }),
 	});
 }
 
-/** Scripted mode: play the Character's next scripted exchange. Never calls the LLM. A 409 means the call closed or moved on, or the script is done or no longer matches the Transcript. */
+/** Scripted mode: play the Character's next scripted exchange. Never calls the LLM. A 409 means the call closed or moved on, the script is done or no longer matches the Transcript, or its next lines no longer fit the world (the detail says why). */
 export function playScriptedNext(
 	conversationId: string,
 ): Promise<ScriptedResult> {
@@ -535,7 +700,35 @@ export function playScriptedNext(
 	);
 }
 
-/** Pick up a ringing call. */
+/**
+ * Why a scripted exchange wasn't played (a 409), read from the error body's stable `code` (see
+ * `SCRIPTED_STOP_CODES` in `api.py`), never from its prose detail. "exhausted": the script is played in full. "diverged": the call holds lines the
+ * script didn't write (it went live), so the script can't take over. "outdated": the next lines no longer fit
+ * the world. "stale": another line got in first, so trying again may work. "closed": the call isn't open.
+ */
+export type ScriptedStop =
+	| "exhausted"
+	| "diverged"
+	| "outdated"
+	| "stale"
+	| "closed";
+
+export function scriptedStop(error: ApiError): ScriptedStop | null {
+	if (error.status !== 409) return null;
+	switch (error.code) {
+		case "exhausted":
+		case "diverged":
+		case "outdated":
+		case "stale":
+		case "closed":
+			return error.code;
+		default:
+			// No code, or one this client doesn't know: don't guess. The caller shows the server's detail.
+			return null;
+	}
+}
+
+/** Pick up a ringing call, any one in the queue. A call open at the time goes on hold. */
 export function answerConversation(
 	conversationId: string,
 ): Promise<Conversation> {
@@ -557,11 +750,69 @@ export function declineConversation(
 	);
 }
 
-/** Hang up. */
+/** Put the open call on hold: it takes no lines, and nothing agreed in it can be confirmed, until it is resumed. */
+export function holdConversation(
+	conversationId: string,
+): Promise<Conversation> {
+	return request(`/conversations/${encodeURIComponent(conversationId)}/hold`, {
+		method: "POST",
+	});
+}
+
+/** Take a call off hold. A call open at the time goes on hold in its place. */
+export function resumeConversation(
+	conversationId: string,
+): Promise<Conversation> {
+	return request(
+		`/conversations/${encodeURIComponent(conversationId)}/resume`,
+		{ method: "POST" },
+	);
+}
+
+/** Hang up an open call, or one on hold. */
 export function closeConversation(
 	conversationId: string,
 ): Promise<Conversation> {
 	return request(`/conversations/${encodeURIComponent(conversationId)}/close`, {
 		method: "POST",
 	});
+}
+
+/** A caller in the call queue: a call ringing behind the current one, or a call on hold. */
+export interface WaitingCharacter {
+	uid: string;
+	name: string;
+	/** Why the Scenario rang. Null for a call the trainee placed (only a held call can be one). */
+	opening_reason: string | null;
+	conversation_id: string;
+	status: "ringing" | "held";
+	/** The Turn count since when the caller has waited: when it began to ring, or when it went on hold. */
+	since_turn: number;
+	/** The Turns this Character has spent waiting or on hold so far (the world's own count). */
+	impatience: number;
+}
+
+/** A Character the Participant may call. `available` is false while a call is open, while this Character has a call ringing or on hold, or once the Timeline has ended. */
+export interface CharacterAvailability {
+	uid: string;
+	name: string;
+	available: boolean;
+}
+
+/**
+ * The light view's calls in one read: the current call (the open one, else the first ringing), the callers ringing
+ * behind it (in priority order), the calls on hold, and who can be reached.
+ */
+export interface Calls {
+	current: Conversation | null;
+	waiting: WaitingCharacter[];
+	/** Optional: an older server sends none. */
+	held?: WaitingCharacter[];
+	reachable: CharacterAvailability[];
+	/** The Turn count the calls were read at (optional: an older server sends none). */
+	turn?: number;
+}
+
+export function fetchCalls(timelineId: string): Promise<Calls> {
+	return request(`/timelines/${encodeURIComponent(timelineId)}/calls`);
 }

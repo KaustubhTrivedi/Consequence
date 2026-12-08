@@ -3,17 +3,16 @@
 from consequence.engine import Engine
 from consequence.graph_store import GraphStore
 from consequence.scenarios.hotel import HOTEL
+from idling import PATIENT_HOTEL, IDLE_ACTIONS, submit_idle
 
-IDLERS = ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper")
 
 
 def play(tmp_path, seed, name="hotel"):
     """Do nothing useful for six Turns: floor 2 stays flooded, so two VIPs are bumped."""
     store = GraphStore(tmp_path / f"{name}.rl")
-    engine = Engine(store, HOTEL)
+    engine = Engine(store, PATIENT_HOTEL)
     timeline = engine.start_run(seed=seed).timeline_id
-    for staff in IDLERS:
-        engine.submit(timeline, "assign_staff", {"staff": staff, "task": "prepare_room", "target": "room-303"})
+    submit_idle(engine, timeline)
     return store, engine, timeline
 
 
@@ -80,7 +79,7 @@ def test_a_bad_review_explains_itself_back_to_the_action_through_the_vip_arrival
     ]
     assert explained.chain[-1].chance == review.chance
     assert explained.chain[-1].chance[0].probability == 0.3
-    assert explained.action.type == "assign_staff"
+    assert explained.action.type == "compensate_guest"  # the last idle Turn
     store.close()
 
 
@@ -102,8 +101,7 @@ def test_a_branch_making_the_same_decisions_rolls_the_same_reviews(tmp_path):
     store, engine, main = play(tmp_path, seed=1)
     branch = engine.fork(main, 3).timeline_id
 
-    for staff in IDLERS[3:]:
-        engine.submit(branch, "assign_staff", {"staff": staff, "task": "prepare_room", "target": "room-303"})
+    submit_idle(engine, branch, IDLE_ACTIONS[3:])
 
     assert [(e.summary, e.chance) for e in reviews(engine, branch)] == [
         (e.summary, e.chance) for e in reviews(engine, main)

@@ -1,9 +1,91 @@
 """HTTP API smoke test: a thin adapter over the Engine."""
 
+from dataclasses import replace
+
 from fastapi.testclient import TestClient
 
+from consequence import api
 from consequence.api import create_app
 from consequence.offers import Offer
+from consequence.scenario import ScriptedExchange
+from consequence.scenarios.hotel import HOTEL
+from idling import IDLE_ACTIONS, PATIENT_HOTEL
+
+
+def test_scenario_list_describes_the_hotel_demo(tmp_path):
+    with TestClient(create_app(tmp_path / "scenarios.rl")) as client:
+        response = client.get("/scenarios")
+        assert response.status_code == 200
+        assert response.json() == [{
+            "name": "hotel-crisis",
+            "title": "Hotel Crisis",
+            "description": HOTEL.description,
+            "estimated_minutes": 1,
+            "flagship": False,
+        }]
+
+
+def test_selected_scenario_owns_its_runs_branches_and_calls_after_restart(tmp_path, monkeypatch):
+    second = replace(
+        HOTEL,
+        name="alternate-scenario",
+        title="Alternate Scenario",
+        description="A different briefing.",
+        flagship=True,
+        estimated_minutes=4.5,
+        clock_step=3,
+        characters=tuple(
+            replace(
+                c,
+                name=f"Alternate {c.name}",
+                script=(ScriptedExchange("Go ahead.", "Alternate scenario reporting in."),),
+            )
+            for c in HOTEL.characters
+        ),
+    )
+    monkeypatch.setattr(api, "registered_scenarios", lambda: (second, HOTEL))
+    path = tmp_path / "multiple-scenarios.rl"
+
+    with TestClient(create_app(path)) as client:
+        assert client.get("/scenarios").json()[0] == {
+            "name": second.name,
+            "title": second.title,
+            "description": second.description,
+            "estimated_minutes": 4.5,
+            "flagship": True,
+        }
+        assert client.post("/runs", json={"scenario": "unknown"}).status_code == 422
+        assert client.get("/characters").json()[0]["name"] == HOTEL.characters[0].name
+        assert client.get("/characters", params={"scenario": second.name}).json()[0]["name"] == second.characters[0].name
+        default = client.post("/runs", json={}).json()
+        assert client.get(f"/timelines/{default['timeline_id']}").json()["scenario_name"] == HOTEL.name
+        chosen = client.post("/runs", json={"scenario": second.name}).json()
+        assert default["run_id"] == "run-1"
+        assert chosen["run_id"] == "run-2"
+
+    with TestClient(create_app(path)) as client:
+        hotel = client.get(f"/timelines/{default['timeline_id']}").json()
+        assert (hotel["scenario_name"], hotel["clock_step"]) == (HOTEL.name, HOTEL.clock_step)
+        url = f"/timelines/{chosen['timeline_id']}"
+        status = client.get(url).json()
+        assert (status["scenario_name"], status["scenario"], status["clock_step"]) == (second.name, second.title, 3)
+        call = client.get(f"{url}/calls").json()["current"]["id"]
+        assert client.post(f"/conversations/{call}/answer").status_code == 200
+        step = client.post(f"/conversations/{call}/scripted/next")
+        assert step.status_code == 200
+        assert "Alternate scenario reporting in." in step.text
+        turn = client.post(f"{url}/actions", json=IDLE_ACTIONS[0]).json()
+        assert (turn["status"], turn["sim_time"]) == ("accepted", 3)
+        branch = client.post(f"{url}/fork", json={"at_turn": 0}).json()["timeline_id"]
+        assert client.get(f"/timelines/{branch}").json()["scenario_name"] == second.name
+
+    # A Run whose Scenario this server no longer registers says so, rather than blaming the request.
+    monkeypatch.setattr(api, "registered_scenarios", lambda: (HOTEL,))
+    with TestClient(create_app(path)) as client:
+        gone = client.get(f"/timelines/{chosen['timeline_id']}")
+        assert gone.status_code == 409
+        assert second.name in gone.json()["detail"]
+        assert client.get(f"/timelines/{default['timeline_id']}").status_code == 200
 
 
 def test_start_a_run_and_fetch_its_world(tmp_path):
@@ -15,6 +97,7 @@ def test_start_a_run_and_fetch_its_world(tmp_path):
         world = client.get(f"/timelines/{timeline_id}/world")
         assert world.status_code == 200
         body = world.json()
+        assert body["turn"] == 0
         assert len(body["entities"]) == 25
         assert {"id": "room-203", "label": "Room"}.items() <= next(
             e for e in body["entities"] if e["id"] == "room-203"
@@ -49,6 +132,7 @@ def test_submit_a_suggested_action_and_see_its_cascade(tmp_path):
         assert "guest-lee" in body["highlight"] and "room-303" in body["highlight"]
 
         world = client.get(f"/timelines/{timeline_id}/world").json()
+        assert world["turn"] == body["turn"]
         assert next(e for e in world["entities"] if e["id"] == "guest-lee")["props"]["satisfaction"] == 60
 
         missing = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-501"}}
@@ -113,13 +197,13 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "active", "sim_time": 0, "turn": 0,
-            "turn_cap": 6, "turns_remaining": 6, "end_reason": None, "run_id": "run-1",
+            "turn_cap": 8, "turns_remaining": 8, "end_reason": None, "run_id": "run-1",
+            "scenario": "Hotel Crisis", "scenario_name": "hotel-crisis", "clock_step": 10,
         }
         url = f"/timelines/{timeline_id}/actions"
-        staff = ["staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper"]
         bodies = [
-            client.post(url, json={"type": "assign_staff", "params": {"staff": s, "task": "prepare_room", "target": "room-303"}}).json()
-            for s in staff
+            client.post(url, json=action).json()
+            for action in IDLE_ACTIONS
         ]
 
         assert [(b["sim_time"], b["ended"]) for b in bodies] == [
@@ -128,7 +212,8 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
         assert bodies[-1]["end_reason"] == "The VIP wedding party arrived at T+60 min"
         assert client.get(f"/timelines/{timeline_id}").json() == {
             "timeline_id": timeline_id, "status": "ended", "sim_time": 60, "turn": 6,
-            "turn_cap": 6, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min", "run_id": "run-1",
+            "turn_cap": 8, "turns_remaining": 0, "end_reason": "The VIP wedding party arrived at T+60 min", "run_id": "run-1",
+            "scenario": "Hotel Crisis", "scenario_name": "hotel-crisis", "clock_step": 10,
         }
         ended = client.post(url, json={"type": "override_policy", "params": {"policy": "policy-no-refunds"}})
         assert ended.status_code == 409
@@ -137,12 +222,12 @@ def test_a_timeline_reports_its_clock_and_refuses_actions_once_it_has_ended(tmp_
 
 
 def test_chance_outcomes_are_in_the_history_json(tmp_path):
-    with TestClient(create_app(tmp_path / "api-chance.rl")) as client:
+    with TestClient(create_app(tmp_path / "api-chance.rl", scenario=PATIENT_HOTEL)) as client:
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
-        for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper"):
+        for action in IDLE_ACTIONS[:6]:
             client.post(
                 f"/timelines/{timeline_id}/actions",
-                json={"type": "assign_staff", "params": {"staff": staff, "task": "prepare_room", "target": "room-303"}},
+                json=action,
             )
 
         events = [e for t in client.get(f"/timelines/{timeline_id}/history").json()["turns"] for e in t["cascade"]]
@@ -159,7 +244,7 @@ def test_fork_a_timeline_and_read_the_run_tree(tmp_path):
     with TestClient(create_app(tmp_path / "api-fork.rl")) as client:
         main = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         lee_to_303 = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
-        idle = {"type": "assign_staff", "params": {"staff": "staff-desk", "task": "prepare_room", "target": "room-303"}}
+        idle = IDLE_ACTIONS[0]
         client.post(f"/timelines/{main}/actions", json=idle)
         client.post(f"/timelines/{main}/actions", json=lee_to_303)
 
@@ -171,7 +256,7 @@ def test_fork_a_timeline_and_read_the_run_tree(tmp_path):
         assert client.get(f"/timelines/{branch}").json()["run_id"] == "run-1"
         world = client.get(f"/timelines/{branch}/world").json()
         assert next(e for e in world["entities"] if e["id"] == "guest-lee")["props"]["satisfaction"] == 65
-        played = client.post(f"/timelines/{branch}/actions", json=idle).json()
+        played = client.post(f"/timelines/{branch}/actions", json=IDLE_ACTIONS[1]).json()
         assert (played["turn"], played["sim_time"]) == (2, 20)
         assert [t["number"] for t in client.get(f"/timelines/{branch}/history").json()["turns"]] == [1, 2]
 
@@ -191,7 +276,7 @@ def test_fork_a_timeline_and_read_the_run_tree(tmp_path):
 
 
 def test_score_is_provisional_while_playing_then_final_with_evidence(tmp_path):
-    with TestClient(create_app(tmp_path / "api-score.rl")) as client:
+    with TestClient(create_app(tmp_path / "api-score.rl", scenario=PATIENT_HOTEL)) as client:
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         url = f"/timelines/{timeline_id}/actions"
 
@@ -199,18 +284,17 @@ def test_score_is_provisional_while_playing_then_final_with_evidence(tmp_path):
         assert provisional.status_code == 200
         assert (provisional.json()["provisional"], provisional.json()["total"], provisional.json()["max"]) == (True, 72, 100)
 
-        staff = ["staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk", "staff-housekeeper"]
-        for s in staff:
-            client.post(url, json={"type": "assign_staff", "params": {"staff": s, "task": "prepare_room", "target": "room-303"}})
+        for action in IDLE_ACTIONS:
+            client.post(url, json=action)
 
         final = client.get(f"/timelines/{timeline_id}/score").json()
-        assert (final["provisional"], final["total"], final["max"]) == (False, 52, 100)
+        assert (final["provisional"], final["total"], final["max"]) == (False, 56, 100)
         assert [line["objective"] for line in final["lines"]] == [
             "VIP experience", "Fair treatment of displaced guests", "Budget discipline", "Staff wellbeing", "Reputation",
         ]
         vip = final["lines"][0]
         assert (vip["points"], vip["max"]) == (14, 30)
-        assert vip["evidence"] == ["run-1-t1-ev-35", "run-1-t1-ev-36", "run-1-t1-ev-37"]
+        assert vip["evidence"] == ["run-1-t1-ev-33", "run-1-t1-ev-34", "run-1-t1-ev-35"]
         assert vip["highlight"] == ["guest-vip-lead", "guest-vip-2", "guest-vip-3"]
         assert client.get(f"/timelines/{timeline_id}/score").json() == final
 
@@ -218,12 +302,11 @@ def test_score_is_provisional_while_playing_then_final_with_evidence(tmp_path):
 
 
 def test_compare_two_branches_score_first_then_the_graph(tmp_path):
-    with TestClient(create_app(tmp_path / "api-compare.rl")) as client:
+    with TestClient(create_app(tmp_path / "api-compare.rl", scenario=PATIENT_HOTEL)) as client:
         main = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
-        idle = {"type": "assign_staff", "params": {"staff": "staff-desk", "task": "prepare_room", "target": "room-303"}}
         lee = {"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
-        client.post(f"/timelines/{main}/actions", json=idle)
-        client.post(f"/timelines/{main}/actions", json=idle)
+        client.post(f"/timelines/{main}/actions", json=IDLE_ACTIONS[0])
+        client.post(f"/timelines/{main}/actions", json=IDLE_ACTIONS[1])
         branch = client.post(f"/timelines/{main}/fork", json={"at_turn": 1}).json()["timeline_id"]
         client.post(f"/timelines/{branch}/actions", json=lee)
 
@@ -233,12 +316,12 @@ def test_compare_two_branches_score_first_then_the_graph(tmp_path):
         body = response.json()
         assert (body["a"], body["b"], body["run_id"], body["shared_turn"]) == (main, branch, "run-1", 1)
         assert body["score"]["provisional"] is True
-        assert (body["score"]["total_a"], body["score"]["total_b"], body["score"]["delta"]) == (62, 71, 9)
+        assert (body["score"]["total_a"], body["score"]["total_b"], body["score"]["delta"]) == (65, 71, 6)
         assert body["score"]["lines"][1] == {
             "objective": "Fair treatment of displaced guests", "a": 0, "b": 6, "delta": 6, "max": 25,
         }
         assert [e["id"] for e in body["entities"]] == [
-            "guest-lee", "hotel", "room-203", "room-303", "staff-desk",
+            "guest-lee", "room-203", "room-303", "staff-housekeeper",
         ]
         assert body["entities"][0]["properties"] == [{"property": "satisfaction", "a": 60, "b": 55}]
         assert body["events_b"][0]["type"] == "guest_relocated"
@@ -253,6 +336,9 @@ def test_compare_two_branches_score_first_then_the_graph(tmp_path):
 def test_a_character_submits_with_an_actor_and_history_and_explain_name_it(tmp_path):
     with TestClient(create_app(tmp_path / "api-actor.rl")) as client:
         timeline_id = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+        # Decline the Turn-0 calls (the technician, then the Lee family), so the line is free for the lead.
+        while (ringing := client.get(f"/timelines/{timeline_id}/conversation").json()) is not None:
+            assert client.post(f"/conversations/{ringing['id']}/decline").status_code == 200
         url = f"/timelines/{timeline_id}/actions"
         change = {"type": "accept_room_change", "params": {"reservation": "res-202", "room": "room-303"}}
 

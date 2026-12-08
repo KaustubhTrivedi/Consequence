@@ -6,6 +6,7 @@ import httpx2
 import pytest
 
 from consequence.llm import (
+    CLAUDE_MODEL,
     ChatMessage,
     ChatReply,
     ClaudeProvider,
@@ -15,6 +16,7 @@ from consequence.llm import (
     ToolCall,
     ToolSpec,
     default_provider,
+    judge_provider,
 )
 
 KEY = "sk-or-test-secret"
@@ -157,3 +159,53 @@ def test_the_default_provider_prefers_anthropic_then_openrouter(monkeypatch):
 
     monkeypatch.delenv("OPENROUTER_API_KEY")
     assert isinstance(default_provider(), ClaudeProvider)
+
+
+def test_the_claude_client_never_retries_so_each_metered_call_is_one_upstream_request(monkeypatch):
+    # Usage limits count one call per request; SDK retries would spend more than was counted.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-test")
+    attempts = []
+
+    def fail(request):
+        attempts.append(request)
+        return httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded_error", "message": "x"}})
+
+    llm = ClaudeProvider()
+    client = llm._get_client()
+    assert client.max_retries == 0
+    llm._client = client.with_options(http_client=httpx2.Client(transport=httpx2.MockTransport(fail)))
+    with pytest.raises(ProviderUnavailable):
+        llm.complete("s", "hi", [])
+    assert len(attempts) == 1
+
+
+def test_the_judge_provider_falls_back_to_the_characters_model_when_unset(monkeypatch):
+    monkeypatch.delenv("CONSEQUENCE_JUDGE_MODEL", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "o")
+    monkeypatch.setenv("CONSEQUENCE_LLM_MODEL", "anthropic/claude-opus-5.5")
+    assert judge_provider().model == "anthropic/claude-opus-5.5"
+
+    monkeypatch.setenv("CONSEQUENCE_JUDGE_MODEL", "")
+    assert judge_provider().model == "anthropic/claude-opus-5.5"
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a")
+    assert isinstance(judge_provider(), ClaudeProvider)
+    assert judge_provider()._model == CLAUDE_MODEL
+
+
+def test_the_judge_model_is_its_own_setting_on_both_routes(monkeypatch):
+    monkeypatch.setenv("CONSEQUENCE_LLM_MODEL", "anthropic/claude-sonnet-5.5")
+    monkeypatch.setenv("CONSEQUENCE_JUDGE_MODEL", "anthropic/claude-haiku-5.5")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "o")
+    assert judge_provider().model == "anthropic/claude-haiku-5.5"
+    assert default_provider().model == "anthropic/claude-sonnet-5.5"
+
+    # Direct Anthropic keys take Anthropic's own id format, not OpenRouter's.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "a")
+    monkeypatch.setenv("CONSEQUENCE_JUDGE_MODEL", "claude-haiku-5-5")
+    chosen = judge_provider()
+    assert isinstance(chosen, ClaudeProvider)
+    assert chosen._model == "claude-haiku-5-5"
+    assert default_provider()._model == CLAUDE_MODEL

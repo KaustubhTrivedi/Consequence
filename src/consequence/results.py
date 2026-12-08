@@ -1,7 +1,9 @@
 """The engine's public results and errors: frozen views of world state and history, and what can go wrong."""
 
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
+
+from pydantic import Field
 
 
 class UnknownTimeline(LookupError):
@@ -41,23 +43,33 @@ class UnknownConversation(LookupError):
 
 
 class ConversationOpen(RuntimeError):
-    """The Timeline already has an open or ringing Conversation; at most one is open or ringing at a time."""
+    """The Participant can't place this call: the Timeline already has a call open (one at a time), or the Character
+    already has a live call (ringing, open or on hold)."""
 
     def __init__(self, timeline_id: str, conversation_id: str) -> None:
-        super().__init__(f"timeline {timeline_id} already has conversation {conversation_id} open or ringing")
+        super().__init__(f"timeline {timeline_id} already has conversation {conversation_id} going")
         self.conversation_id = conversation_id
 
 
 class ConversationClosed(RuntimeError):
-    """The Conversation isn't open: it has closed, or it is still ringing. It takes no lines and cannot close."""
+    """The Conversation isn't open: it has closed, it is still ringing, or it is on hold. It takes no lines, and
+    nothing agreed in it can be confirmed until it is open again."""
 
 
 class ConversationNotRinging(RuntimeError):
     """Only a ringing Conversation can be answered or declined."""
 
 
+class ConversationNotHeld(RuntimeError):
+    """Only a Conversation on hold can be resumed."""
+
+
 class ConversationChanged(RuntimeError):
     """The Transcript changed after it was read, so an exchange built on the old one is refused."""
+
+
+class AgreementSettled(RuntimeError):
+    """The scripted agreement a confirmation names was settled already (carried out or refused): never twice."""
 
 
 class ConversationMismatch(ValueError):
@@ -90,6 +102,8 @@ class WorldView:
     timeline_id: str
     entities: list[EntityView]
     relationships: list[RelationshipView]
+    # Turn reflected by these entities and relationships (0 for the initial world).
+    turn: int
 
 
 @dataclass(frozen=True)
@@ -116,6 +130,12 @@ class ChanceOutcome:
 
 
 @dataclass(frozen=True)
+class EventReference:
+    id: str
+    summary: str
+
+
+@dataclass(frozen=True)
 class CascadeEvent:
     id: str
     type: str
@@ -124,6 +144,7 @@ class CascadeEvent:
     changes: list[AppliedChange]
     # The chance outcomes that decided this Event, in draw order; empty for a deterministic Event.
     chance: list[ChanceOutcome] = field(default_factory=list)
+    origin: Annotated[EventReference | None, Field(exclude_if=lambda v: v is None)] = None
 
 
 @dataclass(frozen=True)
@@ -189,6 +210,10 @@ class TimelineStatus:
     turns_remaining: int
     end_reason: str | None
     run_id: str
+    # The Scenario the Timeline plays, by its title.
+    scenario: str
+    scenario_name: str
+    clock_step: int
 
 
 @dataclass(frozen=True)
@@ -232,6 +257,9 @@ class TurnRecord:
     cascade: list[CascadeEvent]
     # Rejected Actions attempted after the previous Turn and before this one.
     rejected_before: list[RejectedRecord]
+    # Entity uids and relationship ids to light for this Turn's Cascade, in causal order. Relationship ids are
+    # this Timeline's own (a Branch's copies for inherited Turns); a link since removed is left out.
+    highlight: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -366,10 +394,18 @@ class Explanation:
 @dataclass(frozen=True)
 class TranscriptLine:
     """One line of a Conversation. `speaker` is "participant", the Character's entity uid, or "system" for a
-    note from the engine, such as why an agreed Action was refused."""
+    note from the engine, such as why an agreed Action was refused.
+
+    `agreement` is set only on a scripted Character line that offered an agreement (aa8.18): "offered" until the
+    offer is confirmed, then "agreed" or "not_agreed" as the engine decided, saved in the same write that records
+    the Action. `refusal` is the refusal's reasons when not agreed. Both are left out of the JSON when unset.
+    """
 
     speaker: str
     text: str
+    agreement: Annotated[Literal["offered", "agreed", "not_agreed"] | None, Field(exclude_if=lambda v: v is None)] = None
+    refusal: Annotated[str | None, Field(exclude_if=lambda v: v is None)] = None
+    script_index: Annotated[int | None, Field(exclude=True)] = None
 
 
 @dataclass(frozen=True)
@@ -384,10 +420,11 @@ class ConversationView:
     opened_by: str
     # Why the Scenario rang. None for a call the Participant placed.
     opening_reason: str | None
-    # A Scenario-opened call rings until it is answered (open) or declined (closed).
-    status: Literal["ringing", "open", "closed"]
+    # A Scenario-opened call rings until it is answered (open), declined or withdrawn (closed). An open call can
+    # be put on hold (held) and resumed; several calls can ring or be held at once, but only one is open.
+    status: Literal["ringing", "open", "held", "closed"]
     # "answered" once the call connects, "declined" if the Participant refused it, "missed" if the
-    # Timeline ended while it rang. None while it rings.
+    # Timeline ended while it rang, "withdrawn" if the caller hung up because its reason passed. None while it rings.
     outcome: str | None
     close_reason: str | None
     # Plain text on what was agreed and what is still open, fixed when the call closed. None while it is going.
@@ -395,17 +432,85 @@ class ConversationView:
     # The number of Turns the Timeline had taken when the Conversation opened.
     after_turn: int
     transcript: list[TranscriptLine]
+    # How many times the call has been picked up: answered or placed, then each resume from hold. An exchange in
+    # flight is saved, or commits, only while the call is still in the activation it began in (server-side only).
+    activation: Annotated[int, Field(exclude=True)] = 0
 
 
-def highlight(events: list[CascadeEvent]) -> list[str]:
-    """Entity uids and relationship ids touched by `events`, in causal order, without repeats."""
+@dataclass(frozen=True)
+class CharacterRef:
+    """A Character the Participant may call: its entity uid and display name."""
+
+    uid: str
+    name: str
+
+
+@dataclass(frozen=True)
+class CharacterAvailability:
+    """A Character the Participant may be able to call: `available` is false while a call is open, while this
+    Character already has a call ringing or on hold, or once the Timeline has ended, so a client can grey them out."""
+
+    uid: str
+    name: str
+    available: bool
+
+
+@dataclass(frozen=True)
+class WaitingCharacter:
+    """A caller in the queue: a call ringing behind the current one, or a call on hold.
+
+    Each is a stored Conversation, so a caller stays in the queue until the call is answered, declined, withdrawn
+    or the Timeline ends, and the Participant can switch to it at any time.
+    """
+
+    uid: str
+    name: str
+    # Why the Scenario rang. None for a call the Participant placed (only a held call can be one).
+    opening_reason: str | None
+    conversation_id: str = ""
+    status: Literal["ringing", "held"] = "ringing"
+    # The Turn count since when the caller has waited: when it began to ring, or when it was put on hold.
+    since_turn: int = 0
+    # How impatient the caller has grown: the Character entity's `impatience` property, the Turns it has spent
+    # waiting or on hold so far (0 when the Scenario's callers never grow impatient).
+    impatience: int = 0
+
+
+@dataclass(frozen=True)
+class Calls:
+    """The Timeline's calls in one read: the current call (the open one, else the first ringing in priority order),
+    the other callers ringing behind it, the calls on hold, and every Character with whether they can be called
+    now."""
+
+    current: ConversationView | None
+    waiting: list[WaitingCharacter]
+    reachable: list[CharacterAvailability]
+    held: list[WaitingCharacter] = field(default_factory=list)
+    # The Turn count the calls were read at, so a client can pair them with a world read at the same Turn.
+    turn: int = 0
+
+
+def highlight(
+    events: list[CascadeEvent], current_relationships: dict[tuple[str, str, str], str] | None = None
+) -> list[str]:
+    """Entity uids and relationship ids touched by `events`, in causal order, without repeats.
+
+    A link's relationship id is the one recorded with the change, unless `current_relationships` (a
+    Timeline's relationship ids by (type, source, target)) is given: then it is that Timeline's own
+    relationship, and left out when the Timeline no longer has it.
+    """
     ids_seen: list[str] = []
     for event in events:
         for c in event.changes:
             if c.kind == "set":
                 ids = [c.entity]
             elif c.kind == "link":
-                ids = [c.entity, c.relationship_id, c.after]
+                rel = (
+                    c.relationship_id
+                    if current_relationships is None
+                    else current_relationships.get((c.property, c.entity, c.after))
+                )
+                ids = [c.entity, rel, c.after]
             else:
                 ids = [c.entity, c.before]
             ids_seen.extend(i for i in ids if i is not None and i not in ids_seen)

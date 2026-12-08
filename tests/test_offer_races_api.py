@@ -19,6 +19,7 @@ from consequence.api import create_app
 from consequence.llm import ChatReply, ToolCall
 from consequence.offers import Offer
 from consequence.scenarios.hotel_script import LEAD_SCRIPT
+from idling import IDLE_ACTIONS
 
 LEAD = "guest-vip-lead"
 WAIT = 10
@@ -27,6 +28,12 @@ FIRST, SECOND = LEAD_SCRIPT
 SCRIPTED = Offer("accept_room_change", {"reservation": "res-202", "room": "room-501"}, LEAD)
 LIVE = Offer("accept_room_change", {"reservation": "res-202", "room": "room-303"}, LEAD)
 MEAL = Offer("compensate_guest", {"guest": LEAD, "kind": "meal", "amount": 200}, "participant")
+
+def quiet(client, timeline):
+    """Decline the calls that ring at Turn 0 (the technician, then the Lee family), so the line is free for the lead."""
+    while (call := client.get(f"/timelines/{timeline}/conversation").json()) and call["status"] == "ringing":
+        assert client.post(f"/conversations/{call['id']}/decline").status_code == 200
+    return timeline
 
 
 def proposing(text, offer):
@@ -110,7 +117,7 @@ def background():
 
 def answered(client):
     """A Run one Turn in, with the lead's call answered and its Transcript empty."""
-    timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
+    timeline = quiet(client, client.post("/runs", json={"seed": 1}).json()["timeline_id"])
     client.post(
         f"/timelines/{timeline}/actions", json={"type": "relocate_guest", "params": {"guest": "guest-lee", "room": "room-303"}}
     )
@@ -160,10 +167,10 @@ def recorded(client):
 
 
 def end_the_timeline(client, timeline):
-    for staff in ("staff-desk", "staff-housekeeper", "staff-manager", "staff-maintenance", "staff-desk"):
+    for action in IDLE_ACTIONS[:5]:
         last = client.post(
             f"/timelines/{timeline}/actions",
-            json={"type": "assign_staff", "params": {"staff": staff, "task": "prepare_room", "target": "room-303"}},
+            json=action,
         ).json()
     assert last["ended"], last
 
@@ -171,7 +178,7 @@ def end_the_timeline(client, timeline):
 # Live, then scripted.
 
 
-def test_a_scripted_exchange_wins_over_a_live_offer_published_late(tmp_path, background):
+def test_a_scripted_exchange_wins_over_a_live_offer_published_late(tmp_path, background, offers_gone_stale):
     # The live line is the script's first, so scripted mode can carry on from it.
     chat = Chat(proposing(FIRST.character, LIVE))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
@@ -198,7 +205,7 @@ def test_a_scripted_exchange_wins_over_a_live_offer_published_late(tmp_path, bac
         assert confirm(client, timeline, conversation, SCRIPTED, scripted_card).json()["status"] == "accepted"
 
 
-def test_an_exchange_a_newer_one_has_overtaken_gets_no_card_even_before_the_newer_one_publishes(tmp_path, background):
+def test_an_exchange_a_newer_one_has_overtaken_gets_no_card_even_before_the_newer_one_publishes(tmp_path, background, offers_gone_stale):
     chat = Chat(proposing("Suite 501 works.", SCRIPTED), proposing("Room 303, then.", LIVE))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)
@@ -299,6 +306,8 @@ def test_a_live_exchange_wins_over_a_scripted_offer_published_late(tmp_path, bac
         late = scripted.result(WAIT)
         assert late.status_code == 200, late.text
         assert late.json()["proposal"] is None
+        # The reply states an agreement that was never offered, so the client mustn't treat it as agreed.
+        assert late.json()["agreement_not_offered"] is True
         assert offered(client, conversation) == [MEAL]
         before = recorded(client)
         assert confirm(client, timeline, conversation, SCRIPTED, None).status_code == 422
@@ -341,6 +350,10 @@ def test_a_scripted_offer_published_after_hang_up_is_refused(tmp_path, backgroun
 
         assert late.status_code == 200, late.text
         assert late.json()["proposal"] is None
+        assert late.json()["agreement_not_offered"] is True
+        # The saved affirmative line is still only "offered": it never reads as agreed.
+        transcript = client.get(f"/conversations/{conversation}").json()["transcript"]
+        assert transcript[3]["agreement"] == "offered"
         assert offered(client, conversation) == []
         before = recorded(client)
         assert confirm(client, timeline, conversation, SCRIPTED, None).status_code == 409
@@ -481,6 +494,10 @@ def test_no_card_is_published_once_the_character_ending_the_call_has_committed(t
 
         assert late.status_code == 200, late.text
         assert late.json()["proposal"] is None
+        assert late.json()["agreement_not_offered"] is True
+        # The saved affirmative line is still only "offered": it never reads as agreed.
+        transcript = client.get(f"/conversations/{conversation}").json()["transcript"]
+        assert transcript[3]["agreement"] == "offered"
         assert offered(client, conversation) == []
         retiring.release.set()
         assert ending.result(WAIT).json()["ended"]
@@ -508,7 +525,7 @@ def test_no_card_is_published_once_the_timelines_ending_turn_has_committed(tmp_p
 # A refusal is recorded, with its note in the call, before any other write: no exchange or close gets between.
 
 
-def test_a_late_refusal_note_cant_make_a_newer_offer_stale(tmp_path, background, monkeypatch):
+def test_a_late_refusal_note_cant_make_a_newer_offer_stale(tmp_path, background, monkeypatch, offers_gone_stale):
     # Room 303 is the Lees' after Turn 1, so accepting it is refused.
     chat = Chat(proposing("Room 303 it is.", LIVE), proposing("Suite 501, then.", SCRIPTED))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
@@ -530,7 +547,7 @@ def test_a_late_refusal_note_cant_make_a_newer_offer_stale(tmp_path, background,
         assert confirm(client, timeline, conversation, SCRIPTED, new).json()["status"] == "accepted"
 
 
-def test_a_hang_up_waits_for_a_refusal_to_be_recorded_so_the_call_keeps_its_note(tmp_path, background, monkeypatch):
+def test_a_hang_up_waits_for_a_refusal_to_be_recorded_so_the_call_keeps_its_note(tmp_path, background, monkeypatch, offers_gone_stale):
     chat = Chat(proposing("Room 303 it is.", LIVE))
     with TestClient(create_app(tmp_path / "r.rl", provider=chat)) as client:
         timeline, conversation = answered(client)

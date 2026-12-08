@@ -33,11 +33,23 @@ def check_registration(scenario: Scenario) -> None:
                 raise ValueError(f"Character {character.name!r} is allowed unknown action type {name!r}")
             if kinds[name].performer != "character":
                 raise ValueError(f"Character {character.name!r} is allowed {name!r}, but {name!r} is not a character action type")
+        for name in character.participant_action_types or ():
+            if name not in kinds:
+                raise ValueError(f"Character {character.name!r} concession scope has unknown action type {name!r}")
+            if kinds[name].performer != "participant":
+                raise ValueError(f"Character {character.name!r} concession scope lists {name!r}, but {name!r} is not a participant action type")
         for step in character.script:
             offered = step.proposal
             if offered is None:
                 continue
-            if offered.type not in character.action_types:
+            if offered.type in kinds and kinds[offered.type].performer == "participant":
+                # A concession the Participant makes aloud: it must be one this Character's calls allow.
+                scope = character.participant_action_types
+                if scope is not None and offered.type not in scope:
+                    raise ValueError(
+                        f"Character {character.name!r} script offers {offered.type!r}, outside {character.name}'s concession scope"
+                    )
+            elif offered.type not in character.action_types:
                 raise ValueError(f"Character {character.name!r} script offers {offered.type!r}, which {character.name} may not perform")
             try:
                 kinds[offered.type].params.model_validate(offered.params)

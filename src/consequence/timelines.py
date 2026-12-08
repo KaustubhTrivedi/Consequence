@@ -36,10 +36,12 @@ def require_timeline(tx: Transaction, timeline_id: str) -> None:
         raise UnknownTimeline(timeline_id)
 
 
-def timeline_status(tx: Transaction, timeline_id: str, clock_step: int) -> TimelineStatus:
+def timeline_status(
+    tx: Transaction, timeline_id: str, clock_step: int, scenario_title: str
+) -> TimelineStatus:
     rows = tx.execute(
         "MATCH (r:Run)-[:HAS_TIMELINE]->(t:Timeline {id: $t}) "
-        "RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap, r.id AS run",
+        "RETURN t.status AS status, t.end_reason AS reason, t.turn_cap AS cap, r.id AS run, r.scenario AS scenario",
         {"t": timeline_id},
     )
     if not rows:
@@ -55,6 +57,9 @@ def timeline_status(tx: Transaction, timeline_id: str, clock_step: int) -> Timel
         0 if ended else max(0, rows[0]["cap"] - turns),
         rows[0]["reason"],
         rows[0]["run"],
+        scenario_title,
+        rows[0]["scenario"],
+        clock_step,
     )
 
 
