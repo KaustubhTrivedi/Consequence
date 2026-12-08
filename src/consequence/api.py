@@ -56,7 +56,7 @@ from consequence.engine import (
     UnknownTimeline,
     WorldView,
 )
-from consequence.graph_store import GraphStore
+from consequence.graph_store import GraphStore, Transaction
 from consequence.limits import DailyCapReached, LimitSettings, MeteredSpeech, RateLimited, UsageLimits, env_count
 from consequence.llm import LLMProvider, ProviderUnavailable, default_provider, judge_provider
 from consequence.conversations import TIMELINE_ENDED, SpokenOutcome
@@ -313,7 +313,7 @@ def create_app(
     TIMELINE_RUN = "MATCH (r:Run)-[:HAS_TIMELINE]->(:Timeline {id: $id})"
     CONVERSATION_RUN = "MATCH (r:Run)-[:HAS_TIMELINE]->(:Timeline)<-[:HELD_IN]-(:Conversation {id: $id})"
 
-    def run_scenario(tx: Any, match: str, identifier: str) -> str | None:
+    def run_scenario(tx: Transaction, match: str, identifier: str) -> str | None:
         rows = tx.execute(f"{match} RETURN r.scenario AS name", {"id": identifier})
         return rows[0]["name"] if rows else None
 
@@ -771,7 +771,7 @@ def create_app(
         observed = offers.attached(conversation_id, refuse_reserved=True)
         store: GraphStore = request.app.state.store
 
-        def snapshot_job(tx: Any) -> tuple[str | None, conversations.ConversationView, Any]:
+        def snapshot_job(tx: Transaction) -> tuple[str | None, ConversationView, tuple[list[str], Any]]:
             # The call's Scenario is read in the same writer job as the snapshot, so nothing widens the window
             # between the check above and the snapshot (and the lookup costs no extra job). Like
             # `Engine.conversation_and`, this raises UnknownConversation for a call that doesn't exist.

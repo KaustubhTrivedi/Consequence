@@ -15,7 +15,7 @@ export const PREFLIGHT_COPY = {
 			`Scripted · ${voice ? "with audio" : "no audio"}`,
 	},
 	server: {
-		label: "Hotel server",
+		label: "Scenario server",
 		checking: "Contacting the server…",
 		ready: "Connected.",
 		down: "Can't reach the server. The scenario can't start until it's reachable.",

@@ -14,6 +14,7 @@ export function useScenarioCatalog() {
 		queryKey: ["scenarios"],
 		queryFn: ({ signal }) => fetchScenarios(signal),
 		retry: false,
+		networkMode: "always",
 		staleTime: 30_000,
 	});
 }

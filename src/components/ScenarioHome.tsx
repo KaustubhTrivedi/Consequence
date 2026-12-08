@@ -9,7 +9,8 @@ const linkStyle =
 export function ScenarioHome() {
 	const catalog = useScenarioCatalog();
 	const cards = scenarioCards(catalog);
-	const loading = catalog.status === "pending";
+	const loading = catalog.isPending && catalog.errorUpdateCount === 0;
+	const showRetry = catalog.isError || (catalog.isPending && !loading);
 
 	return (
 		<main className="mx-auto max-w-5xl px-5 py-12 sm:px-8 sm:py-20">
@@ -26,20 +27,20 @@ export function ScenarioHome() {
 				<h2 id="scenario-heading" className="mb-4 text-xl font-semibold">
 					Choose a scenario
 				</h2>
-				{catalog.status === "error" && (
-					<div
-						role="alert"
-						className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-700/30 bg-amber-50 px-4 py-3 text-sm text-amber-950"
-					>
-						<p>
-							Couldn't reach the server, so the full scenario list may be
-							missing.
-						</p>
+				{showRetry && (
+					<div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-700/30 bg-amber-50 px-4 py-3 text-sm text-amber-950">
+						<output>
+							{catalog.isFetching
+								? "Retrying the scenario catalog…"
+								: "Couldn't reach the scenario catalog."}
+						</output>
 						<button
 							type="button"
-							onClick={() => catalog.refetch()}
-							disabled={catalog.isFetching}
-							className={`${linkStyle} border border-amber-800/40 bg-white text-amber-950 hover:bg-amber-100 disabled:opacity-60`}
+							onClick={() => {
+								if (!catalog.isFetching) void catalog.refetch();
+							}}
+							aria-disabled={catalog.isFetching}
+							className={`${linkStyle} border border-amber-800/40 bg-white text-amber-950 hover:bg-amber-100 aria-disabled:opacity-60`}
 						>
 							<RotateCw size={15} aria-hidden="true" />
 							{catalog.isFetching ? "Retrying…" : "Retry"}
@@ -47,8 +48,11 @@ export function ScenarioHome() {
 					</div>
 				)}
 				{loading && <output className="sr-only">Loading scenarios…</output>}
-				<ul aria-busy={loading} className="grid gap-4 sm:grid-cols-2">
-					{loading &&
+				<ul
+					aria-busy={catalog.isPending || catalog.isFetching}
+					className="grid gap-4 sm:grid-cols-2"
+				>
+					{catalog.isPending &&
 						["first", "second"].map((slot) => (
 							<li
 								key={slot}
@@ -61,7 +65,7 @@ export function ScenarioHome() {
 						return (
 							<li
 								key={available ? scenario.name : "coming-soon"}
-								className={`flex min-w-0 flex-col gap-5 rounded-xl border p-5 sm:p-6 ${scenario.flagship ? "border-teal-900/25 bg-teal-50/80" : "border-gray-300 bg-white/80"}`}
+								className={`flex min-h-60 min-w-0 flex-col gap-5 rounded-xl border p-5 sm:p-6 ${scenario.flagship ? "border-teal-900/25 bg-teal-50/80" : "border-gray-300 bg-white/80"}`}
 							>
 								<div className="flex flex-wrap items-center justify-between gap-2 text-sm text-gray-700">
 									{scenario.flagship && (
