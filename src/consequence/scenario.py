@@ -224,8 +224,8 @@ class ScriptedExchange:
     # Why the exchange's lines no longer fit the world as it stands (they state facts that have changed), or None
     # when they still do. Scripted mode won't play an outdated exchange. None: the lines always fit.
     outdated: Callable[[WorldReader], str | None] | None = None
-    # A fresh call may skip this exchange when its guard fails.
-    skip_if_outdated_at_start: bool = False
+    # When a fresh call may skip this exchange after its guard fails.
+    skip_if_outdated_at_start: Callable[[WorldReader], bool] | None = None
 
 
 @dataclass(frozen=True)

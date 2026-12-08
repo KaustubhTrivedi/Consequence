@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from consequence import conversations
 from consequence.engine import ConversationClosed, Engine, ExchangeRefused, TranscriptLine
 from consequence.conversations import SYSTEM
-from consequence.scenario import PARTICIPANT, ScriptedProposal
+from consequence.scenario import PARTICIPANT, ScriptedProposal, WorldReader
 
 
 class NoScript(LookupError):
@@ -28,6 +28,10 @@ class ScriptDiverged(Exception):
 
 class ScriptOutdated(Exception):
     """The next exchange's lines state facts the world no longer holds, so they can't be said."""
+
+
+class _SkipOpeningExchange(Exception):
+    """The opening exchange is stale and the Scenario allows starting later."""
 
 
 @dataclass(frozen=True)
@@ -80,6 +84,14 @@ def play_next(engine: Engine, conversation_id: str, track_agreement: bool = Fals
     # Only skip marked opening exchanges, and check each guard in the same writer job as its append.
     for index in range(next_index, len(script)):
         step = script[index]
+        skip = step.skip_if_outdated_at_start if not spoken and index < len(script) - 1 else None
+
+        def guard(world: WorldReader) -> str | None:
+            reason = step.outdated(world) if step.outdated else None
+            if reason and skip and skip(world):
+                raise _SkipOpeningExchange
+            return reason
+
         try:
             engine.append_exchange(
                 conversation_id,
@@ -91,11 +103,12 @@ def play_next(engine: Engine, conversation_id: str, track_agreement: bool = Fals
                     ),
                 ],
                 after=len(conversation.transcript),
-                guard=step.outdated,
+                guard=guard if step.outdated else None,
             )
+        except _SkipOpeningExchange:
+            continue
         except ExchangeRefused as why:
-            if spoken or not step.skip_if_outdated_at_start or index == len(script) - 1:
-                raise ScriptOutdated(f"the scripted call can't go on: {why}") from why
+            raise ScriptOutdated(f"the scripted call can't go on: {why}") from why
         else:
             break
     actor = None

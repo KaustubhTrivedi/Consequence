@@ -41,6 +41,14 @@ def _overtime_lifted(world: WorldReader) -> str | None:
     return None if world.entity("policy-overtime")["active"] else "The overtime cap has already been lifted"  # type: ignore[index]
 
 
+def _suite_still_owed(world: WorldReader) -> bool:
+    reservation, suite = world.entity("res-202"), world.entity("room-501")
+    return bool(
+        reservation and reservation.get("suite_promised") and reservation["status"] == "booked"
+        and "room-501" in world.related("res-202", "RESERVED") and suite and not suite.get("prepared")
+    )
+
+
 TECHNICIAN_SCRIPT = (
     ScriptedExchange(
         "I'm here. How bad is it?",
@@ -110,7 +118,7 @@ HOUSEKEEPER_SCRIPT = (
         "Can you help the Lees and get Suite 501 ready?",
         "I've worked six hours. I can do one more job before I hit my cap. Which comes first?",
         outdated=_housekeeper_not_at_six_hours,
-        skip_if_outdated_at_start=True,
+        skip_if_outdated_at_start=_suite_still_owed,
     ),
     ScriptedExchange(
         "Get the Lees some dry towels and help them settle in first.",
@@ -121,14 +129,14 @@ HOUSEKEEPER_SCRIPT = (
             "The housekeeper looks after the Lees.",
         ),
         outdated=_housekeeper_not_at_six_hours,
-        skip_if_outdated_at_start=True,
+        skip_if_outdated_at_start=_suite_still_owed,
     ),
     ScriptedExchange(
         "Suite 501 needs to be ready. I'm lifting your overtime cap for today.",
         "That's four hours of overtime for the suite. I can stay, but I'm going to feel it.",
         ScriptedProposal("override_policy", {"policy": "policy-overtime"}, "Lift the overtime cap for today."),
         outdated=_overtime_lifted,
-        skip_if_outdated_at_start=True,
+        skip_if_outdated_at_start=_suite_still_owed,
     ),
     ScriptedExchange(
         "Please turn over Suite 501 now.",
