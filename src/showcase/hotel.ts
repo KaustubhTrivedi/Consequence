@@ -585,6 +585,8 @@ export function describeChange(
 	const name = (id: PropValue | undefined) =>
 		entityName(id, world) ?? String(id);
 	const subject = name(change.entity);
+	if (change.kind === "create")
+		return `${subject}: new ${change.property.toLowerCase()}`;
 	if (change.kind === "set") {
 		const label = change.property.replaceAll("_", " ");
 		return `${subject}: ${label} ${JSON.stringify(change.before ?? null)} → ${JSON.stringify(change.after)}`;

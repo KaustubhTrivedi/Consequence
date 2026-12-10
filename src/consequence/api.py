@@ -63,6 +63,7 @@ from consequence.conversations import TIMELINE_ENDED, SpokenOutcome
 from consequence.offers import NotOffered, Offer, OfferConflict, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
+from consequence.scenarios.pulsemetrics import PULSEMETRICS
 from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, ScriptOutdated, pending_offer, play_next
 from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider, check_voice_overrides
 from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
@@ -232,7 +233,7 @@ DEFAULT_SCENARIO = HOTEL.name
 
 
 def registered_scenarios() -> tuple[Scenario, ...]:
-    return (HOTEL,)
+    return (HOTEL, PULSEMETRICS)
 
 
 def create_app(

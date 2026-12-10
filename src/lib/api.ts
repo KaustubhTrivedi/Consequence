@@ -231,7 +231,8 @@ export interface SuggestedAction {
 }
 
 export interface AppliedChange {
-	kind: "set" | "link" | "unlink";
+	/** `create`: a new entity, its label in `property` and its initial props as JSON in `after`. */
+	kind: "set" | "link" | "unlink" | "create";
 	entity: string;
 	property: string;
 	before: PropValue | undefined;
