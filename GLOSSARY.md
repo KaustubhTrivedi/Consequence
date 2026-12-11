@@ -35,7 +35,7 @@ A domain-specific definition of a world: its entities, its **Action** types and 
 _Avoid_: Game, module, level
 
 **Participant**:
-The person who plays a **Run** and confirms every **Action** before it is submitted. Showcase copy may call the Participant a "trainee"; the engine never does.
+The person who plays a **Run**. In live play their clear decisions authorize **Actions**. Showcase copy may call the Participant a "trainee"; the engine never does.
 _Avoid_: Player, user, trainee (outside showcase copy)
 
 **Character**:
@@ -91,7 +91,7 @@ The part of Consequence that reads a **Participant**'s natural-language input an
 _Avoid_: Agent, assistant, parser
 
 **Proposal**:
-An **Action** suggested by the **Translator** from natural-language input, or by a **Character** during a **Conversation**. The **Participant** must confirm it before it is submitted.
+An **Action** suggested by the **Translator** from natural-language input, or by a **Character** during a **Conversation**. The **Participant** authorizes it through a clear decision in live play or by confirming its card.
 _Avoid_: Suggestion (that is a ready-made **Action** the **Scenario** offers), intent
 
 **Chance Outcome**:

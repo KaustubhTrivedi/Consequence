@@ -15,7 +15,7 @@ from consequence.api import create_app
 from consequence.engine import Engine
 from idling import IDLE_ACTIONS
 from test_call_queue_api import LEES, TECHNICIAN, calls, make_client, on_technician_call_with_the_lead_ringing, queue
-from test_implicit_commitments_api import LEAD, Judged, Speech, by_read_back, meal
+from test_implicit_commitments_api import LEAD, Judged, Speech, meal, verdict
 from test_offer_races_api import WAIT, Pause
 from test_scripted_api import _shift_at_housekeeping, confirm
 
@@ -146,29 +146,27 @@ def test_a_ringing_housekeeper_says_the_desk_wait_once_check_in_starts_and_does_
         assert body["current"] is None or body["current"]["character"] != "staff-housekeeper"
 
 
-def test_a_spoken_yes_in_flight_across_a_switch_away_and_back_is_refused_and_a_fresh_yes_commits_once(tmp_path):
-    provider = Judged(verdicts=[by_read_back, by_read_back, by_read_back])
+def test_a_decision_in_flight_across_a_switch_away_and_back_is_refused_and_a_retry_commits_once(tmp_path):
+    provider = Judged([meal(), meal()], [verdict("committed"), verdict("committed")])
     with TestClient(create_app(tmp_path / "live.rl", provider=provider, speech=Speech())) as client:
         timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         lead = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
-        provider.replies.insert(0, meal())
         say = lambda text: client.post(f"/conversations/{lead}/say", json={"text": text, "commit": "implicit"})  # noqa: E731
-        assert say("Dinner's on us.").json()["commitment"]["verdict"] == "unsure"
         technician = calls(client, timeline)["waiting"][0]["conversation_id"]
         engine: Engine = client.app.state.engine
 
         def away_and_back():
-            # While the judge weighs the yes, the trainee switches to the technician and back to the lead.
+            # While the judge weighs the decision, the trainee switches to the technician and back to the lead.
             engine.answer_conversation(technician)
             engine.resume_conversation(lead)
 
         provider.during_judge = away_and_back
-        refused = say("Yes, that's right.")
+        refused = say("Dinner's on us, up to 200.")
         assert refused.status_code == 409, refused.text
         assert turns(client, timeline) == []
         assert queue(client, timeline) == ((LEAD, "open"), [LEES], [TECHNICIAN])
 
-        fresh = say("Yes, that's right.")
+        fresh = say("Dinner's on us, up to 200.")
         assert fresh.status_code == 200, fresh.text
         assert fresh.json()["commitment"]["result"]["status"] == "accepted"
         assert turns(client, timeline) == ["compensate_guest"]
@@ -268,16 +266,15 @@ def test_two_overlapping_next_requests_never_skip_an_unsettled_agreement(tmp_pat
 def test_a_stale_direct_commitment_leaves_the_card_the_call_still_offers(tmp_path):
     """The reviewer's interleaving: a meal card is offered; the trainee commits aloud to it directly, but switches away
     and back while the judge weighs it. The stale commitment is refused and the card still confirms."""
-    from test_implicit_commitments_api import verdict
 
-    provider = Judged(replies=[meal(), meal()], verdicts=[verdict("not_committed"), verdict("committed")])
+    provider = Judged(replies=[meal(), meal()], verdicts=[verdict("committed")])
     with TestClient(create_app(tmp_path / "live.rl", provider=provider, speech=Speech())) as client:
         timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         lead = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
         say = lambda text: client.post(f"/conversations/{lead}/say", json={"text": text, "commit": "implicit"})  # noqa: E731
-        offered = say("What would help?").json()
+        offered = client.post(f"/conversations/{lead}/say", json={"text": "Dinner is on us."}).json()
         card = offered["proposal"]
-        assert (offered["commitment"]["verdict"], card["type"]) == ("not_committed", "compensate_guest")
+        assert card["type"] == "compensate_guest"
         technician = calls(client, timeline)["waiting"][0]["conversation_id"]
         engine: Engine = client.app.state.engine
 
@@ -326,14 +323,13 @@ def test_declining_a_ring_whose_reason_changed_before_the_queue_caught_up_does_n
 def test_a_stale_direct_commitment_paused_after_publication_still_leaves_the_card(tmp_path, monkeypatch):
     """The reviewer's interleaving: the direct commitment's offer is published, then the call is switched away and back
     before its Turn. The stale Turn is refused, and the card the call offered before is put back."""
-    from test_implicit_commitments_api import verdict
 
-    provider = Judged(replies=[meal(), meal()], verdicts=[verdict("not_committed"), verdict("committed")])
+    provider = Judged(replies=[meal(), meal()], verdicts=[verdict("committed")])
     with TestClient(create_app(tmp_path / "live.rl", provider=provider, speech=Speech())) as client:
         timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         lead = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
         say = lambda text: client.post(f"/conversations/{lead}/say", json={"text": text, "commit": "implicit"})  # noqa: E731
-        card = say("What would help?").json()["proposal"]
+        card = client.post(f"/conversations/{lead}/say", json={"text": "Dinner is on us."}).json()["proposal"]
         technician = calls(client, timeline)["waiting"][0]["conversation_id"]
         engine: Engine = client.app.state.engine
         real = engine.while_open
@@ -365,17 +361,16 @@ def test_two_overlapping_stale_commitments_leave_the_original_card(tmp_path, mon
     confirms, once."""
     import threading
 
-    from test_implicit_commitments_api import verdict
 
     provider = Judged(
         replies=[meal(), meal(), meal()],
-        verdicts=[verdict("not_committed"), verdict("committed"), verdict("committed")],
+        verdicts=[verdict("committed"), verdict("committed")],
     )
     with TestClient(create_app(tmp_path / "live.rl", provider=provider, speech=Speech())) as client:
         timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         lead = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD}).json()["id"]
         say = lambda text: client.post(f"/conversations/{lead}/say", json={"text": text, "commit": "implicit"})  # noqa: E731
-        card = say("What would help?").json()["proposal"]
+        card = client.post(f"/conversations/{lead}/say", json={"text": "Dinner is on us."}).json()["proposal"]
         technician = calls(client, timeline)["waiting"][0]["conversation_id"]
         engine: Engine = client.app.state.engine
         real = engine.while_open

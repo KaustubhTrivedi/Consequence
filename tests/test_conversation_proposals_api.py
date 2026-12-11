@@ -81,11 +81,9 @@ def test_the_character_is_offered_its_own_and_the_participants_action_types_and_
     assert set(accept["required"]) == {"reservation", "room", "paraphrase"}
     # Each Action tool says who commits and that only something actually agreed may be proposed.
     assert "you" in by_name["accept_room_change"].description.lower()
-    assert "agreed" in by_name["accept_room_change"].description.lower()
+    assert "you agree to do it" in by_name["accept_room_change"].description.lower()
     assert "participant" in by_name["compensate_guest"].description.lower()
-    assert "agreed" in by_name["compensate_guest"].description.lower() or (
-        "committed" in by_name["compensate_guest"].description.lower()
-    )
+    assert "clear decision" in by_name["compensate_guest"].description.lower()
     assert "agreed" in system.lower()
 
 

@@ -475,31 +475,6 @@ class Engine:
             self._update_calls(result.timeline_id)
         return result
 
-    def append_then(
-        self, conversation_id: str, lines: list[TranscriptLine], after: int, then: Callable[[], T],
-        allowed: tuple[str, dict[str, Any], str] | None = None,
-        activation: int | None = None,
-    ) -> T:
-        """Add lines to an open Conversation's Transcript as `append_exchange` does, then run `then` in the same writer
-        job, so nothing commits in between (a publication and its attachment land with the lines they are about).
-        `then` must not use the engine or the store, as for `while_open`; if it raises, the lines are not saved.
-
-        With `allowed` (an Action's type, params and actor), the lines are saved only if a dry run of that Action
-        (`dry_run`) in this same writer job finds nothing wrong: otherwise ExchangeRefused carries the reasons."""
-
-        def write(tx: Transaction) -> T:
-            if allowed is not None:
-                action_type, params, actor = allowed
-                timeline_id = conversations.read(tx, conversation_id).timeline_id
-                if reasons := turn.dry_run(
-                    tx, self._scenario, timeline_id, actor, action_type, params, conversation_id
-                ):
-                    raise ExchangeRefused("; ".join(reasons))
-            conversations.append(tx, conversation_id, lines, after, activation=activation)
-            return then()
-
-        return self._store.run(write)
-
     def conversation_and(self, conversation_id: str, then: Callable[[], T]) -> tuple[ConversationView, T]:
         """The Conversation and `then()`, read in one writer job, so `then` sees the state that this snapshot shows.
         `then` must not use the engine or the store. Raises UnknownConversation."""
