@@ -135,7 +135,7 @@ A saved line from a Character the Scenario no longer has skips step 2. `scripts/
 
 Both compose files pass every override through, empty by default. Leave them empty to use the voices above. The ids come from ElevenLabs' published premade voices and were not checked against a live account when they were chosen. If one is missing from your account (ElevenLabs answers 404 and the API returns 502), set that Character's override to a voice from your Voice Library.
 
-In an open call, enable the microphone, hold **Hold to talk** while speaking, and release to send. You can type throughout the call. If speech or microphone access is unavailable, the panel uses text. If your browser blocks autoplay, use the reply's Play control.
+In an open call, enable the microphone, tap **Tap to talk**, speak, and tap again to send (a take sends by itself after 30 seconds; **Cancel** discards it). You can type throughout the call. If speech or microphone access is unavailable, the panel uses text. If your browser blocks autoplay, use the reply's Play control.
 
 With `ELEVENLABS_API_KEY` set, `uv run scripts/speech_spike_check.py` checks Flash synthesis and Scribe in the terminal without a microphone.
 
@@ -150,7 +150,7 @@ A public deployment spends the owner's LLM and ElevenLabs credits, so the API ca
 | `CONSEQUENCE_DAILY_LLM_CALLS` | LLM calls per UTC day, all clients together (translate and say) | unlimited |
 | `CONSEQUENCE_DAILY_SPEECH_CHARS` | Characters synthesized per UTC day, all clients together | unlimited |
 | `CONSEQUENCE_DAILY_SPEECH_TOKENS` | Scribe tokens minted per UTC day, all clients together | unlimited |
-| `CONSEQUENCE_SCRIBE_MAX_SESSION_SECONDS` | How long one Scribe token may stream, sent to ElevenLabs as `max_session_duration_seconds` (a hold to talk lasts at most 30 s) | no limit (ElevenLabs' default) |
+| `CONSEQUENCE_SCRIBE_MAX_SESSION_SECONDS` | How long one Scribe token may stream, sent to ElevenLabs as `max_session_duration_seconds` (a take lasts at most 30 s) | no limit (ElevenLabs' default) |
 
 - Only calls that reach a provider count. A request refused first (validation, an unknown id, a 409, a provenance refusal) costs nothing.
 - Over the per-client limit, the API answers `429` with `Retry-After` and a plain message, and nothing is recorded or spent. The page shows the message and keeps the typed (or spoken) line.

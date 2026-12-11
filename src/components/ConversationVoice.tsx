@@ -9,16 +9,17 @@ import {
 } from "#/lib/api";
 import { ReplyQueue } from "#/lib/replyQueue";
 import { connectScribe, openMicrophone } from "#/lib/speech";
+import { type TalkPhase, talkButton } from "./talkButton";
 
 type Capture = {
 	setup?: AbortController;
 	mic?: Awaited<ReturnType<typeof openMicrophone>>;
 	scribe?: ReturnType<typeof connectScribe>;
-	press?: number | string;
+	talking?: boolean;
 };
 
 function cancelSpeech(capture: Capture) {
-	capture.press = undefined;
+	capture.talking = false;
 	capture.scribe?.close();
 	capture.scribe = undefined;
 	capture.mic?.stop(false);
@@ -57,11 +58,11 @@ export function useReplyQueue(timelineId: string) {
 	return queue;
 }
 
-// Scribe commits on its own after about 36 s, so a hold is released before then.
-const MAX_HOLD_MS = 30_000;
+// Scribe commits on its own after about 36 s, so a take is sent by itself before then.
+const MAX_TAKE_MS = 30_000;
 
 /**
- * Push-to-talk and reply playback for one call. Once `live` is false (the call has closed) the microphone
+ * Tap-to-talk and reply playback for one call. Once `live` is false (the call has closed) the microphone
  * closes, but a reply still loading or playing carries on, so a goodbye can be heard or replayed.
  */
 export function useConversationVoice(
@@ -70,7 +71,7 @@ export function useConversationVoice(
 	queue: ReplyQueue,
 ) {
 	const queryClient = useQueryClient();
-	const holdTimer = useRef<number | undefined>(undefined);
+	const takeTimer = useRef<number | undefined>(undefined);
 	const capabilities = useQuery({
 		queryKey: ["capabilities"],
 		queryFn: ({ signal }) => fetchCapabilities(signal),
@@ -78,9 +79,7 @@ export function useConversationVoice(
 	});
 	const capture = useRef<Capture>({});
 	const playback = useRef<Playback>({});
-	const [phase, setPhase] = useState<
-		"off" | "enabling" | "ready" | "holding" | "committing"
-	>("off");
+	const [phase, setPhase] = useState<TalkPhase>("off");
 	const [partial, setPartial] = useState("");
 	const [note, setNote] = useState("");
 	const [audioNote, setAudioNote] = useState("");
@@ -95,7 +94,7 @@ export function useConversationVoice(
 		const player = playback.current;
 		player.mounted = true;
 		function onBlur() {
-			if (mic.press === undefined) return;
+			if (!mic.talking) return;
 			cancelSpeech(mic);
 			setPartial("");
 			setPhase("ready");
@@ -103,7 +102,7 @@ export function useConversationVoice(
 		window.addEventListener("blur", onBlur);
 		return () => {
 			window.removeEventListener("blur", onBlur);
-			window.clearTimeout(holdTimer.current);
+			window.clearTimeout(takeTimer.current);
 			closeMicrophone(mic);
 			player.mounted = false;
 			if (!player.active) clearPlayback(player);
@@ -114,7 +113,7 @@ export function useConversationVoice(
 	// microphone closes. Playback is left alone.
 	useEffect(() => {
 		if (live) return;
-		window.clearTimeout(holdTimer.current);
+		window.clearTimeout(takeTimer.current);
 		closeMicrophone(capture.current);
 		setPartial("");
 		setNote("");
@@ -166,21 +165,22 @@ export function useConversationVoice(
 	function cancelRecording() {
 		const mic = capture.current;
 		if (!mic.scribe) return;
-		window.clearTimeout(holdTimer.current);
+		window.clearTimeout(takeTimer.current);
 		cancelSpeech(mic);
 		setPartial("");
 		setPhase("ready");
 	}
 
 	function disableMicrophone() {
-		window.clearTimeout(holdTimer.current);
+		window.clearTimeout(takeTimer.current);
 		closeMicrophone(capture.current);
 		setPartial("");
 		setNote("");
 		setPhase("off");
 	}
 
-	function hold(press: number | string, onTranscript: (line: string) => void) {
+	/** The first tap: start a take (cutting off any reply still playing). The next tap, `stopTalking`, sends it. */
+	function startTalking(onTranscript: (line: string) => void) {
 		const mic = capture.current;
 		// A call being left for another can't start a capture during the handoff.
 		if (!live || !mic.mic || mic.scribe || queue.isAway(conversationId))
@@ -188,8 +188,8 @@ export function useConversationVoice(
 		queue.interrupt();
 		setNote("");
 		setPartial("");
-		setPhase("holding");
-		mic.press = press;
+		setPhase("talking");
+		mic.talking = true;
 		const parts: string[] = [];
 		mic.scribe = connectScribe({
 			partial: (line) => setPartial([...parts, line].join(" ").trim()),
@@ -208,7 +208,7 @@ export function useConversationVoice(
 				else onTranscript(line);
 			},
 			failed(message, retry) {
-				window.clearTimeout(holdTimer.current);
+				window.clearTimeout(takeTimer.current);
 				if (retry) {
 					cancelRecording();
 					setNote(`${message} Try again, or type.`);
@@ -221,18 +221,19 @@ export function useConversationVoice(
 			},
 		});
 		mic.mic.start();
-		window.clearTimeout(holdTimer.current);
-		holdTimer.current = window.setTimeout(() => release(press), MAX_HOLD_MS);
+		window.clearTimeout(takeTimer.current);
+		takeTimer.current = window.setTimeout(stopTalking, MAX_TAKE_MS);
 		return true;
 	}
 
-	function release(press: number | string) {
+	/** The second tap (or the take's time limit): stop listening and send what was said. */
+	function stopTalking() {
 		const mic = capture.current;
-		if (mic.press !== press) return;
-		window.clearTimeout(holdTimer.current);
-		mic.press = undefined;
+		if (!mic.talking) return;
+		window.clearTimeout(takeTimer.current);
+		mic.talking = false;
 		mic.mic?.stop(true);
-		setPhase("committing");
+		setPhase("sending");
 	}
 
 	/** Playback uses an Audio object so a goodbye can finish after its call card leaves the screen. */
@@ -417,11 +418,8 @@ export function useConversationVoice(
 		replay,
 		enableMicrophone,
 		disableMicrophone,
-		hold,
-		release,
-		cancelHold(press: number | string) {
-			if (capture.current.press === press) cancelRecording();
-		},
+		startTalking,
+		stopTalking,
 		cancelRecording,
 		playReply,
 	};
@@ -446,7 +444,11 @@ export function ConversationVoiceControls({
 			</p>
 		);
 
-	const ready = voice.phase === "ready" && !busy;
+	const button = talkButton({
+		phase: voice.phase,
+		speaking: voice.audioState === "speaking",
+		busy,
+	});
 	return (
 		<div className="flex flex-col gap-2">
 			{voice.phase === "off" ? (
@@ -461,53 +463,44 @@ export function ConversationVoiceControls({
 				<div className="flex flex-wrap gap-2">
 					<button
 						type="button"
-						aria-disabled={!ready && voice.phase !== "holding"}
-						aria-pressed={voice.phase === "holding"}
+						aria-disabled={button.action === null}
+						aria-pressed={voice.phase === "talking"}
 						aria-describedby={help}
-						className="touch-none select-none rounded border px-3 py-1.5 hover:bg-gray-100 aria-disabled:opacity-50 aria-pressed:bg-gray-200"
-						onPointerDown={(event) => {
-							if (!event.isPrimary || event.button !== 0 || !ready) return;
-							if (voice.hold(event.pointerId, onTranscript))
-								event.currentTarget.setPointerCapture(event.pointerId);
-						}}
-						onPointerUp={(event) => voice.release(event.pointerId)}
-						onLostPointerCapture={(event) => voice.cancelHold(event.pointerId)}
-						onPointerCancel={(event) => voice.cancelHold(event.pointerId)}
-						onKeyDown={(event) => {
-							if (event.key !== " " && event.key !== "Enter") return;
-							event.preventDefault();
-							if (!event.repeat && ready) voice.hold(event.key, onTranscript);
-						}}
-						onKeyUp={(event) => {
-							if (event.key !== " " && event.key !== "Enter") return;
-							event.preventDefault();
-							voice.release(event.key);
-						}}
-						onBlur={() => {
-							voice.cancelHold(" ");
-							voice.cancelHold("Enter");
+						className="select-none rounded border px-3 py-1.5 hover:bg-gray-100 aria-disabled:opacity-50 aria-pressed:bg-red-50 aria-pressed:border-red-400"
+						onClick={() => {
+							if (button.action === "start") voice.startTalking(onTranscript);
+							else if (button.action === "send") voice.stopTalking();
 						}}
 					>
-						{voice.audioState === "speaking"
-							? "Hold to interrupt"
-							: "Hold to talk"}
+						{button.label}
 					</button>
-					<button
-						type="button"
-						onClick={voice.disableMicrophone}
-						className="rounded border px-3 py-1.5 hover:bg-gray-100"
-					>
-						Disable microphone
-					</button>
+					{voice.phase === "talking" ? (
+						<button
+							type="button"
+							onClick={voice.cancelRecording}
+							className="rounded border px-3 py-1.5 hover:bg-gray-100"
+						>
+							Cancel
+						</button>
+					) : (
+						<button
+							type="button"
+							onClick={voice.disableMicrophone}
+							className="rounded border px-3 py-1.5 hover:bg-gray-100"
+						>
+							Disable microphone
+						</button>
+					)}
 					<p className="w-full text-xs text-gray-600" id={help}>
-						Hold the button, Space, or Enter. Release to send.
+						Tap once and speak, then tap again to send. A take sends by itself
+						after 30 seconds.
 					</p>
 				</div>
 			) : null}
 			<output className="empty:hidden">
 				{voice.phase === "enabling" && "Opening microphone…"}
-				{voice.phase === "holding" && "Listening…"}
-				{voice.phase === "committing" && "Transcribing…"}
+				{voice.phase === "talking" && "Listening…"}
+				{voice.phase === "sending" && "Transcribing…"}
 			</output>
 			{voice.partial && (
 				<p className="break-words text-gray-600">{voice.partial}</p>
