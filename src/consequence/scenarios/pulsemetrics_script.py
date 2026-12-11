@@ -94,7 +94,7 @@ SARAH_SCRIPT = (
     ScriptedExchange(
         "Sarah, realistic recovery is 2:39. There's no indication of a security incident: it's an internal "
         "migration, and we'll confirm data integrity once the rollback completes.",
-        "So 2:39? Then I'm swapping with the CFO and going on at 2:44. And I'm holding you to that integrity check.",
+        "2:39. I'm swapping with the CFO and going on at 2:44. And I'm holding you to that integrity check.",
         ScriptedProposal(
             "tell_sarah", {"eta_clock": "2:39", "security": "hedge"}, "Tell Sarah 2:39, hedged on security.",
         ),

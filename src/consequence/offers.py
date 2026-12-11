@@ -82,7 +82,6 @@ class _Published:
     # Offer id -> the offer, in the order they were made.
     offers: dict[str, Offer]
     # A follow-up attached to one of these offers (offer id, data): it stands only while that offer does.
-    follow_up: tuple[str, Any] | None = None
 
     reserved: set[str] = field(default_factory=set)
     # Keep redeemed ids across publications until the call retires.
@@ -117,7 +116,6 @@ class ProposalOffers:
 
     def publish(
         self, conversation_id: str, timeline_id: str, offers: list[Offer], generation: int,
-        replacing: str | None = None,
         *, observed_ids: list[str] | None = None, same_exchange: bool = False,
     ) -> list[str] | None:
         """An exchange was saved: the Conversation's earlier offers go, and `offers` (perhaps none) stand instead.
@@ -125,8 +123,6 @@ class ProposalOffers:
         `generation` is the Transcript length the exchange's own append left. Returns each offer's new id, in
         order. Returns None, changing nothing, if a publication from a later exchange has already been made or
         the call or its Timeline has been retired: then `offers` were never offered.
-        With `replacing` (an offer id), the publication is made only while that offer is still offered, checked
-        under the same lock, so an offer confirmed meanwhile can't be offered again: otherwise NotOffered.
         With `observed_ids`, a direct commitment can replace the current publication only if it holds no
         reservation and none of the offers seen in the exchange's snapshot were redeemed meanwhile.
         With `same_exchange`, publishing the same offers at the same generation again (a scripted exchange's offer,
@@ -137,8 +133,6 @@ class ProposalOffers:
             if conversation_id in self._retired or timeline_id in self._ended:
                 return None
             current = self._published.get(conversation_id)
-            if replacing is not None and (current is None or replacing not in current.offers):
-                raise NotOffered(conversation_id)
             if current is not None and generation < current.generation:
                 return None
             if observed_ids is not None and current is not None:
@@ -190,39 +184,6 @@ class ProposalOffers:
             current = self._published.get(conversation_id)
             return list(current.offers) if current else []
 
-    def attach(self, conversation_id: str, offer_id: str, generation: int, data: Any) -> bool:
-        """Attach `data` to the offer `offer_id`, if it is still offered in the publication made at `generation`.
-
-        Returns whether it was attached. It goes whenever the offer does: used, replaced by a newer publication,
-        or retired with the call or its Timeline. Callers order it after closes as for a publication
-        (`Engine.while_open`)."""
-        with self._lock:
-            current = self._published.get(conversation_id)
-            if current is None or current.generation != generation or offer_id not in current.offers:
-                return False
-            current.follow_up = (offer_id, data)
-            return True
-
-    def attached(
-        self, conversation_id: str, *, refuse_reserved: bool = False, observed_id: str | None = None,
-    ) -> Any:
-        """Return the attached read-back, if any, and optionally check for a competing redemption.
-
-        `observed_id` is the read-back seen before waiting for a graph snapshot. It may have been
-        redeemed by the time the graph writer reads the Conversation.
-        """
-        with self._lock:
-            current = self._published.get(conversation_id)
-            if current is None:
-                return None
-            if observed_id is not None and observed_id in current.redeemed:
-                raise OfferConflict(_REDEEMED)
-            if current.follow_up is None or current.follow_up[0] not in current.offers:
-                return None
-            if refuse_reserved and current.follow_up[0] in current.reserved:
-                raise OfferConflict(_IN_FLIGHT)
-            return current.follow_up[1]
-
     def retire(self, conversation_id: str) -> None:
         """The call is over: forget its offers, and refuse any publication that lands late."""
         with self._lock:
@@ -244,7 +205,7 @@ class ProposalOffers:
         """Hold an exact offer until the caller records the Action or exits the reservation.
 
         The caller passes the generation to the engine and calls `commit` once the graph records
-        an Action, including a Rejected Action. Otherwise the offer and its follow-up stay available
+        an Action, including a Rejected Action. Otherwise the offer stays available
         unless a newer publication or retirement superseded them. The lock is free while the caller works.
         """
         with self._lock:

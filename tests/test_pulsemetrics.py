@@ -181,12 +181,12 @@ def test_absolute_minutes_read_back_as_clock_times():
     ]
 
 
-def test_a_relative_eta_to_sarah_is_stored_as_an_absolute_target_and_read_back(game):
+def test_a_relative_eta_to_sarah_is_stored_as_an_absolute_target_and_acknowledged(game):
     game.until(6)
     result = game.act("tell_sarah", eta_in_minutes=25)
     promise = next(e for e in game.engine.world_view(game.t).entities if e.label == "Promise")
     assert (promise.props["target_min"], promise.props["clock"]) == (31, "2:45 PM")
-    assert 'So 2:45 PM?' in result.cascade[0].summary
+    assert "ETA 2:45 PM. Sarah acknowledges the time." in result.cascade[0].summary
 
 
 def test_an_unreadable_eta_is_refused_with_its_reason(game):

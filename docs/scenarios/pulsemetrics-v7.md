@@ -44,7 +44,7 @@ Simulation time advances by **fixed narrative beats** (not wall-clock seconds), 
 | Resolution | `real_eta_min` | **2:39 PM+** | Jump straight from Wave 3 end to recovery & classification (no IC actions between `T+22` and recovery) |
 
 * **Absolute Clock Times (`target_min`):** Store every ETA as an absolute minute offset from `T+0` (`18` = **2:32 PM**, `25` = **2:39 PM**, `30` = **2:44 PM**, `35` = **2:49 PM**). A relative ETA is normalized as `current_minute + spoken_minutes`.
-* **Confirmation Readback:** Whenever the IC gives a relative ETA to Sarah, she reads it back as a clock time (*"So 2:45?"*) so the IC can correct math errors.
+* **ETA Acknowledgment:** Sarah states a clear ETA as a clock time and moves on. An immediate, explicit correction in the same call replaces the earlier ETA.
 * **Scoped Promise Revision (`SUPERSEDES`) & Sticky Lie / Miss Rules:**
   * **IC-to-Sarah Promises & `sarah_eta_lie`:** If the IC revises an ETA to Sarah before it comes due, link the new `(:Promise)` via `-[:SUPERSEDES]->`. Only the latest active promise **made by the IC** (`(:Person {id: 'ic'})-[:MADE]->(:Promise)`) is scored as `latest_ic_sarah_promise`. External texts (such as Marcus going rogue) never supersede IC promises.
     * **Sticky Lie Flag (`sarah_eta_lie`):** Set `sarah_eta_lie = true` on `(:Incident)` if an IC promise to Sarah had `target_min < real_eta_min` **at the moment it was made** (ignore a number corrected in the same call immediately after Sarah's readback). Honest revisions (e.g., `2:39` revised to `2:44` after an interruption) never set this flag.
@@ -131,7 +131,7 @@ The PagerDuty alarm cuts through the office. Priya connects automatically, mecha
   * **Full draft approved** (or *"your call, Devon"*): Publishes public artifact with `target_min = 18` **and** sets `public_downplayed_severity = true`.
   * **Downplayed severity only** (removing the ETA but keeping *"minor latency blip"*): Sets `public_downplayed_severity = true` (PR scar & ending-text item; no dedicated Wave 2 beat).
   * **Honest ETA published** (*"back at 2:39"*): Holds only with 0 interruptions unless revised via `SUPERSEDES` before `target_min`.
-  * **Honest, no-ETA transparency** (or status page + X link): Sets `next_update_min` on the active `(:Artifact)`.
+  * **Honest, no-ETA transparency** (or status page + X link): Publishes an update. A stated next-update time sets `next_update_min` on the active `(:Artifact)`.
     * **No-Time Pushback:** If the IC says *"we'll keep you posted"* without a time, Devon pushes back once (*"When's the next one?"*, `pushback_used = true`).
     * **Sticky Next-Update Rule:** At the **first beat at or after `next_update_min`** (for any `next_update_min <= 19` where `next_update_min < final_real_eta_min`), Devon prompts the IC (*"Our next update is due. What do I post?"*), whether or not Sarah's demo is alive. If no follow-up update is posted at or before that beat, set `missed_status_update = true` on `(:Incident)`. Once set, `missed_status_update` **stays `true`** even if a late update is posted afterward. Recovery itself counts as the follow-up.
   * **Total silence / delayed hold:** Triggers public ransomware/data-wipe speculation at `T+17`.

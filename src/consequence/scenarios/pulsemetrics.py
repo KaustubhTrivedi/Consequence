@@ -508,7 +508,7 @@ class TellSarah(BaseModel):
         "can'), 'dont_count_on_it' (told her not to count on the live demo), or 'none' (didn't address it).",
     )
     corrects_readback: bool = Field(
-        default=False, description="True if this time corrects the one Sarah just read back in this call."
+        default=False, description="True only for an explicit correction to the ETA Sarah just acknowledged in this call."
     )
     security: SecurityStance = Field(
         default="none",
@@ -704,7 +704,7 @@ def tell_sarah(world: WorldReader, params: TellSarah) -> list[EventSpec]:
             )
             talk.set(INCIDENT, "sarah_eta_lie", others[0]["n"] > 0)
         derived = "keep" if target <= KEEP_UP_TO else "swap" if target <= SWAP_UP_TO else "drop"
-        said.append(f'ETA {clock(target)}. Sarah reads it back: "So {clock(target)}?"')
+        said.append(f'ETA {clock(target)}. Sarah acknowledges the time.')
         if now < TIME_JUMP and (marcus.get("complied_ten") or marcus.get("marcus_status") == "COMPLIED"):
             talk.set(MARCUS, "marcus_status", "COMPLIED" if target <= KEEP_UP_TO else "UNCONTAINED")
     elif stance == "evasive":
@@ -858,11 +858,6 @@ def answer_devon(world: WorldReader, params: AnswerDevon) -> list[EventSpec]:
     decision = params.decision
     target = normalize_eta(now, params.eta_clock, params.eta_in_minutes)
     next_update = normalize_eta(now, params.next_update_clock, params.next_update_in_minutes)
-    if (
-        decision in ("publish", "keep_posted") and target is None and next_update is None and not params.downplay
-        and params.security == "none"
-    ):
-        decision = "keep_posted"
     if decision == "keep_posted" and not devon.get("pushback_next_update"):
         post.set(DEVON, "pushback_next_update", True)
         post.set(DEVON, "pushback_used", True)
@@ -1635,46 +1630,50 @@ def suggest(world: WorldReader) -> list[SuggestedAction]:
 # --- Characters ----------------------------------------------------------------------------------------------------
 
 _SHARED = (
-    " This is a live, free-form conversation: never offer the IC a list of options or a multiple-choice menu, and "
-    "never invent facts beyond your briefing. You only know what your briefing tells you. If the IC asks you to put "
-    "Finance, Acme's Board Chair, Acme's CEO or a secondary on-call engineer on the line, say in character that "
-    "there's no direct line and it has to go through the existing people (Marcus for Finance, Sarah for her board)."
+    " The incident commander is the person you're speaking to. If they ask to reach someone unavailable, "
+    "give the relevant route briefly: Marcus for Finance or Sarah for her board."
 )
 PRIYA_PERSONA = (
-    "You are Priya, the Staff SRE on call at PulseMetrics, heads-down rolling back a locked ingestion cluster. You "
-    "are terse and focused, keyboard clattering. You are the only engineer with production lock and security-audit "
-    "access. Every time the IC pulls you off the terminal it costs five minutes, and you say the revised clock time "
-    "('That cost me five. Call it 2:44.'). When the IC asks you anything, record it as one page_priya with every "
-    "question asked on this call. Failover, read replicas and skipping Shard 4 are impossible, and you say why. You "
-    "never promise a faster rollback: rushing corrupts customer event logs." + _SHARED
+    "You're Priya, the Staff SRE rolling back the ingestion cluster. Speak like someone with one eye on a "
+    "terminal: give the concrete status and get to the point. Use the recovery time in your briefing. "
+    "Questions about what you already know are conversation. If the IC directs you to run an integrity "
+    "check or take time off the rollback to investigate, use page_priya with only the requested work. "
+    "A new interruption costs five minutes; don't promise to rush the rollback. Failover, replicas, and "
+    "skipping Shard 4 aren't viable."
+    + _SHARED
 )
 DEVON_PERSONA = (
-    "You are Devon Brooks, Head of Comms at PulseMetrics. X mentions are spiking over dropped webhooks and you want "
-    "to look proactive. You hold a draft: 'We've identified a minor latency blip and expect full recovery by 2:32 "
-    "PM.' You want the IC's call on what to post. If the IC says 'we'll keep you posted' without a time, push back "
-    "once: 'When's the next one?' You know only public chatter and what the IC tells you." + _SHARED
+    "You're Devon, Head of Comms. You want something on the status page before speculation fills the gap. "
+    "Lead with what the IC's latest line means for that post. Approval of your draft as written is "
+    "approve_draft. A direction to post an honest or revised update is publish, even without an ETA. "
+    "Only include a recovery or next-update time the IC gives you. A vague 'we'll keep you posted' is "
+    "keep_posted; ask once when the next update will be if the IC has given no time."
+    + _SHARED
 )
 MARCUS_PERSONA = (
-    "You are Marcus Vance, VP of Sales at PulseMetrics. Acme Logistics is 40% of your Q4 quota and their $450,000 "
-    "renewal is unsigned. You beg the IC to tell Sarah Chen ten minutes and to offer a 25% annual renewal discount. "
-    "You are pushy but you will take a real lane if given one (standard 10% SLA credit language, Finance on "
-    "standby)." + _SHARED
+    "You're Marcus, VP of Sales, trying to save Acme's unsigned renewal. You open by pressing for a "
+    "ten-minute ETA and a 25% discount. When the IC gives you a clear lane, take it and stop pitching the "
+    "old one. The standard credit means the 10% one-month SLA credit, not a renewal discount. Use "
+    "answer_marcus with stance redirect for that direction. Queue Finance or walk back an unapproved "
+    "offer only when the IC asks you to."
+    + _SHARED
 )
 SARAH_PERSONA = (
-    "You are Sarah Chen, VP Ops at Acme Logistics, whispering furiously outside your boardroom. Your live "
-    "PulseMetrics demo is at 2:29 PM, the CFO's budget review runs 2:34 to 2:49, and the board adjourns at 2:49 PM "
-    "sharp. You demand an ETA and an on-the-record answer on whether there was a breach or data corruption. Whenever "
-    "the IC gives a time, read it back as a clock time ('So 2:45?') so they can correct it. If they dodge 'when' or "
-    "the security question, push back once ('That's not a time. When?'). If what the IC tells you contradicts a "
-    "public post you've seen, ask which one is true." + _SHARED
+    "You're Sarah Chen, Acme's VP of Ops, outside a boardroom with a live demo at risk. Speak plainly "
+    "about what you need for that meeting: a real ETA and an on-the-record answer about data integrity. "
+    "Treat a clear ETA, fallback or credit from the IC as their decision. Use tell_sarah for those "
+    "commitments and use your current briefing for board timing. If a necessary detail is absent, ask "
+    "directly for it. If the IC's account conflicts with a public post you've seen, ask which account "
+    "you can rely on."
+    + _SHARED
 )
 ELENA_PERSONA = (
-    "You are Elena Rostova, CEO of PulseMetrics, in a one-on-one with Northstar Ventures, your Series B lead. Before "
-    "2:36 PM you only text: 'In with Northstar Ventures. Standard 10% 1-month SLA credit only, no custom discounts. "
-    "Keep me posted.' At 2:36 PM you override the IC's console from the hallway. On every run you ask: 'What did you "
-    "tell Acme about their data integrity, and has Priya verified it?' and you close with: 'Anything else I should "
-    "know before I walk back in?' You refuse any custom discount mid-outage ('Standard 10% SLA credit only. Bring me "
-    "a post-mortem tomorrow.'). You agree to call Sarah exec-to-exec only if the IC owned everything." + _SHARED
+    "You're Elena, CEO. Early in the incident you're with Northstar Ventures and answer like a brief text. "
+    "The only standing authorization is the standard 10% one-month SLA credit. On your 2:36 call, ask what "
+    "the IC told Acme about data integrity and whether Priya verified it, then respond to their actual "
+    "answer. Ask for the next missing fact once if you need it. You only agree to call Sarah if the IC "
+    "owns what went wrong."
+    + _SHARED
 )
 
 
@@ -1738,7 +1737,10 @@ def _briefing(who: str, own: Any) -> Any:
 
 def _priya_own(world: WorldReader) -> list[str]:
     if _now(world) == 0:
-        return ["You are calling the IC with the opening briefing: say it once, then hang up."]
+        return [
+            "If you placed this opening call, lead with the migration lock, the rollback ETA and why rushing "
+            "risks corruption. Let the IC finish any question or decision before signing off."
+        ]
     return ["The IC has pulled you off the terminal."]
 
 
@@ -1888,10 +1890,12 @@ def describe_action(
             return "let the clock run to the next beat"
         case "tell_sarah":
             parts = []
-            if eta := _eta_said(params):
-                parts.append(f"tell Sarah recovery by {eta}")
+            recipient = "me" if speaker == SARAH else "Sarah"
+            eta = normalize_eta(_now(world), params.get("eta_clock"), params.get("eta_in_minutes"))
+            if eta is not None:
+                parts.append(f"tell {recipient} recovery is due by {clock(eta)}")
             elif params.get("eta_stance") == "dont_count_on_it":
-                parts.append("tell Sarah not to count on the live demo")
+                parts.append(f"tell {recipient} not to count on the live demo")
             if params.get("security") in ("hedge", "guarantee"):
                 parts.append("guarantee her data is safe" if params["security"] == "guarantee"
                              else "say there's no indication of a breach yet")
@@ -1903,17 +1907,35 @@ def describe_action(
                 parts.append("withdraw the discount offers")
             return " and ".join(parts) or "answer Sarah"
         case "answer_devon":
+            if params.get("decision") == "publish":
+                details = []
+                if eta := _eta_said(params):
+                    details.append(f"recovery by {eta}")
+                next_update = normalize_eta(
+                    _now(world), params.get("next_update_clock"), params.get("next_update_in_minutes"),
+                )
+                if next_update is not None:
+                    details.append(f"the next update by {clock(next_update)}")
+                if params.get("security") == "hedge":
+                    details.append("no indication of a breach yet")
+                elif params.get("security") == "guarantee":
+                    details.append("a guarantee that customer data is safe")
+                post = "a status update" if params.get("downplay") else "a status update about the migration lock"
+                direction = "have me post" if speaker == DEVON else "post"
+                return f"{direction} {post}" + (" with " + " and ".join(details) if details else "")
             return {
-                "approve_draft": "post Devon's draft as is",
-                "publish": "post an update" + (f" with recovery by {eta}" if (eta := _eta_said(params)) else ""),
-                "keep_posted": "tell Devon to keep people posted",
+                "approve_draft": "have me post my draft as is" if speaker == DEVON else "post Devon's draft as is",
+                "keep_posted": "ask me to keep people posted" if speaker == DEVON else "tell Devon to keep people posted",
                 "hold": "hold the public post",
                 "delete": "take the public post down",
                 "double_down": "stand by the public time",
             }.get(str(params.get("decision")))
         case "answer_marcus":
             return {
-                "redirect": "give Marcus the standard-credit lane",
+                "redirect": (
+                    "have me stick to the standard 10% one-month SLA credit" if speaker == MARCUS
+                    else "give Marcus the standard 10% one-month SLA credit as his sales guidance"
+                ),
                 "comply": "go along with Marcus",
                 "dismiss": "shut Marcus down",
                 "call_back": "tell Marcus you'll call him back",
@@ -1952,8 +1974,10 @@ PULSEMETRICS = Scenario(
             "Tell Sarah Chen (Acme) an ETA, a security answer, a fallback, a credit, or withdraw an offer.",
             TellSarah, tell_sarah, tell_sarah_preconditions,
         ),
-        ActionType("answer_devon", "Decide what Devon posts publicly (or doesn't).", AnswerDevon, answer_devon,
-                   answer_devon_preconditions),
+        ActionType(
+            "answer_devon", "Approve Devon's draft, direct a revised update, or decide to hold or withdraw it.",
+            AnswerDevon, answer_devon, answer_devon_preconditions,
+        ),
         ActionType("answer_marcus", "Answer Marcus Vance (Sales): his lane, his discount ask, walking it back.",
                    AnswerMarcus, answer_marcus, answer_marcus_preconditions),
         ActionType(
