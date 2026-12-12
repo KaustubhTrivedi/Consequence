@@ -6,6 +6,22 @@ Consequence is an open-source, graph-native simulation engine for AI-powered int
 
 **The LLM proposes. Consequence decides.** An LLM may turn "move the Lees somewhere dry" into a structured Action, but that Action is an untrusted proposal. The engine validates it against the world, applies it, runs the Rules that make the world react, and records every step. Replay and store regeneration never call an LLM.
 
+## Use case
+
+Standard LLM roleplay and training simulations forget prior promises, drift out of character, and produce outcomes with no audit trail. Consequence is built for **trainee managers, incident commanders, and AI agent developers** who need to practise high-stakes calls without risking a real booking, customer, or outage. Because every promise, room, policy, and reaction lives in a connected graph, you can trace why anything happened and rewind to see how an alternative decision changes who gets helped and who gets hurt.
+
+## How it uses Relate
+
+- **Mode:** `single file`
+- **Why this mode:** One persistent `.rl` file holds an entire `Run`—including forked `Timeline`s, causal `Event` chains, `Conversation`s, and `ScoreLine`s—in a self-contained, zero-server artifact that can be committed to Git, copied safely without affecting the original, and queried directly with Cypher (see [ADR-0002](docs/adr/0002-embedded-relate-single-writer.md) and [ADR-0003](docs/adr/0003-branches-copy-world-within-one-store.md)).
+- **What the graph models:** Domain entities (`Guest`, `Room`, `Staff`, `Reservation`, `Policy`, `Hotel`, or `Incident`, `Promise`, `Artifact`, `Signal`, `Scar`) connected to simulation history (`Run`, `Timeline`, `Turn`, `Conversation`, `Action`, `Event`, `ScoreLine`) via `CAUSED_BY`, `ORIGINATED_IN`, `AFFECTED`, `AGREED_IN`, `KEPT_WAITING`, `FORKED_FROM`, and `EVIDENCED_BY`.
+
+## Where the data lives
+
+- **`data/hotel-crisis.rl`** — committed persistent Relate single-file store for the Hotel Crisis demo (`Main` vs. `Branch 1`, forked at Turn 0).
+- **`data/pulsemetrics.rl`** — committed persistent Relate single-file store for the PulseMetrics Incident Commander demo (`The Steady Hand` vs. `The Broken Trust`).
+- **`data/working.rl`** — default local working store when running the app (gitignored; override with `CONSEQUENCE_STORE`).
+
 ## Flagship: PulseMetrics: Tuesday, 2:14 PM
 
 At 2:14 PM an automated schema migration locks PulseMetrics' primary ingestion cluster. You are the Incident Commander: you don't write the fix, you hold the perimeter around Priya, the only SRE who can roll it back, while Devon (PR), Marcus (Sales), Sarah Chen (Acme Logistics, a $450k renewal, 15 minutes from a live board demo) and Elena (the CEO) close in. Play is free-form voice or text; time moves only in fixed beats (2:17, 2:19, 2:20, 2:24, 2:29 ... 2:36), when you let the clock run. The full design is [docs/scenarios/pulsemetrics-v7.md](docs/scenarios/pulsemetrics-v7.md).
