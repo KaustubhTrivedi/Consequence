@@ -9,20 +9,47 @@ from consequence.api import create_app
 from consequence.offers import Offer
 from consequence.scenario import ScriptedExchange
 from consequence.scenarios.hotel import HOTEL
+from consequence.scenarios.pulsemetrics import PULSEMETRICS
 from idling import IDLE_ACTIONS, PATIENT_HOTEL
 
 
-def test_scenario_list_describes_the_hotel_demo(tmp_path):
+def test_scenario_list_describes_the_hotel_demo_and_the_pulsemetrics_flagship(tmp_path):
     with TestClient(create_app(tmp_path / "scenarios.rl")) as client:
         response = client.get("/scenarios")
         assert response.status_code == 200
-        assert response.json() == [{
-            "name": "hotel-crisis",
-            "title": "Hotel Crisis",
-            "description": HOTEL.description,
-            "estimated_minutes": 1,
-            "flagship": False,
-        }]
+        assert response.json() == [
+            {
+                "name": "hotel-crisis",
+                "title": "Hotel Crisis",
+                "description": HOTEL.description,
+                "estimated_minutes": 1,
+                "flagship": False,
+            },
+            {
+                "name": "pulsemetrics",
+                "title": "PulseMetrics: Tuesday, 2:14 PM",
+                "description": PULSEMETRICS.description,
+                "estimated_minutes": 4.5,
+                "flagship": True,
+            },
+        ]
+
+
+def test_a_pulsemetrics_run_starts_with_priya_ringing_and_the_beat_clock_at_2_14(tmp_path):
+    with TestClient(create_app(tmp_path / "pulse.rl")) as client:
+        started = client.post("/runs", json={"scenario": "pulsemetrics"})
+        assert started.status_code == 201
+        timeline = started.json()["timeline_id"]
+        status = client.get(f"/timelines/{timeline}").json()
+        assert (status["scenario_name"], status["clock_step"]) == ("pulsemetrics", 0)
+        calls = client.get(f"/timelines/{timeline}/calls").json()
+        assert calls["current"]["character"] == "priya"
+        world = client.get(f"/timelines/{timeline}/world").json()
+        incident = next(e for e in world["entities"] if e["id"] == "inc_pulse_01")
+        assert (incident["props"]["clock"], incident["props"]["real_eta_min"]) == ("2:14 PM", 25)
+        moved = client.post(f"/timelines/{timeline}/actions", json={"type": "advance_clock", "params": {}})
+        assert moved.json()["status"] == "accepted"
+        assert client.get(f"/timelines/{timeline}/calls").json()["current"]["character"] == "devon"
 
 
 def test_selected_scenario_owns_its_runs_branches_and_calls_after_restart(tmp_path, monkeypatch):

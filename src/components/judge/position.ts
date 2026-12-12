@@ -10,9 +10,7 @@ import type {
 } from "#/lib/api";
 
 /**
- * A Proposal still open in a call: the Character offered it, or read it back, and the trainee hasn't
- * committed to it. It lives only in the call (the graph records it once agreed), so the play screen
- * reports it as each exchange ends.
+ * A Proposal still open in the call. It lives only in the call until the graph records it as agreed.
  */
 export interface PendingOffer {
 	conversationId: string;
@@ -22,11 +20,7 @@ export interface PendingOffer {
 }
 
 /**
- * The Proposal an exchange leaves open, or null. The exchange's own published Proposal is the one source:
- * the judge's verdict may describe an earlier read-back, or terms that are no longer valid (no Proposal
- * then). A read-back waiting for an answer, or an offer the trainee didn't commit to, stays open. A
- * committed one became a Turn (or was refused), so nothing is left open. Each exchange replaces the last
- * one's offers, so a reply without one closes any before it.
+ * A published Proposal the exchange leaves open, or null when the exchange leaves nothing to confirm.
  */
 export function pendingOffer(
 	conversationId: string,

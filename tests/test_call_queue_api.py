@@ -8,11 +8,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi.testclient import TestClient
 
-from consequence import commitments
 from consequence.api import create_app
 from consequence.engine import Engine
+from consequence.llm import ChatReply
 from consequence.scenario import CALLER_WAITING, CLOCK_ADVANCED, IMPATIENCE
-from test_implicit_commitments_api import CLARIFY_MEAL, LEAD, Judged, Speech, by_read_back, meal
+from test_implicit_commitments_api import LEAD, Judged, Speech, meal, verdict
 from test_offer_races_api import WAIT, Pause
 from test_scripted_api import NoLLM, NoSpeech, confirm
 
@@ -208,40 +208,30 @@ def test_a_held_call_takes_no_lines_and_a_closed_queue_call_cannot_be_held_or_re
         assert queue(client, timeline) == ((LEES, "ringing"), [LEAD], [])
 
 
-def test_a_pending_read_back_survives_a_hold_and_a_spoken_yes_after_resuming_commits_it_once(tmp_path):
-    """Live mode: the lead's read-back is pending when the trainee switches away. A reply sent to the held call is
-    refused; after resuming, the trainee's yes commits the read-back's own offer, once, and its card is then spent."""
-    provider = Judged(verdicts=[by_read_back, by_read_back])
+def test_a_spoken_decision_can_use_the_context_of_a_resumed_call(tmp_path):
+    opening = "How much can you offer for dinner?"
+    provider = Judged([ChatReply(opening), meal()], [verdict("committed")])
     app = create_app(tmp_path / "live.rl", provider=provider, speech=Speech())
     with TestClient(app) as client:
         timeline = client.post("/runs", json={"seed": 1}).json()["timeline_id"]
         lead = client.post(f"/timelines/{timeline}/conversations", json={"character": LEAD})
-        assert lead.status_code == 201, lead.text  # nothing is open: the Turn-0 callers ring and wait meanwhile
+        assert lead.status_code == 201, lead.text
         lead = lead.json()["id"]
-        provider.replies.insert(0, meal())
-        unsure = client.post(f"/conversations/{lead}/say", json={"text": "Dinner's on us.", "commit": "implicit"}).json()
-        assert (unsure["reply"], unsure["commitment"]["verdict"]) == (CLARIFY_MEAL, "unsure")
-        card = unsure["proposal"]
-
+        draft = client.post(f"/conversations/{lead}/say", json={"text": "Dinner is on us.", "commit": "implicit"})
+        assert draft.json()["reply"] == opening and draft.json()["proposal"] is None
         technician = calls(client, timeline)["waiting"][0]
         assert technician["uid"] == TECHNICIAN
         assert client.post(f"/conversations/{technician['conversation_id']}/answer").status_code == 200
-        refused = client.post(f"/conversations/{lead}/say", json={"text": "Yes, that's right.", "commit": "implicit"})
+        decision = {"text": "Two hundred dollars.", "commit": "implicit"}
+        refused = client.post(f"/conversations/{lead}/say", json=decision)
         assert refused.status_code == 409
-        assert confirm(client, timeline, lead, card).status_code == 409
-
         assert client.post(f"/conversations/{lead}/resume").status_code == 200
-        yes = client.post(f"/conversations/{lead}/say", json={"text": "Yes, that's right.", "commit": "implicit"})
-        assert yes.status_code == 200, yes.text
-        assert (yes.json()["commitment"]["verdict"], yes.json()["commitment"]["result"]["status"]) == (
-            "committed", "accepted",
-        )
-        assert commitments.READ_BACK in provider.judged[-1][1]
-        spent = confirm(client, timeline, lead, card)
-        assert (spent.status_code, spent.json()["detail"]) == (409, "This offer has already been redeemed.")
+        accepted = client.post(f"/conversations/{lead}/say", json=decision)
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["commitment"]["result"]["status"] == "accepted"
+        assert opening in provider.judged[-1][1]
         turns = client.get(f"/timelines/{timeline}/history").json()["turns"]
         assert [t["action"]["type"] for t in turns] == ["compensate_guest"]
-        # The technician waited on hold through that Turn.
         assert any(e["type"] == CALLER_WAITING and e["changes"][0]["entity"] == TECHNICIAN for e in turns[0]["cascade"])
 
 

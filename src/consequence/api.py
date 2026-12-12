@@ -8,7 +8,7 @@ import logging
 import os
 from dataclasses import replace
 from collections.abc import AsyncIterator, Iterator
-from contextlib import ExitStack, asynccontextmanager, nullcontext
+from contextlib import ExitStack, asynccontextmanager
 from os import PathLike
 from typing import Annotated, Any, Literal
 
@@ -37,7 +37,6 @@ from consequence.engine import (
     ConversationOpen,
     ConversationView,
     Engine,
-    ExchangeRefused,
     Explanation,
     History,
     IncomparableTimelines,
@@ -63,6 +62,7 @@ from consequence.conversations import TIMELINE_ENDED, SpokenOutcome
 from consequence.offers import NotOffered, Offer, OfferConflict, ProposalOffers, normalised
 from consequence.scenario import PARTICIPANT, Scenario, SuggestedAction
 from consequence.scenarios.hotel import HOTEL
+from consequence.scenarios.pulsemetrics import PULSEMETRICS
 from consequence.scripted import NoScript, ScriptDiverged, ScriptExhausted, ScriptOutdated, pending_offer, play_next
 from consequence.speech import ElevenLabsSpeechProvider, SpeechError, SpeechProvider, check_voice_overrides
 from consequence.translator import MAX_INPUT_CHARS, Proposal, Translator
@@ -161,8 +161,8 @@ class CommitmentResult(BaseModel):
     `result` is the Action's result, accepted or rejected, and `sentence` says it plainly for the light view.
 
     What the Character says for it is the say result's `reply` (implicit mode saves the exchange after the verdict):
-    the server's acknowledgment or refusal when committed, its read-back of the exact terms when unsure, and the
-    Character's own reply otherwise.
+    the server's acknowledgment or refusal when committed, a question about the missing detail when unsure,
+    and the Character's own reply for discussion.
     """
 
     verdict: Literal["committed", "unsure", "not_committed", "unjudged"]
@@ -232,7 +232,7 @@ DEFAULT_SCENARIO = HOTEL.name
 
 
 def registered_scenarios() -> tuple[Scenario, ...]:
-    return (HOTEL,)
+    return (HOTEL, PULSEMETRICS)
 
 
 def create_app(
@@ -738,179 +738,78 @@ def create_app(
         )
 
     def say_implicit(request: Request, service: CharacterService, conversation_id: str, text: str) -> SayResult:
-        """Implicit mode (ADR-0005): the exchange is saved only once the commitment judge's verdict is in.
+        """Judge a validated candidate against the latest line in context, then submit it only if committed.
 
-        - No Proposal in the reply and no read-back pending: saved and answered as in confirm mode. That includes a
-          Proposal the engine would refuse (`Engine.dry_run`): the Character service drops it and the Character
-          explains, so it is never judged, read back or recorded.
-        - A read-back pending and the line is the direct reply to it: the line is judged against the read-back's own
-          offer, never against a Proposal the Character attached to this reply (the Character need not re-send the
-          tool call for a spoken yes to commit; aa8.20). Committed, it redeems the read-back's own offer, once.
-          A Proposal in the reply is not what the line answers: it is offered as the Character's card only if the
-          read-back is not committed (below); committed or unsure, the Character's reply is never said, card and all.
-        - A pending read-back the engine would now refuse (`Engine.dry_run`: the world changed by a Turn outside the
-          call, say its room was taken) is stale: dropped before the Character replies, so it is never judged,
-          committed or read back again.
-        - Not committed, or unjudged (the judge failed, is over a usage limit, or answered malformed): the
-          Character's own reply stands, saved as said, and its card is offered. It is the one follow-up.
-        - Unsure: the Character's reply is never said. The server's read-back of exactly the offer is saved in its
-          place, and the offer is published and the read-back attached to it in the same writer job.
-        - Committed: the Character's reply is never said. The offer is published and redeemed like a confirmed card,
-          and the exchange is saved with the Turn: the Participant's line, then the acknowledgment in the Turn's
-          own transaction (so an ending Turn keeps it), or, refused, the note and the refusal said aloud.
-
-        No lock is held across either LLM call. Any exchange that commits first makes this one a 409 with nothing
-        saved or recorded, as for confirm mode.
-
-        Deferred (aa8.12, the reviewer's recommendation): judging a standing offer against the Participant's line
-        before the Character replies, so the Character itself could voice the outcome.
+        An unresolved candidate is discarded and the Character asks for the missing detail. No lock is
+        held across either LLM call. The same offer and activation checks guard the commit as for a card.
         """
-        # The read-back pending on the call, read in the same writer job as the snapshot the exchange is built on: it
-        # counts only if it is still the call's last line.
-        # Check before joining the graph writer queue as well. The offer may be redeemed by snapshot time.
-        observed = offers.attached(conversation_id, refuse_reserved=True)
         store: GraphStore = request.app.state.store
 
-        def snapshot_job(tx: Transaction) -> tuple[str | None, ConversationView, tuple[list[str], Any]]:
-            # The call's Scenario is read in the same writer job as the snapshot, so nothing widens the window
-            # between the check above and the snapshot (and the lookup costs no extra job). Like
-            # `Engine.conversation_and`, this raises UnknownConversation for a call that doesn't exist.
+        def snapshot_job(tx: Transaction) -> tuple[str | None, ConversationView, list[str]]:
             name = run_scenario(tx, CONVERSATION_RUN, conversation_id)
-            return name, conversations.read(tx, conversation_id), (
-                offers.offer_ids(conversation_id),
-                offers.attached(
-                    conversation_id, refuse_reserved=True, observed_id=observed.offer_id if observed else None,
-                ),
-            )
+            return name, conversations.read(tx, conversation_id), offers.offer_ids(conversation_id)
 
-        scenario_name, snapshot, (offer_ids, attached) = store.run(snapshot_job)
+        scenario_name, snapshot, offer_ids = store.run(snapshot_job)
         sim = stored_engine(request, scenario_name)
-        last = snapshot.transcript[-1] if snapshot.transcript else None
-        pending = attached if (
-            isinstance(attached, commitments.ReadBack) and attached.at == len(snapshot.transcript)
-            and last is not None and (last.speaker, last.text) == (snapshot.character, attached.line)
-        ) else None
         timeline_id = snapshot.timeline_id
-        read_back = pending
-
-        def hold_read_back():
-            # An exchange based on this read-back may replace it only while it is still available.
-            if read_back is None:
-                return nullcontext()
-            return offers.reserve(conversation_id, timeline_id, read_back.offer_id, read_back.offer)
-
-        # A stale read-back never commits: one the engine would now refuse is dropped, not judged or read back again.
-        if pending is not None and sim.dry_run(
-            timeline_id, pending.offer.type, pending.offer.params, pending.offer.actor, conversation_id
-        ):
-            pending = None
-        draft = service.draft(
-            sim, snapshot, text, implicit=True, note=commitments.READ_BACK_NOTE if pending is not None else None
-        )
+        draft = service.draft(sim, snapshot, text, implicit=True)
         proposal = draft.proposal
-        if proposal is None and pending is None:
-            with hold_read_back():
-                return finish(sim, conversation_id, timeline_id, save_exchange(sim, draft))
-        if pending is not None:
-            # The line answers the pending read-back, so it is judged against that read-back's own offer, whether the
-            # Character re-sent the tool call, sent none, or sent other terms: a newer Proposal never displaces it.
-            offer = pending.offer
-            resent = proposal is not None and Offer(proposal.type, proposal.params, proposal.actor) == offer
-            paraphrase = proposal.paraphrase if resent else wording.say_names(
-                sim.spoken_names(timeline_id), sim.describe_action(timeline_id, offer.type, offer.params, offer.actor)
-            )
-        else:
-            offer, paraphrase = Offer(proposal.type, proposal.params, proposal.actor), proposal.paraphrase
-        what = {"type": offer.type, "params": offer.params, "actor": offer.actor, "paraphrase": paraphrase}
+        if proposal is None:
+            return finish(sim, conversation_id, timeline_id, save_exchange(sim, draft))
+
+        offer = Offer(proposal.type, proposal.params, proposal.actor)
+        what = {"type": offer.type, "params": offer.params, "actor": offer.actor, "paraphrase": proposal.paraphrase}
         offer_terms = commitments.terms(sim, timeline_id, offer)
+        action = sim.describe_action(timeline_id, offer.type, offer.params, offer.actor)
         try:
-            judgement = commitments.judge(metered_judge(request), offer, offer_terms, draft.line, pending is not None)
+            judgement = commitments.judge(
+                metered_judge(request), offer, offer_terms, action, draft.line, snapshot.transcript, draft.briefing,
+            )
         except (ProviderUnavailable, RateLimited):
             judgement = None
-        if judgement is None or judgement.verdict == commitments.NOT_COMMITTED:
-            unjudged = CommitmentResult(verdict="unjudged", reason="", **what)
-            commitment = unjudged if judgement is None else CommitmentResult(
-                verdict=judgement.verdict, reason=judgement.reason, **what
-            )
-            with hold_read_back():
-                return finish(sim, conversation_id, timeline_id, save_exchange(sim, draft), commitment)
-
-        verdict = CommitmentResult(verdict=judgement.verdict, reason=judgement.reason, **what)
-        # The offer in the Scenario's plain words, as the Character says it (speaking of itself as "me").
-        # Spoken text never carries a raw entity id: each is swapped for its name (aa8.23).
+        verdict = CommitmentResult(
+            verdict=judgement.verdict if judgement else "unjudged",
+            reason=judgement.reason if judgement else "",
+            **what,
+        )
         names = sim.spoken_names(timeline_id)
+        if judgement is None or judgement.verdict != commitments.COMMITTED:
+            line = draft.text
+            if judgement is None:
+                line = commitments.UNJUDGED_LINE
+            elif judgement.verdict == commitments.UNSURE:
+                line = wording.say_names(
+                    names, judgement.clarification or "I’m missing a detail there. Can you be more specific?"
+                )
+            unresolved = replace(draft, text=line, proposal=None)
+            return finish(sim, conversation_id, timeline_id, save_exchange(sim, unresolved), verdict)
+
         said = wording.say_names(
             names, sim.describe_action(timeline_id, offer.type, offer.params, offer.actor, speaker=draft.character)
         )
         participant = TranscriptLine(PARTICIPANT, draft.line)
-        if judgement.verdict == commitments.UNSURE:
-            question = commitments.clarify(offer, said)
-            generation = draft.after + 2
-
-            def publish_and_attach() -> list[str] | None:
-                # Superseding this read-back during the exchange makes the transcript write roll back.
-                replacing = pending.offer_id if pending is not None else None
-                ids = offers.publish(conversation_id, timeline_id, [offer], generation, replacing)
-                if ids:
-                    offers.attach(
-                        conversation_id, ids[0], generation, commitments.ReadBack(offer, question, generation, ids[0])
-                    )
-                return ids
-
-            with hold_read_back():
-                try:
-                    # Check that the offer still fits the world in the same writer job as the save.
-                    ids = sim.append_then(
-                        conversation_id, [participant, TranscriptLine(draft.character, question)], draft.after,
-                        publish_and_attach, allowed=(offer.type, offer.params, offer.actor),
-                        activation=snapshot.activation,
-                    )
-                except ExchangeRefused as err:
-                    reply = save_exchange(sim, draft)
-                    return finish(
-                        sim, conversation_id, timeline_id, replace(reply, proposal=None),
-                        verdict.model_copy(update={"reason": f"It can no longer be done ({err}): it was not read back."}),
-                    )
-            # The read-back's card is the offer it read back, in the Character's paraphrase or, if the Character sent
-            # no Proposal, the offer's plain words.
-            read_back_card = ConversationProposal(
-                type=offer.type, params=offer.params, actor=offer.actor, paraphrase=paraphrase, offer_id=ids[0]
-            ) if ids else None
-            return SayResult(
-                reply=question, proposal=read_back_card, ended=False, close_reason=None, commitment=verdict,
-            )
-
-        # A commitment to the offer just read back redeems the read-back's own offer: one read-back is used once,
-        # whether by its confirmed card or by this line (aa8.16). A commitment with no read-back is published first.
-        if pending is not None:
-            offer_id = pending.offer_id
-        else:
-            # Published only while the call is still in the activation the exchange began in: a stale commitment (the
-            # call was held and picked up again meanwhile) must not replace a card the call still offers.
-            ids = sim.while_open(
-                conversation_id,
-                lambda: offers.publish(conversation_id, timeline_id, [offer], draft.after, observed_ids=offer_ids),
-                draft.after,
-                when=lambda now: now.activation == snapshot.activation,
-            )
-            if not ids:
-                raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
-            offer_id = ids[0]
+        # A stale exchange cannot replace the card a call still offers after it was held and resumed.
+        ids = sim.while_open(
+            conversation_id,
+            lambda: offers.publish(conversation_id, timeline_id, [offer], draft.after, observed_ids=offer_ids),
+            draft.after,
+            when=lambda now: now.activation == snapshot.activation,
+        )
+        if not ids:
+            raise ConversationChanged(f"conversation {conversation_id} changed while this exchange was in progress")
+        offer_id = ids[0]
         spoken = SpokenOutcome(
             (participant,), draft.character, commitments.done(offer, said),
             lambda reasons: wording.say_names(names, commitments.refused(reasons)),
         )
-        # Committed only in the activation the exchange began in: a call held and picked up again since has moved on,
-        # and its reply was never heard (409, nothing recorded; a pending read-back stays for a fresh yes). If this
-        # commitment published its own offer and the Turn records nothing, the card it replaced is offered again.
+        # Redeem only in this activation. If the Turn records nothing, restore the card we replaced.
         try:
             result = redeem(
                 sim, timeline_id, conversation_id, offer_id, offer, offer.params, spoken=spoken,
                 activation=snapshot.activation,
             )
         except BaseException:
-            if pending is None:
-                offers.restore(conversation_id, [offer_id])
+            offers.restore(conversation_id, [offer_id])
             raise
         if isinstance(result, Rejected):
             line, reasons = wording.say_names(names, commitments.refused(result.reasons)), result.reasons
@@ -932,17 +831,16 @@ def create_app(
 
     @app.post("/conversations/{conversation_id}/say")
     def say(conversation_id: str, body: SayRequest, request: Request) -> SayResult:
-        """Say one line to the Character and get its reply. Both join the Transcript; the world is untouched.
+        """Say one line to the Character and get its reply. Both join the Transcript.
 
         `proposal` is an agreement for the Participant to confirm by submitting it with this
         `conversation_id`; it is not recorded until then. `ended` and `close_reason` say whether the
         call closed with this exchange: the Character ended it, it reached its exchange cap, or (implicit mode) the
         Turn it committed ended the Timeline. A 409 means the call has closed, or another exchange got in first.
 
-        With `commit: "implicit"`, a reply that offers a Proposal is first judged from the Participant's line alone,
-        and `commitment` reports the verdict. Committed or unsure, `reply` is not the Character's own words but the
-        server's line in its voice: the outcome of the Turn the server submitted, or a read-back of exactly the offer
-        to confirm. Either way `reply` is what was saved, for the client to speak. Talking itself changes nothing.
+        With `commit: "implicit"`, the judge reads the latest line in context against the proposed Action.
+        `commitment` reports the verdict. The server submits a clear decision immediately and `reply` states
+        what happened. When a detail is missing, the reply asks for it. `reply` is the line saved to the Transcript.
         """
         service = CharacterService(metered_llm(request))
         try:

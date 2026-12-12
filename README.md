@@ -6,6 +6,14 @@ Consequence is an open-source, graph-native simulation engine for AI-powered int
 
 **The LLM proposes. Consequence decides.** An LLM may turn "move the Lees somewhere dry" into a structured Action, but that Action is an untrusted proposal. The engine validates it against the world, applies it, runs the Rules that make the world react, and records every step. Replay and store regeneration never call an LLM.
 
+## Flagship: PulseMetrics: Tuesday, 2:14 PM
+
+At 2:14 PM an automated schema migration locks PulseMetrics' primary ingestion cluster. You are the Incident Commander: you don't write the fix, you hold the perimeter around Priya, the only SRE who can roll it back, while Devon (PR), Marcus (Sales), Sarah Chen (Acme Logistics, a $450k renewal, 15 minutes from a live board demo) and Elena (the CEO) close in. Play is free-form voice or text; time moves only in fixed beats (2:17, 2:19, 2:20, 2:24, 2:29 ... 2:36), when you let the clock run. The full design is [docs/scenarios/pulsemetrics-v7.md](docs/scenarios/pulsemetrics-v7.md).
+
+All authoritative state is in the graph: the `(:Incident)` holds the beat clock, the monotonic `seq`, the real ETA and the sticky scar flags; every promise is a `(:Promise)` and every public post an `(:Artifact)`, with revisions linked by `SUPERSEDES`; fallout is a `(:Signal)` that `REACHED` each node it got to (an HN thread reaches Northstar Ventures and Elena); each scar is a `(:Scar)` that `SCARS` the Incident and links `FROM` its cause. Characters know only what they are `AWARE_OF`, what `REACHED` them, or what they `OWNS_RECOVERY` of, and their briefings are read from that subgraph with Cypher. The security-verification `coalesce` and the sequence-based bluff check are the spec's Cypher, scoped to the Timeline. A two-step classifier picks the ending (The Steady Hand, The Papered-Over Crack, The Broken Trust, The Meltdown) from graph state, then applies Elena's Wave 3 modifier, and the post-mortem narration is assembled from the same state.
+
+The committed store `data/pulsemetrics.rl` holds one finished Run: Main plays the committed scripted calls to **The Steady Hand** (100), and Branch 1, forked at 2:17 PM as Devon's draft lands, posts the 2:32 draft, puts Marcus off and tells Sarah 2:32 with an unverified "your data is safe", ending in **The Broken Trust** (30). PulseMetrics lives only in `src/consequence/scenarios/pulsemetrics.py`.
+
 ## Showcase: Hotel Crisis Simulator
 
 A burst pipe floods floor 2 an hour before a VIP wedding party checks in. You manage guests, rooms, reservations, staff, policies and a budget. Each Turn is one decision plus its whole Cascade: moving a guest costs them satisfaction, unhappy guests cost reputation, an unhappy enough guest may post a bad review (a seeded chance), and when the party arrives each reservation is honoured, upgraded or bumped. At the end the Timeline is scored on five Objectives, and each Score line points at the Events that earned it.
@@ -127,7 +135,7 @@ A saved line from a Character the Scenario no longer has skips step 2. `scripts/
 
 Both compose files pass every override through, empty by default. Leave them empty to use the voices above. The ids come from ElevenLabs' published premade voices and were not checked against a live account when they were chosen. If one is missing from your account (ElevenLabs answers 404 and the API returns 502), set that Character's override to a voice from your Voice Library.
 
-In an open call, enable the microphone, hold **Hold to talk** while speaking, and release to send. You can type throughout the call. If speech or microphone access is unavailable, the panel uses text. If your browser blocks autoplay, use the reply's Play control.
+In an open call, enable the microphone, tap **Tap to talk**, speak, and tap again to send (a take sends by itself after 30 seconds; **Cancel** discards it). You can type throughout the call. If speech or microphone access is unavailable, the panel uses text. If your browser blocks autoplay, use the reply's Play control.
 
 With `ELEVENLABS_API_KEY` set, `uv run scripts/speech_spike_check.py` checks Flash synthesis and Scribe in the terminal without a microphone.
 
@@ -142,7 +150,7 @@ A public deployment spends the owner's LLM and ElevenLabs credits, so the API ca
 | `CONSEQUENCE_DAILY_LLM_CALLS` | LLM calls per UTC day, all clients together (translate and say) | unlimited |
 | `CONSEQUENCE_DAILY_SPEECH_CHARS` | Characters synthesized per UTC day, all clients together | unlimited |
 | `CONSEQUENCE_DAILY_SPEECH_TOKENS` | Scribe tokens minted per UTC day, all clients together | unlimited |
-| `CONSEQUENCE_SCRIBE_MAX_SESSION_SECONDS` | How long one Scribe token may stream, sent to ElevenLabs as `max_session_duration_seconds` (a hold to talk lasts at most 30 s) | no limit (ElevenLabs' default) |
+| `CONSEQUENCE_SCRIBE_MAX_SESSION_SECONDS` | How long one Scribe token may stream, sent to ElevenLabs as `max_session_duration_seconds` (a take lasts at most 30 s) | no limit (ElevenLabs' default) |
 
 - Only calls that reach a provider count. A request refused first (validation, an unknown id, a 409, a provenance refusal) costs nothing.
 - Over the per-client limit, the API answers `429` with `Retry-After` and a plain message, and nothing is recorded or spent. The page shows the message and keeps the typed (or spoken) line.
@@ -155,6 +163,7 @@ A public deployment spends the owner's LLM and ElevenLabs credits, so the API ca
 ```bash
 uv run python -m consequence.demo              # rewrites data/hotel-crisis.rl
 uv run python -m consequence.demo --store /tmp/other.rl
+uv run python -m consequence.pulsemetrics_demo # rewrites data/pulsemetrics.rl
 ```
 
 The script replaces the store, starts a Run with seed 11, and forks Branch 1 before the first Turn. Main plays the cast’s committed scripts and records one refused refund. Branch 1 uses the alternate calls in `src/consequence/demo.py`. Every agreement goes through the engine and links to its call via `AGREED_IN`. The build uses no LLM or speech provider. `tests/test_demo.py` compares the history, world, scores, and transcripts across two builds.

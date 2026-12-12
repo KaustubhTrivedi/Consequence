@@ -260,7 +260,8 @@ export function worldReflects(
 			});
 		else if (c.kind === "link")
 			links.set(linkKey(c.property, c.entity, c.after), true);
-		else links.set(linkKey(c.property, c.entity, c.before), false);
+		else if (c.kind === "unlink")
+			links.set(linkKey(c.property, c.entity, c.before), false);
 	}
 	const entities = new Map(world.entities.map((e) => [e.id, e]));
 	for (const { entity, property, value } of props.values()) {
@@ -283,8 +284,11 @@ export function undoTurn(
 	const entities = world.entities.map((e) => ({ ...e, props: { ...e.props } }));
 	const byId = new Map(entities.map((e) => [e.id, e]));
 	let relationships: RelationshipView[] = [...world.relationships];
+	const created = new Set<string>();
 	for (const c of changesOf(turn).reverse()) {
-		if (c.kind === "set") {
+		if (c.kind === "create") {
+			created.add(c.entity);
+		} else if (c.kind === "set") {
 			const entity = byId.get(c.entity);
 			if (!entity) continue;
 			if (c.before === undefined || c.before === null)
@@ -309,5 +313,9 @@ export function undoTurn(
 			});
 		}
 	}
-	return { ...world, entities, relationships };
+	return {
+		...world,
+		entities: entities.filter((e) => !created.has(e.id)),
+		relationships,
+	};
 }

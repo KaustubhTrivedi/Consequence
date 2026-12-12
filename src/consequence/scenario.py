@@ -59,7 +59,19 @@ class Unlink:
     target: str
 
 
-Change = SetProperty | Link | Unlink
+@dataclass(frozen=True)
+class CreateEntity:
+    """Change: add a new entity to the Timeline's world, such as a promise made or a post published mid-Run.
+
+    Its uid must not exist in the Timeline yet. A Branch forked before the creating Turn doesn't have it.
+    """
+
+    uid: str
+    label: str
+    props: dict[str, Any] = field(default_factory=dict)
+
+
+Change = SetProperty | Link | Unlink | CreateEntity
 
 
 @dataclass(frozen=True)
@@ -105,6 +117,8 @@ class WorldReader(Protocol):
     # Who performs the Turn's Action: PARTICIPANT or a Character's entity uid. Rules see the actor
     # of the Action that started the Turn. Outside a Turn (suggestions, Objectives) it is PARTICIPANT.
     actor: str
+    # The Conversation the Turn's Action was agreed in, or None (an Action outside a call, or outside a Turn).
+    conversation: str | None
 
     def entity(self, uid: str) -> dict[str, Any] | None: ...
 
@@ -114,6 +128,12 @@ class WorldReader(Protocol):
 
     def related(self, uid: str, rel_type: str, *, incoming: bool = False) -> list[str]:
         """Uids at the other end of `rel_type` relationships, in uid order."""
+        ...
+
+    def query(self, cypher: str, params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Run a read-only Cypher query over the store. `$t` is bound to this Timeline's id, so a Scenario scopes its
+        entity matches with `{timeline_id: $t}`. Queries that write are refused: Scenarios change the world only by
+        returning Events, so every change stays recorded and traceable."""
         ...
 
     def latest_event(self, event_type: str, affected: str) -> "EventReference | None":
@@ -297,7 +317,8 @@ class Scenario:
     action_types: tuple[ActionType, ...] = ()
     rules: tuple[Rule, ...] = ()
     suggested_actions: Callable[[WorldReader], list[SuggestedAction]] = _no_suggestions
-    # Minutes of simulated time each accepted Turn advances the clock by.
+    # Minutes of simulated time each accepted Turn advances the clock by. 0: the Scenario keeps its own clock in the
+    # world (a beat clock, say), and the engine records no clock Event and no waiting callers.
     clock_step: int = 1
     # A Timeline ends once this many Turns have been taken.
     turn_cap: int = 100

@@ -16,8 +16,10 @@ from consequence.results import (
     Rejected,
     highlight,
 )
-from consequence.scenario import EventSpec, Link, SetProperty, Unlink
-from consequence.schema import ENGINE_PROPS, check_relationship_type
+import relate
+
+from consequence.scenario import CreateEntity, EventSpec, Link, SetProperty, Unlink
+from consequence.schema import ENGINE_PROPS, check_entity_label, check_relationship_type
 from consequence.timelines import require_timeline, turn_count, turn_id
 from consequence.world import TimelineReader
 
@@ -106,7 +108,7 @@ class TurnRecorder:
             if a.relationship_id is not None:
                 link_props["relationship_id"] = a.relationship_id
             self._affect(event_id, a.entity, link_props)
-            if a.kind != "set":
+            if a.kind in ("link", "unlink"):
                 # A relationship change affects both ends; each end records the other one.
                 other = a.after if a.kind == "link" else a.before
                 swapped = {
@@ -133,9 +135,22 @@ class TurnRecorder:
             {"id": event_id, "uid": uid, "t": self._t, "props": props},
         )
 
-    def _apply(self, change: SetProperty | Link | Unlink) -> AppliedChange:
+    def _apply(self, change: SetProperty | Link | Unlink | CreateEntity) -> AppliedChange:
         tx, t = self._tx, self._t
         match change:
+            case CreateEntity(uid, label, props):
+                check_entity_label(label)
+                if reserved := set(props) & set(ENGINE_PROPS):
+                    raise ValueError(f"properties {sorted(reserved)} are reserved by the engine")
+                try:
+                    tx.execute(
+                        f"CREATE (n:Entity:{label}) SET n = $props, n.uid = $uid, n.timeline_id = $t",
+                        {"props": props, "uid": uid, "t": t},
+                    )
+                except relate.IntegrityError as err:
+                    raise ValueError(f"duplicate entity uid {uid!r}") from err
+                # `property` holds the label and `after` the initial properties, so history and forks can rebuild it.
+                return AppliedChange("create", uid, label, None, json.dumps(props, sort_keys=True))
             case SetProperty(entity, prop, value):
                 if prop in ENGINE_PROPS:
                     raise ValueError(f"property {prop!r} is reserved by the engine")

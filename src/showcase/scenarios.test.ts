@@ -44,7 +44,7 @@ test("a successful catalog without a flagship shows a locked flagship slot", () 
 	assert.deepEqual(
 		cards.map(({ scenario, available }) => [scenario.title, available]),
 		[
-			["Production Outage", false],
+			["PulseMetrics: Tuesday, 2:14 PM", false],
 			["Hotel Crisis", true],
 		],
 	);

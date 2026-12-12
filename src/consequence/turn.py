@@ -115,6 +115,38 @@ def run_turn(
     # The Action's Cascade is done; now the clock moves and time-based Rules get their turn.
     now = start + step
     reader.sim_time = recorder.sim_time = now
+    if step:
+        _advance_clock(scenario, reader, recorder, queue, tx, timeline_id, now, step)
+    cascade()
+
+    reason = scenario.end_condition(reader)
+    if reason is None and recorder.number >= turn_cap:
+        reason = f"Turn cap of {turn_cap} reached"
+    if reason is not None:
+        tx.execute(
+            "MATCH (t:Timeline {id: $t}) SET t.status = 'ended', t.end_reason = $reason",
+            {"t": timeline_id, "reason": reason},
+        )
+        # The call closes with the Timeline, in this Turn's transaction, so an ended Timeline has no live call.
+        conversations.close_on_end(tx, scenario, timeline_id, recorder.number - 1)
+        # The Score is stored in the ending Turn's transaction, so an ended Timeline always has one.
+        history = read_history(tx, timeline_id)
+        events = {e.id: e for t in history.turns for e in t.cascade}
+        store_score(tx, timeline_id, evaluate(tx, scenario, timeline_id, history, events))
+    return recorder.result(now, reason)
+
+
+def _advance_clock(
+    scenario: Scenario,
+    reader: TimelineReader,
+    recorder: TurnRecorder,
+    queue: deque[tuple[EventSpec, str]],
+    tx: Transaction,
+    timeline_id: str,
+    now: int,
+    step: int,
+) -> None:
+    """Record the clock Event and, when callers grow impatient, the waiting Events it causes, queued for Rules."""
     tick = EventSpec(
         CLOCK_ADVANCED,
         f"The clock advanced {step} minutes to T+{now} min",
@@ -133,23 +165,6 @@ def run_turn(
                 {"e": event_id, "c": waiting_call.id},
             )
             queue.append((spec, event_id))
-    cascade()
-
-    reason = scenario.end_condition(reader)
-    if reason is None and recorder.number >= turn_cap:
-        reason = f"Turn cap of {turn_cap} reached"
-    if reason is not None:
-        tx.execute(
-            "MATCH (t:Timeline {id: $t}) SET t.status = 'ended', t.end_reason = $reason",
-            {"t": timeline_id, "reason": reason},
-        )
-        # The call closes with the Timeline, in this Turn's transaction, so an ended Timeline has no live call.
-        conversations.close_on_end(tx, scenario, timeline_id, recorder.number - 1)
-        # The Score is stored in the ending Turn's transaction, so an ended Timeline always has one.
-        history = read_history(tx, timeline_id)
-        events = {e.id: e for t in history.turns for e in t.cascade}
-        store_score(tx, timeline_id, evaluate(tx, scenario, timeline_id, history, events))
-    return recorder.result(now, reason)
 
 
 def _kept_waiting(scenario: Scenario, reader: TimelineReader, call: ConversationView, step: int) -> EventSpec:
@@ -196,7 +211,10 @@ def validate(
             [".".join(str(p) for p in e["loc"]) + f": {e['msg']}" for e in err.errors()], params
         ) from err
     taken = turn_count(tx, timeline_id)
-    reader = TimelineReader(tx, timeline_id, taken * scenario.clock_step, turn_rng(seed, taken + 1), actor)
+    reader = TimelineReader(
+        tx, timeline_id, taken * scenario.clock_step, turn_rng(seed, taken + 1), actor,
+        call.id if call is not None else None,
+    )
     # Whom it was agreed with comes before whether the world allows it: each Character agrees only what is theirs,
     # a concession only within its scope (the same scope its tools offer), then within its limits.
     if call is not None:
